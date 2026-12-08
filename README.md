@@ -12,6 +12,7 @@ brew install tuxedo
 [![Release](https://img.shields.io/github/v/release/webstonehq/tuxedo?logo=github)](https://github.com/webstonehq/tuxedo/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-2024-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![tuxedo on The Terminal Index](https://cli.masoko.net/badge/tuxedo.svg)](https://cli.masoko.net/tools/tuxedo/)
 
 ![tuxedo demo](docs/demo.gif)
 
@@ -387,8 +388,10 @@ chord here is ignored rather than bound to a key that could never fire.
 | `yb` | copy current body only (no priority, dates, projects, contexts, `key:value`) |
 | `u` | undo (50 levels) |
 
-Movement preserves the active sort: priority mode requires matching priority and due date, due mode requires matching due date, and file mode allows unrestricted movement.
-Visual selections move in one undoable operation and must be fully visible within one sort tie.
+Movement preserves the active sort: priority mode requires matching priority
+and due date, due mode requires matching due date, and file mode allows
+unrestricted movement. Visual selections move in one undoable operation and
+must be fully visible within one sort tie.
 
 ### Edit dialog
 
@@ -677,13 +680,18 @@ plain `cargo` commands if you don't use [mise](https://mise.jdx.dev/).
 
 ## Roadmap
 
-Planned and in-flight work lives in [`todo.txt`](./todo.txt) — eat your own dog food.
+See [github.com/webstonehq/tuxedo/issues](https://github.com/webstonehq/tuxedo/issues).
 
 ## Contributing
 
 Issues and pull requests are welcome. For larger changes, please open an
 issue first to discuss the approach. Run `mise run preflight` (or the
 plain cargo equivalents described in [Development](#development)) before submitting.
+
+### Use of AI
+
+Go for it, **except** in issue and PR descriptions 🙏. If you don't take the time
+to write, I won't take the time to read and close the issue or PR.
 
 ## License
 

@@ -74,3 +74,69 @@ fn headless_list_keeps_working_and_preserves_tasks() {
         tasks
     );
 }
+
+fn run_in(dir: &std::path::Path, xdg: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tuxedo"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("TODO_FILE")
+        .env_remove("TODO_DIR")
+        .env_remove("DONE_FILE")
+        .env("XDG_CONFIG_HOME", xdg)
+        .env("XDG_CACHE_HOME", xdg)
+        .env("XDG_STATE_HOME", xdg)
+        .env("TUXEDO_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run tuxedo")
+}
+
+#[test]
+fn search_up_finds_todo_txt_in_an_ancestor_directory() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("project");
+    let nested = root.join("src/deep");
+    let xdg = sandbox.0.join("xdg");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(&xdg).unwrap();
+    std::fs::write(root.join("todo.txt"), "x 2026-01-02 ancestor task\n").unwrap();
+
+    // Without the flag the nested dir has no todo.txt: the sample is used.
+    let plain = run_in(&nested, &xdg, &["ls"]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert!(!String::from_utf8_lossy(&plain.stdout).contains("ancestor task"));
+
+    let ls = run_in(&nested, &xdg, &["--search-up", "lsa"]);
+    assert!(ls.status.success(), "{ls:?}");
+    assert!(String::from_utf8_lossy(&ls.stdout).contains("ancestor task"));
+
+    // Archiving lands in the found file's sibling done.txt.
+    let archive = run_in(&nested, &xdg, &["--search-up", "archive"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert!(
+        std::fs::read_to_string(root.join("done.txt"))
+            .unwrap()
+            .contains("ancestor task")
+    );
+    assert!(!nested.join("todo.txt").exists());
+}
+
+#[test]
+fn search_parent_dirs_config_enables_search_up() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("project");
+    let nested = root.join("a/b");
+    let xdg = sandbox.0.join("xdg");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(xdg.join("tuxedo")).unwrap();
+    std::fs::write(
+        xdg.join("tuxedo/config.toml"),
+        "search_parent_dirs = true\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("todo.txt"), "configured ancestor task\n").unwrap();
+
+    let ls = run_in(&nested, &xdg, &["ls"]);
+    assert!(ls.status.success(), "{ls:?}");
+    assert!(String::from_utf8_lossy(&ls.stdout).contains("configured ancestor task"));
+}

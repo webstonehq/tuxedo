@@ -202,7 +202,11 @@ Both the TUI and the CLI resolve the todo file the same way, in order:
 1. An explicit `FILE` argument (TUI only).
 2. `$TODO_FILE`, if set.
 3. `$TODO_DIR/todo.txt`, if `$TODO_DIR` is set.
-4. `./todo.txt` in the current directory, if it exists.
+4. `./todo.txt` in the current directory, if it exists. With `--search-up`
+   (or `search_parent_dirs = true` in the config), tuxedo instead walks up
+   from the current directory to the filesystem root and uses the first
+   `todo.txt` it finds — handy when working inside a project's
+   subdirectories.
 5. Otherwise the TUI shows a first-run prompt — press `c` to create
    `./todo.txt` here, or `s` to open a sample todo.txt in the system temp
    directory so you can poke around without committing to a path. (The
@@ -794,6 +798,20 @@ recurrence_builder = false
 complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
+
+### Search parent directories
+
+By default tuxedo only looks for `./todo.txt` in the current directory. To
+also search parent directories (nearest first, up to the filesystem root),
+pass `--search-up` (`tuxedo --search-up`, `tuxedo --search-up ls`) or set:
+
+```toml
+search_parent_dirs = true
+```
+
+`$TODO_FILE`, `$TODO_DIR`, and an explicit `FILE` argument still take
+precedence. The archive file follows the found `todo.txt` like `./todo.txt`
+does: `$DONE_FILE` if set, otherwise its sibling `done.txt`.
 
 ### Mouse
 

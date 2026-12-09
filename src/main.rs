@@ -33,7 +33,9 @@ fn main() -> Result<()> {
     if let Some(code) = tuxedo::cmd::run(&argv)? {
         std::process::exit(code);
     }
-    let arg = argv.first().cloned();
+    // `--search-up` may appear anywhere; the rest is parsed positionally.
+    let search_up_flag = argv.iter().any(|a| a == "--search-up");
+    let arg = argv.iter().find(|a| *a != "--search-up").cloned();
     match arg.as_deref() {
         Some("help") | Some("--help") | Some("-h") => {
             print_usage();
@@ -61,9 +63,11 @@ fn main() -> Result<()> {
     );
     // `start_mode` is `Welcome` only on a true first run (no target and no
     // ./todo.txt); every other entry opens straight into Normal.
+    let cfg = Config::load();
+    let search_up = search_up_flag || tuxedo::cmd::search_parent_dirs(&cfg);
     let (path, start_mode) = match arg.as_deref() {
         Some("--sample") => (cli::sample_path()?, Mode::Normal),
-        _ => match cli::resolve_target(arg)? {
+        _ => match cli::resolve_target(arg, search_up)? {
             cli::Target::File(p) => (p, Mode::Normal),
             // Open into the welcome prompt backed by an as-yet-uncreated
             // ./todo.txt; `handle_welcome` materializes the file the user picks.
@@ -83,7 +87,6 @@ fn main() -> Result<()> {
         }
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let cfg = Config::load();
     // Load user-supplied themes before constructing App, so the theme named
     // in cfg can resolve to a custom theme on the first `Prefs::from_config`.
     let theme_warnings = match theme::themes_dir() {
@@ -161,14 +164,15 @@ fn main() -> Result<()> {
 }
 
 fn print_usage() {
-    println!("usage: tuxedo [FILE]                 launch the TUI");
+    println!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
     println!("       tuxedo <command> [args]       run a one-shot command");
     println!("       tuxedo update");
     println!("       tuxedo help");
     println!();
     println!("Without FILE or a command, opens ./todo.txt if present; otherwise");
     println!("prompts to create ./todo.txt here or open a sample todo.txt, in");
-    println!("the interactive TUI.");
+    println!("the interactive TUI. With --search-up (or search_parent_dirs = true");
+    println!("in config), the nearest todo.txt in a parent directory is used.");
     println!();
     println!("Inside the TUI, press `s` to expose a phone-friendly capture");
     println!("endpoint on your LAN and show a QR code for it. Captures land");
@@ -198,6 +202,7 @@ fn print_usage() {
     println!("  -h, --help       show this message and exit");
     println!("  -V, --version    print version and exit");
     println!("      --sample     open the sample todo.txt in the TUI");
+    println!("      --search-up  look for todo.txt in parent directories too");
     println!();
     println!("Environment:");
     println!("  TODO_DIR     directory holding todo.txt / done.txt");

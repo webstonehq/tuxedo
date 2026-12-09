@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::App;
-use super::types::{GroupBy, Mode, View};
+use super::types::{Filter, GroupBy, Mode, View};
 use crate::core::filter::{self, ListDueBucket};
 use crate::todo::Task;
 
@@ -80,17 +80,18 @@ impl App {
         }
     }
 
-    fn rebuild_list_cache(&mut self) {
+    /// Indices of list-view tasks passing `user_filter` plus the view
+    /// toggles (done / future / blocked), unsorted. Shared with the `fd`
+    /// picker so its `J`/`K` jumps land only on dates that would show tasks.
+    pub(super) fn list_matches(&self, user_filter: &Filter, blocked: &[bool]) -> Vec<usize> {
         let tasks = self.store.tasks();
         let today = self.store.today();
         // Resolved once, not per task — a `due:` term can drive a
         // business-day walk in `threshold::shift`.
-        let needle = (!self.filter.search.is_empty())
-            .then(|| filter::resolve_needle(&self.filter.search, today));
+        let needle = (!user_filter.search.is_empty())
+            .then(|| filter::resolve_needle(&user_filter.search, today, self.prefs.search_mode));
 
-        let blocked = blocked_flags(tasks);
-
-        let mut idxs: Vec<usize> = (0..tasks.len())
+        (0..tasks.len())
             .filter(|&i| {
                 if !self.prefs.show_blocked && blocked[i] {
                     return false;
@@ -100,11 +101,18 @@ impl App {
                     self.prefs.show_done,
                     self.prefs.show_future,
                     today,
-                    &self.filter,
+                    user_filter,
                     needle.as_ref(),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    fn rebuild_list_cache(&mut self) {
+        let tasks = self.store.tasks();
+        let today = self.store.today();
+        let blocked = blocked_flags(tasks);
+        let mut idxs = self.list_matches(&self.filter, &blocked);
 
         filter::sort_by_prefs(&mut idxs, tasks, self.prefs.sort);
 
@@ -141,9 +149,37 @@ impl App {
         self.visible_cache = idxs;
     }
 
-    fn rebuild_archive_cache(&mut self) {
+    /// Indices of the active view's tasks passing `user_filter` (unsorted):
+    /// [`App::list_matches`] in List view, done.txt in Archive view.
+    pub(super) fn view_matches(&self, user_filter: &Filter) -> Vec<usize> {
+        match self.view {
+            View::List | View::Calendar => {
+                self.list_matches(user_filter, &blocked_flags(self.store.tasks()))
+            }
+            View::Archive => self.archive_matches(user_filter),
+        }
+    }
+
+    /// Archived tasks passing `user_filter`. The archive has its own filter
+    /// (see `set_view`): project/context lists, due date and search narrow
+    /// done.txt the same way they narrow the list.
+    fn archive_matches(&self, user_filter: &Filter) -> Vec<usize> {
         let archive = self.store.archive().tasks();
-        let mut idxs: Vec<usize> = (0..archive.len()).collect();
+        let needle = (!user_filter.search.is_empty()).then(|| {
+            filter::resolve_needle(
+                &user_filter.search,
+                self.store.today(),
+                self.prefs.search_mode,
+            )
+        });
+        (0..archive.len())
+            .filter(|&i| filter::passes_user_filter(&archive[i], user_filter, needle.as_ref()))
+            .collect()
+    }
+
+    fn rebuild_archive_cache(&mut self) {
+        let mut idxs = self.archive_matches(&self.filter);
+        let archive = self.store.archive().tasks();
         idxs.sort_by(|&a, &b| {
             archive[b]
                 .done_date
@@ -415,6 +451,23 @@ mod tests {
         assert_eq!(groups[1], GroupKey::ListPriority(Some('A')));
         assert_eq!(groups[2], GroupKey::ListPriority(Some('B')));
         assert_eq!(groups[3], GroupKey::ListPriority(None));
+    }
+
+    #[test]
+    fn sort_priority_keeps_z_apart_from_unprioritized() {
+        let raw = "x\n(Z) z1\ny\n(Z) z2\n";
+        for group_by in [GroupBy::None, GroupBy::Priority] {
+            let mut app = build_app(raw);
+            app.prefs.sort = Sort::Priority;
+            app.prefs.group_by = group_by;
+            app.recompute_visible();
+            let order: Vec<&str> = app
+                .visible_indices()
+                .iter()
+                .map(|&i| app.tasks()[i].raw.as_str())
+                .collect();
+            assert_eq!(order, ["(Z) z1", "(Z) z2", "x", "y"], "{group_by:?}");
+        }
     }
 
     #[test]

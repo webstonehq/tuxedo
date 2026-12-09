@@ -10,15 +10,17 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthChar;
 
 use crate::app::{App, Filter, View, WeekStart, last_of_month, month_grid};
-use crate::todo;
+use crate::theme::InkStyle;
+use crate::todo::{self, Task};
 use crate::ui::header;
+use crate::ui::task_row::relative_date_label;
 
 /// Narrowest cell that still shows a two-digit day number plus the gutter.
 const MIN_CELL_W: u16 = 3;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.bg));
+    super::fill_bg(frame, area, Style::default().bg(theme.bg.color));
     // The grid has no task rows, so clicks must not resolve against the list.
     app.view_body_rect[View::Calendar.idx()].set(Rect::default());
 
@@ -33,11 +35,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let first = selected.with_day(1).unwrap_or(selected);
     let by_day = app.calendar_tasks(first, last_of_month(selected));
 
-    // The grid ignores the `/`-search, so the chip only names project/context.
-    let filter_label = header::filter_label(&Filter {
-        search: String::new(),
-        ..app.filter.clone()
-    });
+    // The grid ignores the `/`-search, so the chip only names the filters
+    // it applies (projects, contexts, due date).
+    let filter_label = header::filter_label(
+        &Filter {
+            search: String::new(),
+            ..app.filter.clone()
+        },
+        |d| app.display_day(d),
+    );
     header::render(
         frame,
         header_area,
@@ -51,16 +57,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     );
 
     let title = Line::from(vec![
-        Span::styled("‹  ", Style::default().fg(theme.dim)),
+        Span::styled("‹  ", Style::default().ink(theme.dim)),
         Span::styled(
             selected.format("%B %Y").to_string(),
-            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.fg).add_modifier(Modifier::BOLD),
         ),
-        Span::styled("  ›", Style::default().fg(theme.dim)),
+        Span::styled("  ›", Style::default().ink(theme.dim)),
     ])
     .centered();
     frame.render_widget(
-        Paragraph::new(title).style(Style::default().bg(theme.bg)),
+        Paragraph::new(title).style(Style::default().bg(theme.bg.color)),
         title_area,
     );
 
@@ -70,9 +76,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(
             Paragraph::new(Line::styled(
                 " window too small for the calendar",
-                Style::default().fg(theme.dim),
+                Style::default().ink(theme.dim),
             ))
-            .style(Style::default().bg(theme.bg)),
+            .style(Style::default().bg(theme.bg.color)),
             body_area,
         );
         return;
@@ -92,8 +98,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         WeekStart::Monday => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     };
     let dow_style = Style::default()
-        .fg(theme.dim)
-        .bg(theme.bg)
+        .ink(theme.dim)
+        .bg(theme.bg.color)
         .add_modifier(Modifier::BOLD);
     for (col, name) in cols.iter().zip(names) {
         let text = fit(&format!(" {name}"), usize::from(col.width));
@@ -111,9 +117,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// `09:30 ` for a timed `due:`, empty otherwise: the time leads a task's
+/// text in both the grid and the day panel.
+fn time_prefix(t: &Task) -> String {
+    t.due_time
+        .as_deref()
+        .map(|time| format!("{time} "))
+        .unwrap_or_default()
+}
+
 /// One day: a band with the day number (and `+N` when tasks overflow), then
-/// one truncated task body per remaining row. The rightmost column is left
-/// as a gutter so neighbouring cells read as separate squares.
+/// one truncated task per remaining row, led by its due time when timed. The
+/// rightmost column is left as a gutter so neighbouring cells read as
+/// separate squares.
 fn render_cell(
     frame: &mut Frame,
     rect: Rect,
@@ -132,14 +148,14 @@ fn render_cell(
     let selected = date == app.calendar_day();
     let past = today.is_some_and(|t| date < t);
     let overdue = past && idxs.iter().any(|&i| !tasks[i].done);
-    let bg = if selected { theme.cursor } else { theme.bg };
-    let band = if selected { theme.cursor } else { theme.panel };
+    let bg = if selected { theme.cursor } else { theme.bg }.color;
+    let band = if selected { theme.cursor } else { theme.panel }.color;
 
-    let mut num_style = Style::default().bg(band).fg(theme.fg);
+    let mut num_style = Style::default().bg(band).ink(theme.fg);
     if Some(date) == today {
-        num_style = num_style.fg(theme.today).add_modifier(Modifier::BOLD);
+        num_style = num_style.ink(theme.today).add_modifier(Modifier::BOLD);
     } else if overdue {
-        num_style = num_style.fg(theme.overdue);
+        num_style = num_style.ink(theme.overdue);
     }
     if selected {
         num_style = num_style.add_modifier(Modifier::BOLD);
@@ -159,7 +175,7 @@ fn render_cell(
     } else {
         Line::from(vec![
             Span::styled(fit(&num, w - more.len()), num_style),
-            Span::styled(more, Style::default().bg(band).fg(theme.dim)),
+            Span::styled(more, Style::default().bg(band).ink(theme.dim)),
         ])
     };
 
@@ -168,41 +184,57 @@ fn render_cell(
         let t = &tasks[i];
         let style = if t.done {
             Style::default()
-                .fg(theme.done)
+                .ink(theme.done)
                 .add_modifier(Modifier::CROSSED_OUT)
         } else if past {
-            Style::default().fg(theme.overdue)
+            Style::default().ink(theme.overdue)
         } else {
-            Style::default().fg(theme.fg)
+            Style::default().ink(theme.fg)
         };
-        let body = format!(" {}", todo::body_only(&t.raw));
-        lines.push(Line::from(Span::styled(fit(&body, w), style.bg(bg))));
+        let text = format!(" {}{}", time_prefix(t), todo::body_only(&t.raw));
+        lines.push(Line::from(Span::styled(fit(&text, w), style.bg(bg))));
     }
     frame.render_widget(Paragraph::new(lines).style(Style::default().bg(bg)), inner);
 }
 
 /// Detail-pane slot in calendar view: the selected day's tasks, in the same
-/// order and with the same filters as the grid.
+/// order and with the same filters as the grid. The day reads in
+/// `date_format`, followed by its relative label when relative dates are on
+/// (else a `today` marker on today).
 pub fn render_day_panel(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.panel));
+    super::fill_bg(frame, area, Style::default().bg(theme.panel.color));
     app.detail_rect.set(area);
     app.detail_token_index.replace(Vec::new());
 
     let day = app.calendar_day();
+    let iso = day.format("%Y-%m-%d").to_string();
     let idxs = app
         .calendar_tasks(day, day)
         .remove(&day)
         .unwrap_or_default();
     let w = usize::from(area.width).saturating_sub(2);
-    let dim = Style::default().fg(theme.dim);
+    let dim = Style::default().ink(theme.dim);
 
     let mut date_spans = vec![Span::styled(
-        format!(" {}", day.format("%a %Y-%m-%d")),
-        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        format!(" {} {}", day.format("%a"), app.prefs.display_date(&iso)),
+        Style::default().ink(theme.fg).add_modifier(Modifier::BOLD),
     )];
-    if day.format("%Y-%m-%d").to_string() == app.today() {
-        date_spans.push(Span::styled("  today", Style::default().fg(theme.today)));
+    let marker = if app.prefs.relative_dates {
+        relative_date_label(&iso, app.today())
+    } else {
+        (iso == app.today()).then(|| "today".to_string())
+    };
+    if let Some(label) = marker {
+        let ink = if iso == app.today() {
+            theme.today
+        } else {
+            theme.dim
+        };
+        date_spans.push(Span::styled(
+            format!("  {label}"),
+            Style::default().ink(ink),
+        ));
     }
     let mut lines = vec![
         Line::from(Span::styled(" DAY", dim.add_modifier(Modifier::BOLD))),
@@ -218,21 +250,26 @@ pub fn render_day_panel(frame: &mut Frame, area: Rect, app: &App) {
         let mut spans = vec![Span::raw(" ")];
         let mut used = 0;
         if t.done {
-            spans.push(Span::styled("x ", Style::default().fg(theme.done)));
+            spans.push(Span::styled("x ", Style::default().ink(theme.done)));
             used += 2;
         } else if let Some(p) = t.priority {
             spans.push(Span::styled(
                 format!("({p}) "),
                 Style::default()
-                    .fg(theme.priority_color(p))
+                    .ink(theme.priority_color(p))
                     .add_modifier(Modifier::BOLD),
             ));
             used += 4;
         }
+        let time = time_prefix(t);
+        if !time.is_empty() {
+            used += time.chars().count();
+            spans.push(Span::styled(time, dim));
+        }
         let style = if t.done {
-            Style::default().fg(theme.done)
+            Style::default().ink(theme.done)
         } else {
-            Style::default().fg(theme.fg)
+            Style::default().ink(theme.fg)
         };
         spans.push(Span::styled(
             fit(&todo::body_only(&t.raw), w.saturating_sub(used)),
@@ -243,7 +280,7 @@ pub fn render_day_panel(frame: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::raw(""));
     lines.push(Line::styled(" Enter  list this day's tasks", dim));
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg)),
+        Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg)),
         area,
     );
 }

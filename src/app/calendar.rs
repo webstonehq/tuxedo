@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use chrono::{Datelike, Days, Months, NaiveDate};
 
-use super::types::{Mode, Sort, View};
+use super::types::{Filter, Mode, Sort, View};
 use super::visibility::blocked_flags;
 use super::{App, WeekStart};
 use crate::core::filter;
@@ -101,51 +101,48 @@ impl App {
         }
     }
 
-    /// Enter: switch to the list filtered to the selected day's due tasks.
+    /// Enter: switch to the list filtered to the selected day, through the
+    /// same due-date filter `fd` sets (so a timed `due:` counts for its
+    /// day). The `/`-search is dropped: the grid ignores it, and the list
+    /// should show the tasks the day panel showed.
     pub fn calendar_filter_selected_day(&mut self) {
         let day = self.calendar_day.format("%Y-%m-%d").to_string();
         self.set_view(View::List);
-        self.set_search(format!("due:{day}"));
+        self.filter.due = Some(day);
+        self.set_search(String::new());
     }
 
-    /// Tasks due in `from..=to`, keyed by due date, each day in priority
-    /// order. Applies what the list applies — project/context filters and
-    /// the show-done / show-future / show-blocked toggles — except the
-    /// `/`-search, so the grid stays a whole-month view. Tasks with an
-    /// unparseable `due:` are skipped.
+    /// Tasks due in `from..=to`, keyed by due date (the date part of a timed
+    /// `due:`), each day in time order with untimed tasks after, ties by
+    /// priority. Applies what the list applies — the project/context lists,
+    /// the `fd` due filter and the show-done / show-future / show-blocked
+    /// toggles — except the `/`-search, so the grid stays a whole-month
+    /// view. Tasks with an unparseable `due:` are skipped.
     pub fn calendar_tasks(
         &self,
         from: NaiveDate,
         to: NaiveDate,
     ) -> BTreeMap<NaiveDate, Vec<usize>> {
         let tasks = self.store.tasks();
-        let today = self.store.today();
-        let blocked = blocked_flags(tasks);
+        let unsearched = Filter {
+            search: String::new(),
+            ..self.filter.clone()
+        };
         let mut days: BTreeMap<NaiveDate, Vec<usize>> = BTreeMap::new();
-        for (i, t) in tasks.iter().enumerate() {
-            let Some(due) = t
+        for i in self.list_matches(&unsearched, &blocked_flags(tasks)) {
+            let Some(due) = tasks[i]
                 .due
                 .as_deref()
                 .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
             else {
                 continue;
             };
-            if due < from || due > to || (!self.prefs.show_blocked && blocked[i]) {
-                continue;
-            }
-            if filter::list_predicate(
-                t,
-                self.prefs.show_done,
-                self.prefs.show_future,
-                today,
-                &self.filter,
-                None,
-            ) {
+            if (from..=to).contains(&due) {
                 days.entry(due).or_default().push(i);
             }
         }
         for idxs in days.values_mut() {
-            filter::sort_by_prefs(idxs, tasks, Sort::Priority);
+            filter::sort_by_prefs(idxs, tasks, Sort::Due);
         }
         days
     }
@@ -245,17 +242,55 @@ mod tests {
     }
 
     #[test]
+    fn calendar_tasks_honour_filter_lists_due_filter_and_times() {
+        let mut app = build_app(
+            "Lunch +home due:2026-05-08T12:30\n\
+             (A) Standup +work due:2026-05-08T09:00\n\
+             (B) Untimed +work due:2026-05-08\n\
+             Gym +health due:2026-05-08T07:00\n\
+             Later +work due:2026-05-12T08:00\n",
+        );
+        let may = |app: &App| app.calendar_tasks(d(2026, 5, 1), d(2026, 5, 31));
+        // Timed tasks in time order (by the date part of a timed `due:`),
+        // then untimed ones.
+        assert_eq!(may(&app)[&d(2026, 5, 8)], vec![3, 1, 0, 2]);
+        // Several projects: a task with either one shows.
+        app.filter.projects = vec!["work".into(), "home".into()];
+        app.recompute_visible();
+        assert_eq!(may(&app)[&d(2026, 5, 8)], vec![1, 0, 2]);
+        // An `fd` due filter narrows the grid to that day.
+        app.filter.due = Some("2026-05-12".into());
+        let days = may(&app);
+        assert_eq!(days.keys().copied().collect::<Vec<_>>(), [d(2026, 5, 12)]);
+    }
+
+    #[test]
     fn enter_filters_list_to_selected_day() {
         let mut app = build_app(
-            "Report due:2026-05-08\nDentist due:2026-05-09\nNo due date\nAlso report due:2026-05-08\n",
+            "Report due:2026-05-08\nDentist due:2026-05-09\nNo due date\nAlso report due:2026-05-08T10:00\n",
         );
+        app.set_search("report".into());
         app.toggle_calendar_view();
         assert_eq!(app.view(), View::Calendar);
         app.calendar_move_days(2);
         app.calendar_filter_selected_day();
         assert_eq!(app.view(), View::List);
-        assert_eq!(app.filter().search, "due:2026-05-08");
-        assert_eq!(app.visible_indices(), &[0, 3]);
+        assert_eq!(app.filter().due.as_deref(), Some("2026-05-08"));
+        assert_eq!(app.filter().search, "", "the grid ignored the search");
+        // The timed task sorts first; both match the day.
+        assert_eq!(app.visible_indices(), &[3, 0]);
+    }
+
+    #[test]
+    fn list_and_calendar_share_a_filter_apart_from_the_archive() {
+        let mut app = build_app("a +work due:2026-05-08\nb +home due:2026-05-08\n");
+        app.set_project_filter(Some("work".into()));
+        app.toggle_calendar_view();
+        assert_eq!(app.filter().projects, ["work"]);
+        app.set_view(View::Archive);
+        assert!(app.filter().projects.is_empty());
+        app.set_view(View::Calendar);
+        assert_eq!(app.filter().projects, ["work"]);
     }
 
     #[test]

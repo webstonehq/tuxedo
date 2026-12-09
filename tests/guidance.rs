@@ -138,6 +138,46 @@ fn status_hint_uses_effective_keys_and_drops_unbound_actions() {
 }
 
 #[test]
+fn status_lists_chord_continuations_while_a_prefix_is_pending() {
+    let mut app = app();
+    app.chord.arm('f');
+    let status = screen(&app, 220, 24).lines().last().unwrap().to_string();
+    assert!(status.contains("NORMAL f…"), "{status}");
+    assert!(
+        status.contains(
+            "p filter by project · c filter by context · d filter by due date · \
+             f pick saved filter · s save search as filter · g pick task grouping"
+        ),
+        "{status}"
+    );
+    assert!(!status.contains("n new"), "{status}");
+
+    app.chord.clear();
+    let status = screen(&app, 220, 24).lines().last().unwrap().to_string();
+    assert!(!status.contains("filter by project"), "{status}");
+    assert!(status.contains("n new"), "{status}");
+}
+
+#[test]
+fn status_chord_hint_drops_whole_entries_on_narrow_terminals() {
+    let mut app = app();
+    app.chord.arm('f');
+    let status = screen(&app, 100, 24).lines().last().unwrap().to_string();
+    assert!(status.contains("p filter by project · "), "{status}");
+    assert!(status.contains(" …"), "{status}");
+    assert!(!status.contains("g pick task grouping"), "{status}");
+}
+
+#[test]
+fn status_chord_hint_follows_custom_prefixes() {
+    let mut app = app();
+    app.keybinds = KeyBindings::parse("[normal]\npick_project = \"mp\"\nundo = \"mu\"\n");
+    app.chord.arm('m');
+    let status = screen(&app, 160, 24).lines().last().unwrap().to_string();
+    assert!(status.contains("p filter by project · u undo"), "{status}");
+}
+
+#[test]
 fn search_line_shows_with_status_bar_hidden() {
     let mut app = app();
     app.prefs.layout.status_bar = false;

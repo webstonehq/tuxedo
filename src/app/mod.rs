@@ -26,6 +26,7 @@ mod mutations;
 pub mod palette;
 mod picker;
 mod prefs;
+mod repeat;
 mod saved;
 mod selection;
 mod types;
@@ -54,8 +55,8 @@ pub use palette::CommandPaletteState;
 pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
-    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, GroupBy, LEADER_WINDOW,
-    Mode, SavedFilter, Sort, UNDO_LIMIT, View,
+    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterOrder, FilterSection,
+    FilterTarget, GroupBy, LEADER_WINDOW, Mode, SavedFilter, Sort, UNDO_LIMIT, View,
 };
 pub use visibility::{GroupKey, Row};
 
@@ -97,6 +98,10 @@ pub struct App {
     /// flash messages and refresh the visible cache); read via `tasks()`,
     /// `archive()`, `task_raw()`, etc.
     pub(crate) store: Store,
+    /// Wall-clock `HH:MM` used to flag timed `due:` values as overdue once
+    /// their time passes. Starts at `00:00`; the run loop keeps it current
+    /// via [`App::refresh_now_time`].
+    now_time: String,
     /// Crate-private: writing here would not invalidate `visible_cache`.
     /// Read via `view()`; mutate via `set_view()`.
     pub(crate) view: View,
@@ -110,6 +115,10 @@ pub struct App {
     /// Crate-private: same reason as `view` — `visible_cache` would drift.
     /// Read via `filter()`; mutate via `set_search`/`set_project`/etc.
     pub(crate) filter: Filter,
+    /// The inactive view's filter. List and Archive keep separate filters
+    /// (`set_view` swaps this with `filter`), so filtering done.txt never
+    /// clobbers the list filter and vice versa.
+    inactive_filter: Filter,
     pub draft: DraftState,
     pub selection: Selection,
     flash_state: Flash,
@@ -164,6 +173,14 @@ pub struct App {
     /// `filter.search` so duplicate queries don't strand j/k. Only
     /// meaningful while `Mode::PickSavedFilter`; re-seeded on each open.
     saved_pick_idx: usize,
+    /// Values pinned with `space` in the `fp`/`fc` picker; they stay in the
+    /// filter while j/k move the previewed value. Empty outside the pickers.
+    pick_pinned: Vec<String>,
+    /// Value the `fp`/`fc` picker currently previews (and `r` renames).
+    pick_current: Option<String>,
+    /// Mode a `+`/`c`/`#` prompt returns to on Enter/Esc, so a prompt opened
+    /// from Visual applies to the selection and keeps Visual on cancel.
+    prompt_prior: Mode,
     pub command_palette: CommandPaletteState,
     /// Vertical scroll offset (rows from the top of the line list) for each
     /// view, keyed by `View::idx()`. Updated at render time via `Cell` so the
@@ -195,6 +212,9 @@ pub struct App {
     /// First visible row of the help overlay; see [`App::help_scroll`].
     /// A `Cell` because the renderer clamps it to the content height.
     help_scroll: Cell<u16>,
+    /// Width of the add/edit dialog's wrapped input at the last render, so
+    /// `↑`/`↓` move between the rows on screen. 0 before the first render.
+    pub dialog_input_w: Cell<u16>,
     /// Handle to the in-TUI capture server. `None` until the first time
     /// the user presses `s` (or invokes "show capture QR" from the
     /// palette). Once bound, the entry stays for the rest of the
@@ -219,6 +239,8 @@ pub struct App {
     /// switching views, so returning from an Enter-filtered list lands on
     /// the same day.
     calendar_day: chrono::NaiveDate,
+    /// Last change `.` replays; `None` until a repeatable change is made.
+    last_change: Option<repeat::Repeatable>,
 }
 
 impl App {
@@ -244,6 +266,7 @@ impl App {
         // Read saved filters before `cfg` is moved into `Prefs::from_config`.
         let note_dir = note::notes_dir_from_config(cfg.notes_dir.as_deref());
         store.set_hooks(cfg.hooks.clone());
+        store.set_track_updated(cfg.track_updated.unwrap_or(false));
         let saved_filters = cfg
             .filters
             .iter()
@@ -256,12 +279,14 @@ impl App {
             chrono::NaiveDate::parse_from_str(store.today(), "%Y-%m-%d").unwrap_or_default();
         let mut app = Self {
             store,
+            now_time: "00:00".to_string(),
             view: View::List,
             mode: Mode::Normal,
             prefs: Prefs::from_config(cfg),
             cursor: 0,
             view_cursor: [0; 3],
             filter: Filter::default(),
+            inactive_filter: Filter::default(),
             draft: DraftState::default(),
             selection: Selection::default(),
             flash_state: Flash::default(),
@@ -284,6 +309,9 @@ impl App {
             saved_filters,
             saved_pick_restore: None,
             saved_pick_idx: 0,
+            pick_pinned: Vec::new(),
+            pick_current: None,
+            prompt_prior: Mode::Normal,
             command_palette: CommandPaletteState::default(),
             view_scroll: std::array::from_fn(|_| Cell::new(0)),
             view_body_rect: std::array::from_fn(|_| Cell::new(Rect::default())),
@@ -293,6 +321,7 @@ impl App {
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
             help_scroll: Cell::new(0),
+            dialog_input_w: Cell::new(0),
             share: None,
             notes_dir: note_dir,
             pending_editor_path: None,
@@ -300,6 +329,7 @@ impl App {
             pending_editor_task: None,
             theme_pick_orig: 0,
             calendar_day,
+            last_change: None,
         };
         app.recompute_visible();
         app
@@ -314,8 +344,10 @@ impl App {
     pub fn open_file(&mut self, file_path: PathBuf, done_path: PathBuf, body: String) {
         let today = self.store.today().to_string();
         let hooks = self.store.hooks();
+        let track_updated = self.store.track_updated();
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
         self.store.set_hooks(hooks);
+        self.store.set_track_updated(track_updated);
         self.file_path = file_path;
         self.cursor = 0;
         self.recompute_visible();
@@ -512,6 +544,28 @@ impl App {
         self.store.tasks()
     }
 
+    /// Task source of the active view: `archive().tasks()` in Archive view,
+    /// `tasks()` otherwise. `cur_abs()` and the filter apply to this slice.
+    pub fn view_tasks(&self) -> &[Task] {
+        match self.view {
+            View::Archive => self.store.archive().tasks(),
+            View::List | View::Calendar => self.store.tasks(),
+        }
+    }
+
+    /// Projects or contexts of the active view with counts, ordered like the
+    /// sidebar (`filter_order`): open tasks in List (and Calendar) view,
+    /// every done.txt task in Archive view.
+    pub fn view_tag_counts(&self, pick: fn(&Task) -> &Vec<String>) -> Vec<(String, usize)> {
+        let order = self.prefs.filter_order;
+        match self.view {
+            View::Archive => {
+                crate::core::filter::count_ordered(self.store.archive().tasks(), order, pick)
+            }
+            View::List | View::Calendar => ordered_unique(self.store.tasks(), order, pick),
+        }
+    }
+
     /// Read-only view of the archived (`done.txt`) tasks.
     pub fn archive(&self) -> &Archive {
         self.store.archive()
@@ -520,6 +574,35 @@ impl App {
     /// The cached "today" (ISO `YYYY-MM-DD`) the store resolves dates against.
     pub fn today(&self) -> &str {
         self.store.today()
+    }
+
+    /// A `YYYY-MM-DD` day as task rows show it: the relative label when
+    /// relative dates are on and it is near, else the configured
+    /// `date_format` (ISO when unset).
+    pub fn display_day(&self, date: &str) -> String {
+        crate::ui::task_row::format_due(
+            date,
+            None,
+            self.today(),
+            self.prefs.relative_dates,
+            self.prefs.date_format.as_deref(),
+        )
+        .unwrap_or_else(|| date.to_string())
+    }
+
+    /// The cached wall-clock time (`HH:MM`) rows use to flag timed dues.
+    pub fn now_time(&self) -> &str {
+        &self.now_time
+    }
+
+    /// Update the cached wall-clock time. Returns `true` iff it changed, so
+    /// the caller redraws (at most once a minute).
+    pub fn refresh_now_time(&mut self, now: String) -> bool {
+        if self.now_time == now {
+            return false;
+        }
+        self.now_time = now;
+        true
     }
 
     pub fn queue_editor_path(&mut self, path: PathBuf) {
@@ -576,11 +659,7 @@ impl App {
     /// Task under the cursor, resolved against the active view's source:
     /// `archive.tasks()` in Archive view, `tasks` otherwise.
     pub fn cur_task(&self) -> Option<&Task> {
-        let i = self.cur_abs()?;
-        match self.view {
-            View::Archive => self.store.archive().tasks().get(i),
-            _ => self.store.tasks().get(i),
-        }
+        self.view_tasks().get(self.cur_abs()?)
     }
 
     /// Pump archive state (startup loader + external `done.txt` edits). Returns
@@ -678,25 +757,22 @@ impl App {
         self.detail_rect.get()
     }
 
-    /// Apply `target`'s filter if it isn't already active, otherwise clear
-    /// it.The toggle behind both sidebar and detail-pane filter clicks.
+    /// Add `target` to the active project/context filter, or remove it when
+    /// it's already selected. The toggle behind both sidebar and detail-pane
+    /// filter clicks; several projects (or contexts) can be active at once.
     pub fn toggle_filter_target(&mut self, target: FilterTarget) {
-        match target {
-            FilterTarget::Project(name) => {
-                if self.filter.project.as_deref() == Some(name.as_str()) {
-                    self.set_project_filter(None);
-                } else {
-                    self.set_project_filter(Some(name));
-                }
+        let (selected, name) = match target {
+            FilterTarget::Project(name) => (&mut self.filter.projects, name),
+            FilterTarget::Context(name) => (&mut self.filter.contexts, name),
+        };
+        match selected.iter().position(|n| *n == name) {
+            Some(i) => {
+                selected.remove(i);
             }
-            FilterTarget::Context(name) => {
-                if self.filter.context.as_deref() == Some(name.as_str()) {
-                    self.set_context_filter(None);
-                } else {
-                    self.set_context_filter(Some(name));
-                }
-            }
+            None => selected.push(name),
         }
+        self.cursor = 0;
+        self.recompute_visible();
     }
 
     /// Switch top-level view. Recomputes the cache so the next frame reflects
@@ -707,6 +783,10 @@ impl App {
             return;
         }
         self.view_cursor[self.view.idx()] = self.cursor;
+        // The archive keeps its own filter; the list and calendar share one.
+        if (self.view == View::Archive) != (view == View::Archive) {
+            std::mem::swap(&mut self.filter, &mut self.inactive_filter);
+        }
         self.view = view;
         self.recompute_visible();
         self.cursor = self.view_cursor[view.idx()];
@@ -731,16 +811,16 @@ impl App {
         self.recompute_visible();
     }
 
-    /// Set or clear the active project filter. `None` removes it.
+    /// Replace the project filter with `project`. `None` removes it.
     pub fn set_project_filter(&mut self, project: Option<String>) {
-        self.filter.project = project;
+        self.filter.projects = project.into_iter().collect();
         self.cursor = 0;
         self.recompute_visible();
     }
 
-    /// Set or clear the active context filter. `None` removes it.
+    /// Replace the context filter with `context`. `None` removes it.
     pub fn set_context_filter(&mut self, context: Option<String>) {
-        self.filter.context = context;
+        self.filter.contexts = context.into_iter().collect();
         self.cursor = 0;
         self.recompute_visible();
     }
@@ -851,6 +931,8 @@ impl App {
     /// layout changes take effect immediately.
     pub fn reload_config(&mut self, new_cfg: Config) {
         self.store.set_hooks(new_cfg.hooks.clone());
+        self.store
+            .set_track_updated(new_cfg.track_updated.unwrap_or(false));
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters

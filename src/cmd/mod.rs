@@ -2,6 +2,7 @@
 //! [`Store`]. A recognized subcommand runs once; otherwise the binary launches
 //! the TUI.
 
+mod color;
 mod json;
 
 use anyhow::{Context, Result};
@@ -19,17 +20,23 @@ struct Args {
     json: bool,
     /// `-f`/`--force`: skip confirmation prompts (matches todo.sh's `-f`).
     force: bool,
+    /// `-c`/`--color` → `Some(true)`, `-p`/`--plain` → `Some(false)`; the
+    /// last one wins (todo.sh). `None` defers to the environment.
+    color: Option<bool>,
     free: Vec<String>,
 }
 
 fn parse_args(rest: &[String]) -> Result<Args, String> {
     let mut json = false;
     let mut force = false;
+    let mut color = None;
     let mut free = Vec::new();
     for a in rest {
         match a.as_str() {
             "--json" => json = true,
             "-f" | "--force" => force = true,
+            "-c" | "--color" => color = Some(true),
+            "-p" | "--plain" => color = Some(false),
             // Consumed by `run` before path resolution.
             "--search-up" => {}
             s if s.starts_with('-') && s != "-" => {
@@ -38,7 +45,12 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
             _ => free.push(a.clone()),
         }
     }
-    Ok(Args { json, force, free })
+    Ok(Args {
+        json,
+        force,
+        color,
+        free,
+    })
 }
 
 /// Whether config enables walking up parent directories for `todo.txt`.
@@ -55,12 +67,16 @@ const SUBCOMMANDS: &[&str] = &[
 
 /// Locate the subcommand: the first non-global token, if it is a known
 /// subcommand. Returns its index in `argv`. Global flags (`--json`, `-f`/
-/// `--force`, `--search-up`) may precede it, todo.sh-style.
+/// `--force`, `-c`/`--color`, `-p`/`--plain`, `--search-up`) may precede
+/// it, todo.sh-style.
 fn find_subcommand(argv: &[String]) -> Option<usize> {
     let mut i = 0;
     while i < argv.len() {
         let a = argv[i].as_str();
-        if matches!(a, "--json" | "-f" | "--force" | "--search-up") {
+        if matches!(
+            a,
+            "--json" | "-f" | "--force" | "-c" | "--color" | "-p" | "--plain" | "--search-up"
+        ) {
             i += 1;
         } else {
             return SUBCOMMANDS.contains(&a).then_some(i);
@@ -112,6 +128,15 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
     let json = args.json;
     let force = args.force;
     let pos = &args.free;
+    let palette = (!json
+        && color::enabled(
+            args.color,
+            std::env::var("TODOTXT_PLAIN").ok().as_deref(),
+            std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+            std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        ))
+    .then(color::Palette::from_env);
+    let palette = palette.as_ref();
     let mut code = match cmd.as_str() {
         "add" | "a" => cmd_add(&mut store, pos, json),
         "append" | "app" => cmd_text_op(&mut store, pos, json, TextOp::Append),
@@ -125,11 +150,11 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         }
         "del" | "rm" => cmd_del(&mut store, pos, json, force),
         "archive" => cmd_archive(&mut store, json),
-        "list" | "ls" => cmd_list(&store, pos, json),
-        "listall" | "lsa" => cmd_listall(&store, pos, json),
-        "listpri" | "lsp" => cmd_listpri(&store, pos, json),
-        "listproj" | "lsprj" => cmd_listtags(&store, json, TagKind::Project),
-        "listcon" | "lsc" => cmd_listtags(&store, json, TagKind::Context),
+        "list" | "ls" => cmd_list(&store, pos, json, palette),
+        "listall" | "lsa" => cmd_listall(&store, pos, json, palette),
+        "listpri" | "lsp" => cmd_listpri(&store, pos, json, palette),
+        "listproj" | "lsprj" => cmd_listtags(&store, json, TagKind::Project, palette),
+        "listcon" | "lsc" => cmd_listtags(&store, json, TagKind::Context, palette),
         "edit" | "e" => cmd_edit(&mut store, pos, json),
         other => {
             eprintln!("tuxedo: unknown command: {other}");
@@ -686,14 +711,24 @@ fn num_width(total: usize) -> usize {
 }
 
 /// Print numbered task rows (todo.sh format: right-aligned number, single
-/// space, raw line). `width` is shared so columns line up.
-fn print_rows(tasks: &[Task], idxs: &[usize], width: usize) {
+/// space, raw line). `width` is shared so columns line up. With a `palette`
+/// the rows are highlighted; the visible text is unchanged.
+fn print_rows(
+    tasks: &[Task],
+    idxs: &[usize],
+    width: usize,
+    today: &str,
+    palette: Option<&color::Palette>,
+) {
     for &i in idxs {
-        println!("{:>width$} {}", i + 1, tasks[i].raw);
+        match palette {
+            Some(p) => println!("{}", p.row(i + 1, width, &tasks[i], today)),
+            None => println!("{:>width$} {}", i + 1, tasks[i].raw),
+        }
     }
 }
 
-fn cmd_list(store: &Store, pos: &[String], json: bool) -> i32 {
+fn cmd_list(store: &Store, pos: &[String], json: bool, palette: Option<&color::Palette>) -> i32 {
     let filter = filter_from_terms(pos);
     let tasks = store.tasks();
     let idxs = matching_indices(tasks, &filter, store.today(), |_| true);
@@ -701,7 +736,7 @@ fn cmd_list(store: &Store, pos: &[String], json: bool) -> i32 {
         let refs: Vec<(usize, &Task)> = idxs.iter().map(|&i| (i + 1, &tasks[i])).collect();
         println!("{}", json::task_array(&refs));
     } else {
-        print_rows(tasks, &idxs, num_width(tasks.len()));
+        print_rows(tasks, &idxs, num_width(tasks.len()), store.today(), palette);
         println!("--");
         println!(
             "{}: {} of {} tasks shown",
@@ -713,7 +748,7 @@ fn cmd_list(store: &Store, pos: &[String], json: bool) -> i32 {
     0
 }
 
-fn cmd_listall(store: &Store, pos: &[String], json: bool) -> i32 {
+fn cmd_listall(store: &Store, pos: &[String], json: bool, palette: Option<&color::Palette>) -> i32 {
     let filter = filter_from_terms(pos);
     let tasks = store.tasks();
     let live = matching_indices(tasks, &filter, store.today(), |_| true);
@@ -730,8 +765,8 @@ fn cmd_listall(store: &Store, pos: &[String], json: bool) -> i32 {
         );
     } else {
         let width = num_width(tasks.len().max(archived_tasks.len()));
-        print_rows(tasks, &live, width);
-        print_rows(archived_tasks, &done, width);
+        print_rows(tasks, &live, width, store.today(), palette);
+        print_rows(archived_tasks, &done, width, store.today(), palette);
         println!("--");
         println!(
             "{}: {} of {} tasks shown",
@@ -753,7 +788,7 @@ fn cmd_listall(store: &Store, pos: &[String], json: bool) -> i32 {
     0
 }
 
-fn cmd_listpri(store: &Store, pos: &[String], json: bool) -> i32 {
+fn cmd_listpri(store: &Store, pos: &[String], json: bool, palette: Option<&color::Palette>) -> i32 {
     // Optional single PRIORITY filter (A-Z).
     let only: Option<char> = match pos.first() {
         None => None,
@@ -775,7 +810,7 @@ fn cmd_listpri(store: &Store, pos: &[String], json: bool) -> i32 {
         let refs: Vec<(usize, &Task)> = idxs.iter().map(|&i| (i + 1, &tasks[i])).collect();
         println!("{}", json::task_array(&refs));
     } else {
-        print_rows(tasks, &idxs, num_width(tasks.len()));
+        print_rows(tasks, &idxs, num_width(tasks.len()), store.today(), palette);
         println!("--");
         println!(
             "{}: {} of {} tasks shown",
@@ -792,7 +827,7 @@ enum TagKind {
     Context,
 }
 
-fn cmd_listtags(store: &Store, json: bool, kind: TagKind) -> i32 {
+fn cmd_listtags(store: &Store, json: bool, kind: TagKind, palette: Option<&color::Palette>) -> i32 {
     // todo.sh `listproj`/`listcon` greps the whole todo.txt (completed lines
     // included) and `sort -u`s the results — alphabetical and unique. This
     // differs from the TUI sidebar, which orders by count and excludes done
@@ -820,7 +855,10 @@ fn cmd_listtags(store: &Store, json: bool, kind: TagKind) -> i32 {
         );
     } else {
         for n in &names {
-            println!("{sigil}{n}");
+            match palette {
+                Some(p) => println!("{}", p.tag(sigil, n)),
+                None => println!("{sigil}{n}"),
+            }
         }
     }
     0
@@ -885,6 +923,18 @@ mod tests {
         assert!(a.json);
         assert!(a.force);
         assert_eq!(a.free, vec!["3".to_string()]);
+        assert_eq!(a.color, None);
+    }
+
+    #[test]
+    fn color_flags_last_one_wins() {
+        assert_eq!(parse_args(&argv(&["-c", "-p"])).unwrap().color, Some(false));
+        assert_eq!(
+            parse_args(&argv(&["--plain", "--color"])).unwrap().color,
+            Some(true)
+        );
+        assert_eq!(find_subcommand(&argv(&["-p", "ls"])), Some(1));
+        assert_eq!(find_subcommand(&argv(&["--color", "-f", "lsa"])), Some(2));
     }
 
     #[test]

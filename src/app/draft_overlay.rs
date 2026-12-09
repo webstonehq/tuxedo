@@ -725,7 +725,7 @@ impl App {
 impl App {
     pub fn open_priority_chooser(&mut self) {
         // A draft priority outside the ring has no row of its own, so the
-        // cursor starts at the first preset, matching what `p` does in the list.
+        // cursor starts at the first preset.
         let selected = find_priority(self.draft.text())
             .and_then(|p| self.prefs.priority_presets.iter().position(|&c| c == p))
             .unwrap_or(0);

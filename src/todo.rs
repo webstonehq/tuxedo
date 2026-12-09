@@ -390,13 +390,14 @@ impl Task {
 }
 
 /// Next priority in the `presets` ring: each preset in order, then clear,
-/// then wrap. A priority outside the ring is treated as unset, so it pulls the
-/// task to the first preset rather than clearing.
+/// then wrap. A priority outside the ring is cleared.
 pub fn next_in_cycle(current: Option<char>, presets: &[char]) -> Option<char> {
-    match current.and_then(|c| presets.iter().position(|&p| p == c)) {
+    let Some(c) = current else {
+        return presets.first().copied();
+    };
+    match presets.iter().position(|&p| p == c) {
         Some(i) if i + 1 < presets.len() => Some(presets[i + 1]),
-        Some(_) => None,
-        None => presets.first().copied(),
+        _ => None,
     }
 }
 
@@ -698,9 +699,10 @@ mod tests {
     }
 
     #[test]
-    fn next_in_cycle_off_ring_priority_pulls_to_first_preset() {
+    fn next_in_cycle_off_ring_priority_clears() {
         let ring = ['A', 'B', 'C'];
-        assert_eq!(next_in_cycle(Some('Z'), &ring), Some('A'));
+        assert_eq!(next_in_cycle(Some('Z'), &ring), None);
+        assert_eq!(next_in_cycle(Some('B'), &['A', 'C']), None);
     }
 
     #[test]

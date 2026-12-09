@@ -276,10 +276,21 @@ fn unquote(s: &str) -> &str {
     }
 }
 
+/// Accepts `A, B, C` and the TOML-array form `["A", "B", "C"]`.
 fn parse_priorities(v: &str) -> Vec<char> {
+    let v = v.trim();
+    let v = v
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(v);
     let mut out: Vec<char> = Vec::new();
     for entry in v.split(',') {
-        let mut chars = entry.trim().chars();
+        let entry = entry.trim();
+        let entry = ['"', '\'']
+            .iter()
+            .find_map(|&q| entry.strip_prefix(q)?.strip_suffix(q))
+            .unwrap_or(entry);
+        let mut chars = entry.chars();
         let (Some(ch), None) = (chars.next(), chars.next()) else {
             continue;
         };
@@ -347,6 +358,14 @@ mod tests {
     fn priorities_drop_invalid_entries() {
         let c = parse("priorities = A, , AB, 3, !, z\n");
         assert_eq!(c.priorities, vec!['A', 'Z']);
+    }
+
+    #[test]
+    fn priorities_accept_bracketed_quoted_list() {
+        let c = parse("priorities = [\"A\", \"c\", 'E']\n");
+        assert_eq!(c.priorities, vec!['A', 'C', 'E']);
+        let c = parse("priorities = [A, B]\n");
+        assert_eq!(c.priorities, vec!['A', 'B']);
     }
 
     #[test]

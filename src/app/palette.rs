@@ -21,6 +21,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::BeginAdd,
     },
     PaletteEntry {
+        label: "new subtask of current task",
+        action: Action::AddSubtask,
+    },
+    PaletteEntry {
         label: "edit current task (normal mode)",
         action: Action::BeginEdit,
     },
@@ -49,7 +53,7 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::MoveTaskUp,
     },
     PaletteEntry {
-        label: "add project to current task",
+        label: "add or remove project on current task",
         action: Action::BeginPromptProject,
     },
     PaletteEntry {
@@ -77,16 +81,20 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::CopyBody,
     },
     PaletteEntry {
-        label: "open task note",
+        label: "open task note (create if missing)",
         action: Action::OpenNote,
-    },
-    PaletteEntry {
-        label: "create or open task note",
-        action: Action::CreateOrOpenNote,
     },
     PaletteEntry {
         label: "undo",
         action: Action::Undo,
+    },
+    PaletteEntry {
+        label: "redo",
+        action: Action::Redo,
+    },
+    PaletteEntry {
+        label: "repeat last change",
+        action: Action::RepeatLast,
     },
     PaletteEntry {
         label: "cursor down",
@@ -129,6 +137,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::PickStatus,
     },
     PaletteEntry {
+        label: "filter by due date",
+        action: Action::PickDueDate,
+    },
+    PaletteEntry {
         label: "pick saved filter",
         action: Action::PickSavedFilter,
     },
@@ -163,6 +175,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
     PaletteEntry {
         label: "toggle archive view",
         action: Action::ToggleArchiveView,
+    },
+    PaletteEntry {
+        label: "toggle calendar view",
+        action: Action::ToggleCalendarView,
     },
     PaletteEntry {
         label: "archive completed tasks",
@@ -203,6 +219,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
     PaletteEntry {
         label: "toggle line numbers",
         action: Action::ToggleLineNum,
+    },
+    PaletteEntry {
+        label: "toggle relative dates",
+        action: Action::ToggleRelativeDates,
     },
     PaletteEntry {
         label: "open help",
@@ -330,6 +350,12 @@ impl CommandPaletteState {
         let hit = self.cached_hits.get(self.cursor)?;
         ENTRIES.get(hit.entry_idx).map(|e| e.action)
     }
+}
+
+/// Palette label for `action`, or `None` for `ArmF` (a bare chord leader
+/// with no entry of its own).
+pub fn label(action: Action) -> Option<&'static str> {
+    ENTRIES.iter().find(|e| e.action == action).map(|e| e.label)
 }
 
 /// One filtered hit: the index into `ENTRIES`, plus the matched byte offsets
@@ -515,6 +541,7 @@ mod tests {
             Action::HalfPageDown,
             Action::HalfPageUp,
             Action::BeginAdd,
+            Action::AddSubtask,
             Action::BeginEdit,
             Action::BeginEditInsert,
             Action::ToggleComplete,
@@ -527,10 +554,13 @@ mod tests {
             Action::OpenSettings,
             Action::OpenCommandPalette,
             Action::Undo,
+            Action::Redo,
+            Action::RepeatLast,
             Action::ToggleVisual,
             Action::ToggleSelected,
             Action::GoList,
             Action::ToggleArchiveView,
+            Action::ToggleCalendarView,
             Action::ArchiveCompleted,
             Action::PickProject,
             Action::PickContext,
@@ -538,6 +568,7 @@ mod tests {
             Action::StatusNext,
             Action::StatusPrev,
             Action::BeginPromptStatus,
+            Action::PickDueDate,
             Action::CycleSort,
             Action::PickGrouping,
             Action::ToggleGroup,
@@ -551,6 +582,7 @@ mod tests {
             Action::ToggleShowDone,
             Action::ToggleShowFuture,
             Action::ToggleShowBlocked,
+            Action::ToggleRelativeDates,
             Action::CopyLine,
             Action::CopyBody,
             Action::EscapeStack,

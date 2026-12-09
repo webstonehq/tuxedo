@@ -46,7 +46,12 @@ pub struct Task {
     pub created_date: Option<String>,
     pub projects: Vec<String>,
     pub contexts: Vec<String>,
+    /// Date part of the `due:` tag (`YYYY-MM-DD`), or its raw value when it
+    /// isn't a recognised date/date-time. Date-only consumers (grouping,
+    /// range search, thresholds) keep reading this unchanged.
     pub due: Option<String>,
+    /// `HH:MM` (24h) when the tag is `due:YYYY-MM-DDTHH:MM`, else `None`.
+    pub due_time: Option<String>,
     /// Raw value of the `rec:` tag if present, e.g. `"+1m"` or `"3b"`. Stored
     /// as the unparsed string so a malformed value round-trips intact through
     /// `serialize` — only the spawn-on-complete code path needs to parse it.
@@ -100,7 +105,13 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
 
     let projects = collect_tokens(rest, '+');
     let contexts = collect_tokens(rest, '@');
-    let due = find_kv(rest, "due");
+    let (due, due_time) = match find_kv(rest, "due") {
+        Some(v) => {
+            let (date, time) = split_due(&v);
+            (Some(date.to_string()), time.map(str::to_string))
+        }
+        None => (None, None),
+    };
     let rec = find_kv(rest, "rec");
     let threshold = find_kv(rest, "t");
     let notes = find_quoted_kv(rest, "note");
@@ -119,6 +130,7 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
         projects,
         contexts,
         due,
+        due_time,
         rec,
         threshold,
         notes,
@@ -126,6 +138,31 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
         parents,
         status,
     })
+}
+
+/// Split a `due:` value into its date and optional `HH:MM` time. Only a
+/// real calendar date followed by `T` and a valid 24h `HH:MM` splits;
+/// anything else comes back whole with no time, so malformed values keep
+/// round-tripping exactly as before.
+pub fn split_due(value: &str) -> (&str, Option<&str>) {
+    if value.len() == 16
+        && let (Some(date), Some("T"), Some(time)) =
+            (value.get(..10), value.get(10..11), value.get(11..))
+        && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+        && time.as_bytes()[2] == b':'
+        && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok()
+    {
+        return (date, Some(time));
+    }
+    (value, None)
+}
+
+/// Join a date and optional time back into a `due:` value.
+pub fn join_due(date: &str, time: Option<&str>) -> String {
+    match time {
+        Some(t) => format!("{date}T{t}"),
+        None => date.to_string(),
+    }
 }
 
 fn strip_prefix_x(s: &str) -> Option<&str> {
@@ -300,11 +337,22 @@ pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
 }
 
 impl Task {
+    /// Human-readable due value: `2026-07-01 14:30` for a timed due, the
+    /// bare date otherwise.
+    pub fn due_display(&self) -> Option<String> {
+        let due = self.due.as_deref()?;
+        Some(match self.due_time.as_deref() {
+            Some(t) => format!("{due} {t}"),
+            None => due.to_string(),
+        })
+    }
+
     /// Mark this task complete as of `today`. No-op if already done.
     /// The serialized line follows todo.txt convention: `x DONE CREATED BODY`,
-    /// where `BODY` has had any leading priority/created-date stripped. If the
-    /// task carried no creation date, `today` is used so the line stays well-
-    /// formed.
+    /// where `BODY` has had any leading priority/created-date stripped. A
+    /// priority is kept as a trailing `pri:X` tag (the spec forbids `(X)` on a
+    /// done line) so `unmark_done` can restore it. If the task carried no
+    /// creation date, `today` is used so the line stays well-formed.
     pub fn mark_done(&mut self, today: &str) -> Result<(), ParseError> {
         if self.done {
             return Ok(());
@@ -314,13 +362,15 @@ impl Task {
             .clone()
             .unwrap_or_else(|| today.to_string());
         let body = body_after_priority(&self.raw);
-        let new_raw = format!("x {today} {created} {body}");
+        let new_raw = match self.priority {
+            Some(p) => format!("x {today} {created} {body} pri:{p}"),
+            None => format!("x {today} {created} {body}"),
+        };
         self.replace_from_raw(&new_raw)
     }
 
-    /// Reverse `mark_done`: drop the leading `x ` and the done-date token.
-    /// Priority that was stripped at completion time is not recovered — the
-    /// user can re-set it after un-archiving.
+    /// Reverse `mark_done`: drop the leading `x ` and the done-date token, and
+    /// turn a `pri:X` tag back into a leading `(X)` priority.
     pub fn unmark_done(&mut self) -> Result<(), ParseError> {
         if !self.done {
             return Ok(());
@@ -338,7 +388,16 @@ impl Task {
         } else {
             after_x.to_string()
         };
-        self.replace_from_raw(&body)
+        let is_pri = |tok: &str| {
+            tok.strip_prefix("pri:")
+                .is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_uppercase())
+        };
+        let Some(pri) = body.split_whitespace().rfind(|t| is_pri(t)) else {
+            return self.replace_from_raw(&body);
+        };
+        let rest: Vec<&str> = body.split_whitespace().filter(|t| !is_pri(t)).collect();
+        let new_raw = format!("({}) {}", &pri[4..], rest.join(" "));
+        self.replace_from_raw(&new_raw)
     }
 
     /// Set or clear this task's priority. The priority byte is replaced in
@@ -713,6 +772,34 @@ mod tests {
         assert_eq!(t.contexts, vec!["phone"]);
         assert!(!t.done);
         assert_eq!(t.rec, None);
+    }
+
+    #[test]
+    fn parses_due_with_time() {
+        let t = parse_line("Standup due:2026-07-01T14:30 +work").unwrap();
+        assert_eq!(t.due.as_deref(), Some("2026-07-01"));
+        assert_eq!(t.due_time.as_deref(), Some("14:30"));
+        assert_eq!(t.due_display().as_deref(), Some("2026-07-01 14:30"));
+        assert_eq!(serialize(&[t]), "Standup due:2026-07-01T14:30 +work\n");
+
+        let t = parse_line("Standup due:2026-07-01").unwrap();
+        assert_eq!(t.due_time, None);
+        assert_eq!(t.due_display().as_deref(), Some("2026-07-01"));
+    }
+
+    #[test]
+    fn malformed_due_time_keeps_raw_value() {
+        for v in [
+            "2026-07-01T25:00",
+            "2026-07-01T9:30",
+            "2026-07-01T09:30:00",
+            "2026-13-01T09:30",
+            "2026-07-01T09-30",
+        ] {
+            let t = parse_line(&format!("a due:{v}")).unwrap();
+            assert_eq!(t.due.as_deref(), Some(v));
+            assert_eq!(t.due_time, None, "{v}");
+        }
     }
 
     #[test]

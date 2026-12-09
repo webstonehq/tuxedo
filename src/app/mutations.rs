@@ -3,13 +3,14 @@
 //! returned outcome to a flash message and refreshes the visible cache/cursor.
 //! All task logic (recurrence, persistence, reconciliation) lives in the store.
 
+use super::repeat::{Repeatable, StatusMove, TaskEdit};
 use super::types::{AddOutcome, Mode, Sort, View};
 use super::{App, Prefs};
 use crate::core::AddOutcome as CoreAdd;
 use crate::core::filter::status_slug;
 use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
-    PriorityOutcome, RenameOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
+    PriorityOutcome, RenameOutcome, SubtaskOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
 };
 use crate::link;
 use crate::nl;
@@ -18,10 +19,26 @@ use crate::todo::{self, Task};
 
 fn same_sort_key(prefs: &Prefs, a: &Task, b: &Task) -> bool {
     match prefs.sort {
-        Sort::Priority => a.priority == b.priority && a.due == b.due,
-        Sort::Due => a.due == b.due && a.priority == b.priority,
+        Sort::Priority => a.priority == b.priority && a.due == b.due && a.due_time == b.due_time,
+        Sort::Due => a.due == b.due && a.due_time == b.due_time && a.priority == b.priority,
         Sort::Status => prefs.statuses.of(a) == prefs.statuses.of(b) && a.priority == b.priority,
         Sort::File => true,
+    }
+}
+
+/// Flash suffix for parents auto-completed by `complete_parent_with_subtasks`.
+pub(super) fn parents_note(parents: usize) -> String {
+    match parents {
+        0 => String::new(),
+        1 => " (+parent)".into(),
+        n => format!(" (+{n} parents)"),
+    }
+}
+
+/// Swap `from` for `to` in a filter's selected tag list.
+fn rename_in(selected: &mut [String], from: &str, to: &str) {
+    for s in selected.iter_mut().filter(|s| *s == from) {
+        *s = to.to_string();
     }
 }
 
@@ -30,22 +47,25 @@ impl App {
         let status = self.done_status_sync(abs);
         let status = status.as_ref().map(Option::as_deref);
         match self.store.toggle_complete_with_status(abs, status) {
-            CompleteOutcome::Completed { abs } => {
-                self.flash("completed");
+            CompleteOutcome::Completed { abs, parents } => {
+                self.record_change(Repeatable::ToggleComplete);
+                self.flash(format!("completed{}", parents_note(parents)));
                 self.after_mutation(abs);
             }
-            CompleteOutcome::CompletedSpawned { next, .. } => {
+            CompleteOutcome::CompletedSpawned { next, parents, .. } => {
+                self.record_change(Repeatable::ToggleComplete);
                 self.selection.insert_index(next);
-                self.flash("completed +next");
+                self.flash(format!("completed +next{}", parents_note(parents)));
                 self.after_mutation(next);
             }
             CompleteOutcome::Uncompleted { abs } => {
+                self.record_change(Repeatable::ToggleComplete);
                 self.flash("uncompleted");
                 self.after_mutation(abs);
             }
             CompleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             CompleteOutcome::OutOfRange => {}
-            CompleteOutcome::Error(e) => self.flash(format!("complete failed: {e}")),
+            CompleteOutcome::Error(e) => self.flash_store_error("complete failed", e),
         }
     }
 
@@ -59,10 +79,14 @@ impl App {
         };
         let next = todo::next_in_cycle(current, &self.prefs.priority_presets);
         match self.store.set_priority_at(abs, next) {
-            PriorityOutcome::Changed { abs, .. } => self.after_mutation(abs),
+            PriorityOutcome::Changed { abs, .. } => {
+                self.record_change(Repeatable::CyclePriority);
+                self.after_mutation(abs);
+            }
             PriorityOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             PriorityOutcome::OutOfRange => {}
-            PriorityOutcome::Error(e) => self.flash(format!("priority failed: {e}")),
+            PriorityOutcome::TaskDone => self.flash("press x to reactivate first"),
+            PriorityOutcome::Error(e) => self.flash_store_error("priority failed", e),
         }
     }
 
@@ -78,8 +102,11 @@ impl App {
             self.visible_groups[a] == self.visible_groups[b]
                 && same_sort_key(&self.prefs, task(a), task(b))
         };
+        let tree_parent = |pos: usize| self.visible_tree[pos].parent;
         let moving_selection = self.mode == Mode::Visual && !self.selection.is_empty();
-        if moving_selection {
+        let current = self.cur_abs();
+        // Tasks move among their siblings, carrying their subtasks along.
+        let level = if moving_selection {
             let selected: Vec<usize> = shown
                 .iter()
                 .copied()
@@ -93,8 +120,24 @@ impl App {
                 self.flash("selection spans sort groups");
                 return;
             }
-        }
-        let current = self.cur_abs();
+            if selected
+                .iter()
+                .any(|&pos| tree_parent(pos) != tree_parent(selected[0]))
+            {
+                self.flash("selection spans subtask levels");
+                return;
+            }
+            tree_parent(selected[0])
+        } else {
+            shown
+                .iter()
+                .find(|&&pos| Some(self.visible_cache[pos]) == current)
+                .and_then(|&pos| tree_parent(pos))
+        };
+        let shown: Vec<usize> = shown
+            .into_iter()
+            .filter(|&pos| tree_parent(pos) == level)
+            .collect();
         let mut moving: Vec<bool> = shown
             .iter()
             .map(|&pos| {
@@ -159,13 +202,14 @@ impl App {
             }
             MoveOutcome::Unchanged | MoveOutcome::OutOfRange => {}
             MoveOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            MoveOutcome::Error(e) => self.flash(format!("reorder failed: {e}")),
+            MoveOutcome::Error(e) => self.flash_store_error("reorder failed", e),
         }
     }
 
     pub fn delete(&mut self, abs: usize) {
         match self.store.delete(abs) {
             DeleteOutcome::Deleted { .. } => {
+                self.record_change(Repeatable::Delete);
                 self.selection.remove_indices(&[abs]);
                 self.flash("deleted");
                 self.recompute_visible();
@@ -173,7 +217,7 @@ impl App {
             }
             DeleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             DeleteOutcome::OutOfRange => {}
-            DeleteOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            DeleteOutcome::Error(e) => self.flash_store_error("write failed", e),
         }
     }
 
@@ -208,6 +252,9 @@ impl App {
             }
         }
 
+        if let Some(parent) = self.selection.subtask_of() {
+            return self.add_subtask_from_draft(parent, &text);
+        }
         match self.store.add_finalized(&text) {
             CoreAdd::Added { abs } => {
                 self.flash("added");
@@ -220,6 +267,32 @@ impl App {
                 AddOutcome::Invalid
             }
             CoreAdd::Error(e) => {
+                self.flash_store_error("invalid", e);
+                AddOutcome::Invalid
+            }
+        }
+    }
+
+    /// Save the add dialog's text as a subtask of `parent` (`N`).
+    fn add_subtask_from_draft(&mut self, parent: usize, text: &str) -> AddOutcome {
+        match self.store.add_subtask(parent, text) {
+            SubtaskOutcome::Added { abs, id, assigned } => {
+                self.unfold_subtasks(&id);
+                self.flash(if assigned {
+                    format!("added subtask (parent id:{id})")
+                } else {
+                    "added subtask".into()
+                });
+                self.after_mutation(abs);
+                AddOutcome::Saved
+            }
+            SubtaskOutcome::Empty => AddOutcome::Empty,
+            SubtaskOutcome::OutOfRange => AddOutcome::Invalid,
+            SubtaskOutcome::Aborted(r) => {
+                self.handle_reconcile_abort(r);
+                AddOutcome::Invalid
+            }
+            SubtaskOutcome::Error(e) => {
                 self.flash(format!("invalid: {e}"));
                 AddOutcome::Invalid
             }
@@ -239,7 +312,7 @@ impl App {
             // Empty draft / vanished index: quiet no-op, as before.
             EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
             EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            EditOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            EditOutcome::Error(e) => self.flash_store_error("invalid", e),
         }
     }
 
@@ -256,7 +329,7 @@ impl App {
                 EditOutcome::Empty => self.flash("task text cannot be empty"),
                 EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
                 EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-                EditOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+                EditOutcome::Error(e) => self.flash_store_error("invalid", e),
             },
             Ok(None) => self.flash("no changes"),
             Err(e) => self.flash(format!("{e:#}")),
@@ -282,39 +355,22 @@ impl App {
         Some(pos.checked_sub(1).map(|i| columns[i].to_string()))
     }
 
-    /// `>` / `<`: move the cursor task to the next / previous board column,
-    /// in the order the status sort shows them. Ends don't wrap.
+    /// `>` / `<`: move the cursor task (or, in Visual mode, every selected
+    /// task) to the next / previous board column, in the order the status
+    /// sort shows them. Ends don't wrap.
     pub fn step_status(&mut self, forward: bool) {
-        let Some(abs) = self.cur_abs() else {
-            return;
-        };
-        let tasks = self.store.tasks();
-        let statuses = &self.prefs.statuses;
-        let columns = statuses.columns(tasks);
-        let current = statuses.of(&tasks[abs]);
-        let target = match current.and_then(|c| columns.iter().position(|x| *x == c)) {
-            None if forward => columns.first(),
-            None => {
-                self.flash("no status");
-                return;
-            }
-            Some(i) if forward => columns.get(i + 1),
-            Some(i) => i.checked_sub(1).and_then(|j| columns.get(j)),
-        };
-        let Some(target) = target.map(|s| s.to_string()) else {
-            self.flash("edge of statuses");
-            return;
-        };
-        self.apply_status(abs, Some(target));
+        self.status_move(if forward {
+            StatusMove::Next
+        } else {
+            StatusMove::Prev
+        });
     }
 
-    /// `m` prompt submit: set the cursor task's status to `input` (slugged),
-    /// or remove the tag when `input` is blank. A value the board doesn't
-    /// know yet becomes its last column and is saved to the config.
-    pub fn set_status_on_current(&mut self, input: &str) {
-        let Some(abs) = self.cur_abs() else {
-            return;
-        };
+    /// `m` prompt submit: set the status to `input` (slugged), or remove the
+    /// tag when `input` is blank, on the cursor task or the Visual
+    /// selection. A value the board doesn't know yet becomes its last
+    /// column and is saved to the config.
+    pub fn set_status_from_prompt(&mut self, input: &str) {
         let value = status_slug(input);
         let value = (!value.is_empty()).then_some(value);
         if let Some(v) = &value
@@ -322,69 +378,136 @@ impl App {
         {
             self.save_prefs();
         }
-        self.apply_status(abs, value);
+        self.status_move(StatusMove::Set(value));
+    }
+
+    fn status_move(&mut self, mv: StatusMove) {
+        if self.bulk_active() {
+            self.move_status_selected(mv);
+            return;
+        }
+        let Some(abs) = self.cur_abs() else {
+            return;
+        };
+        self.move_status(abs, mv);
+    }
+
+    /// Apply `mv` to task `abs` and record it for `.`.
+    pub(super) fn move_status(&mut self, abs: usize, mv: StatusMove) {
+        let Some(task) = self.store.tasks().get(abs) else {
+            return;
+        };
+        let columns = self.status_columns();
+        match mv.target(&self.prefs.statuses, &columns, task) {
+            Ok(value) => {
+                if self.apply_status(abs, value) {
+                    self.record_change(Repeatable::Status(mv));
+                }
+            }
+            Err(msg) => self.flash(msg),
+        }
+    }
+
+    /// Every board column in display order (see
+    /// [`Statuses::columns`](crate::core::filter::Statuses::columns)).
+    pub(super) fn status_columns(&self) -> Vec<String> {
+        self.prefs
+            .statuses
+            .columns(self.store.tasks())
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// True when moving `task` to `value` completes or reopens it: with a
+    /// `done_status`, the done column and completion stay in sync.
+    pub(super) fn status_flips_completion(&self, task: &Task, value: Option<&str>) -> bool {
+        self.prefs
+            .done_status
+            .as_deref()
+            .is_some_and(|done| (value == Some(done)) != task.done)
     }
 
     /// Rewrite task `abs`'s `status:` tag. With a `done_status`, moving into
     /// that column completes the task and moving a done task out reopens
-    /// it, in the same single-line edit.
-    fn apply_status(&mut self, abs: usize, value: Option<String>) {
+    /// it, in the same single-line edit. True when the line was written.
+    fn apply_status(&mut self, abs: usize, value: Option<String>) -> bool {
         let Some(task) = self.store.tasks().get(abs) else {
-            return;
+            return false;
         };
         let flash = match &value {
             Some(v) => format!("status: {v}"),
             None => "status cleared".to_string(),
         };
-        let flips = self
-            .prefs
-            .done_status
-            .as_ref()
-            .is_some_and(|done| (value.as_ref() == Some(done)) != task.done);
-        if !flips {
-            match self.store.set_status_at(abs, value.as_deref()) {
+        if !self.status_flips_completion(task, value.as_deref()) {
+            return match self.store.set_status_at(abs, value.as_deref()) {
                 EditOutcome::Saved { abs } => {
                     self.flash(flash);
                     self.after_mutation(abs);
+                    true
                 }
-                EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-                EditOutcome::Error(e) => self.flash(format!("status failed: {e}")),
-                EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
-            }
-            return;
+                EditOutcome::Aborted(r) => {
+                    self.handle_reconcile_abort(r);
+                    false
+                }
+                EditOutcome::Error(e) => {
+                    self.flash_store_error("status failed", e);
+                    false
+                }
+                EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => false,
+            };
         }
         match self
             .store
             .toggle_complete_with_status(abs, Some(value.as_deref()))
         {
-            CompleteOutcome::Completed { abs } | CompleteOutcome::Uncompleted { abs } => {
+            CompleteOutcome::Completed { abs, parents } => {
+                self.flash(format!("{flash}{}", parents_note(parents)));
+                self.after_mutation(abs);
+                true
+            }
+            CompleteOutcome::Uncompleted { abs } => {
                 self.flash(flash);
                 self.after_mutation(abs);
+                true
             }
-            CompleteOutcome::CompletedSpawned { abs, next } => {
+            CompleteOutcome::CompletedSpawned { abs, next, parents } => {
                 self.selection.insert_index(next);
-                self.flash(flash);
+                self.flash(format!("{flash}{}", parents_note(parents)));
                 self.after_mutation(abs);
+                true
             }
-            CompleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            CompleteOutcome::OutOfRange => {}
-            CompleteOutcome::Error(e) => self.flash(format!("status failed: {e}")),
+            CompleteOutcome::Aborted(r) => {
+                self.handle_reconcile_abort(r);
+                false
+            }
+            CompleteOutcome::OutOfRange => false,
+            CompleteOutcome::Error(e) => {
+                self.flash_store_error("status failed", e);
+                false
+            }
         }
     }
 
-    pub fn add_project_to_current(&mut self, name: &str) {
+    pub fn toggle_project_on_current(&mut self, name: &str) {
         let Some(abs) = self.cur_abs() else {
             return;
         };
-        match self.store.add_project(abs, name) {
+        match self.store.toggle_project(abs, name) {
             TagOutcome::Added { abs, name } => {
+                self.record_change(Repeatable::Edit(TaskEdit::AddProject(name.clone())));
                 self.flash(format!("+{name}"));
                 self.after_mutation(abs);
             }
-            TagOutcome::Removed { .. } | TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
+            TagOutcome::Removed { abs, name } => {
+                self.record_change(Repeatable::Edit(TaskEdit::RemoveProject(name.clone())));
+                self.flash(format!("removed +{name}"));
+                self.after_mutation(abs);
+            }
+            TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
             TagOutcome::InvalidName => self.flash("invalid project name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            TagOutcome::Error(e) => self.flash_store_error("invalid", e),
         }
     }
 
@@ -402,48 +525,52 @@ impl App {
         let tag = format!("{}:{n}", link::GITHUB_KEY);
         match self.store.append_at(abs, &tag) {
             EditOutcome::Saved { abs } => {
+                self.record_change(Repeatable::Edit(TaskEdit::Github(n.to_string())));
                 self.flash(tag);
                 self.after_mutation(abs);
             }
             EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            EditOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            EditOutcome::Error(e) => self.flash_store_error("write failed", e),
             EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
         }
     }
 
+    /// Rename the project the `fp` picker was previewing when `r` was
+    /// pressed, keeping it selected in the filter under its new name.
     pub fn rename_current_project_as(&mut self, new_name: &str) {
-        let Some(name) = self.filter.project.clone() else {
+        let Some(name) = self.take_pick_current() else {
             return;
         };
         match self.store.rename_project(&name, new_name) {
             RenameOutcome::Done { renamed } => {
                 self.flash(format!("+{name} → +{new_name}  ({renamed})"));
-                self.filter.project = Some(new_name.to_string());
+                rename_in(&mut self.filter.projects, &name, new_name);
                 self.recompute_visible();
                 self.clamp_cursor();
             }
             RenameOutcome::NothingToRename | RenameOutcome::Unchanged => {}
             RenameOutcome::InvalidName => self.flash("invalid project name"),
             RenameOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            RenameOutcome::Error(e) => self.flash(format!("rename failed: {e}")),
+            RenameOutcome::Error(e) => self.flash_store_error("rename failed", e),
         }
     }
 
+    /// Context counterpart of [`App::rename_current_project_as`].
     pub fn rename_current_context_as(&mut self, new_name: &str) {
-        let Some(name) = self.filter.context.clone() else {
+        let Some(name) = self.take_pick_current() else {
             return;
         };
         match self.store.rename_context(&name, new_name) {
             RenameOutcome::Done { renamed } => {
                 self.flash(format!("@{name} → @{new_name}  ({renamed})"));
-                self.filter.context = Some(new_name.to_string());
+                rename_in(&mut self.filter.contexts, &name, new_name);
                 self.recompute_visible();
                 self.clamp_cursor();
             }
             RenameOutcome::NothingToRename | RenameOutcome::Unchanged => {}
             RenameOutcome::InvalidName => self.flash("invalid context name"),
             RenameOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            RenameOutcome::Error(e) => self.flash(format!("rename failed: {e}")),
+            RenameOutcome::Error(e) => self.flash_store_error("rename failed", e),
         }
     }
 
@@ -453,39 +580,31 @@ impl App {
         };
         match self.store.toggle_context(abs, name) {
             TagOutcome::Added { abs, name } => {
+                self.record_change(Repeatable::Edit(TaskEdit::AddContext(name.clone())));
                 self.flash(format!("@{name}"));
                 self.after_mutation(abs);
             }
             TagOutcome::Removed { abs, name } => {
+                self.record_change(Repeatable::Edit(TaskEdit::RemoveContext(name.clone())));
                 self.flash(format!("removed @{name}"));
                 self.after_mutation(abs);
             }
             TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
             TagOutcome::InvalidName => self.flash("invalid context name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            TagOutcome::Error(e) => self.flash_store_error("invalid", e),
         }
     }
 
+    /// Open the current task's note in the editor, creating the file (and
+    /// appending `note:<path>` to the task) when it doesn't exist yet.
     pub fn open_note_for_current(&mut self) {
-        self.open_note_for_current_with_create(false);
-    }
-
-    pub fn create_or_open_note_for_current(&mut self) {
-        self.open_note_for_current_with_create(true);
-    }
-
-    fn open_note_for_current_with_create(&mut self, create: bool) {
         let Some(task) = self.cur_task().cloned() else {
             return;
         };
         let target = note::target_for_task(&task, self.notes_dir());
 
         if !target.existed_in_task {
-            if !create {
-                self.flash("no note; press O to create");
-                return;
-            }
             if matches!(self.view(), View::Archive) {
                 self.flash("archived task has no note");
                 return;
@@ -500,7 +619,7 @@ impl App {
                     return;
                 }
                 EditOutcome::Error(e) => {
-                    self.flash(format!("note link failed: {e}"));
+                    self.flash_store_error("note link failed", e);
                     return;
                 }
                 EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => return,
@@ -509,10 +628,6 @@ impl App {
 
         if target.path.exists() {
             self.queue_editor_path(target.path);
-            return;
-        }
-        if !create {
-            self.flash("note missing; press O to create");
             return;
         }
         if let Some(parent) = target.path.parent()
@@ -549,23 +664,42 @@ impl App {
     }
 
     pub fn undo(&mut self) {
-        match self.store.undo() {
+        let outcome = self.store.undo();
+        self.apply_history_outcome(outcome, "undo", None);
+    }
+
+    pub fn redo(&mut self) {
+        let outcome = self.store.redo();
+        self.apply_history_outcome(outcome, "redo", Some("nothing to redo"));
+    }
+
+    fn apply_history_outcome(
+        &mut self,
+        outcome: UndoOutcome,
+        done_msg: &'static str,
+        nothing_msg: Option<&'static str>,
+    ) {
+        match outcome {
             UndoOutcome::Undone => {
                 self.selection.clear();
                 if self.mode == Mode::Visual {
                     self.mode = Mode::Normal;
                 }
-                self.flash("undo");
+                self.flash(done_msg);
                 self.recompute_visible();
                 self.clamp_cursor();
             }
-            UndoOutcome::Nothing => {}
+            UndoOutcome::Nothing => {
+                if let Some(msg) = nothing_msg {
+                    self.flash(msg);
+                }
+            }
             UndoOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             UndoOutcome::DoneChanged => {
                 self.recompute_visible();
                 self.flash("done.txt changed on disk — reloaded, undo history cleared");
             }
-            UndoOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            UndoOutcome::Error(e) => self.flash_store_error("write failed", e),
         }
     }
 
@@ -585,7 +719,7 @@ impl App {
             }
             ArchiveOutcome::Nothing => self.flash("nothing to archive"),
             ArchiveOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            ArchiveOutcome::Error(e) => self.flash(format!("archive failed: {e}")),
+            ArchiveOutcome::Error(e) => self.flash_store_error("archive failed", e),
         }
     }
 
@@ -605,7 +739,7 @@ impl App {
                 self.recompute_visible();
                 self.clamp_cursor();
             }
-            UnarchiveOutcome::Error(e) => self.flash(format!("unarchive failed: {e}")),
+            UnarchiveOutcome::Error(e) => self.flash_store_error("unarchive failed", e),
         }
     }
 
@@ -623,7 +757,7 @@ impl App {
                 self.recompute_visible();
                 self.clamp_cursor();
             }
-            ArchiveDeleteOutcome::Error(e) => self.flash(format!("delete failed: {e}")),
+            ArchiveDeleteOutcome::Error(e) => self.flash_store_error("delete failed", e),
         }
     }
 
@@ -783,31 +917,126 @@ mod tests {
     #[test]
     fn status_prompt_slugs_input_and_appends_new_columns_to_config() {
         let mut app = build_app_with_config("a\n", board(&["todo"], None));
-        app.set_status_on_current("  in   dev ");
+        app.set_status_from_prompt("  in   dev ");
         assert_eq!(app.tasks()[0].raw, "a status:in_dev");
         assert_eq!(app.prefs.statuses.order, ["todo", "in_dev"]);
         let saved = Config::load_from(app.config_path.as_ref().expect("config path"));
         assert_eq!(saved.statuses, ["todo", "in_dev"]);
-        app.set_status_on_current("");
+        app.set_status_from_prompt("");
         assert_eq!(app.tasks()[0].raw, "a");
         assert_eq!(app.flash_active(), Some("status cleared"));
     }
 
     #[test]
-    fn add_project_rejects_whitespace_in_name() {
+    fn parent_completed_by_cascade_lands_in_done_status() {
+        let cfg = Config {
+            complete_parent_with_subtasks: Some(true),
+            ..Config::default()
+        };
+        let raw = "root id:1 status:in_progress\nleaf p:1 status:in_review\n";
+        let mut app = build_app_with_config(raw, cfg.clone());
+        app.toggle_complete(1);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 root id:1 status:done"
+        );
+        assert_eq!(app.flash_active(), Some("completed (+parent)"));
+        // Moving the last subtask into the done column cascades the same way.
+        let mut app = build_app_with_config(raw, cfg.clone());
+        app.cursor = app
+            .visible_indices()
+            .iter()
+            .position(|&i| i == 1)
+            .expect("leaf visible");
+        app.step_status(true);
+        assert!(app.tasks()[1].done);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 root id:1 status:done"
+        );
+        // Bulk completion too.
+        let mut app = build_app_with_config(raw, cfg);
+        app.selection.toggle(1);
+        app.complete_selected();
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 root id:1 status:done"
+        );
+    }
+
+    #[test]
+    fn visual_status_moves_are_one_undo_step_and_repeat_with_dot() {
+        use crate::app::Mode;
+        let mut app = build_app("a status:todo\nb\nc status:in_review\nd\n");
+        app.mode = Mode::Visual;
+        app.selection.toggle(0);
+        app.selection.toggle(1);
+        app.step_status(true);
+        let raws: Vec<&str> = app.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "a status:in_progress",
+                "b status:backlog",
+                "c status:in_review",
+                "d"
+            ]
+        );
+        assert_eq!(app.flash_active(), Some("next status  (2 tasks)"));
+        // `.` on the selection steps each task again.
+        app.repeat_last();
+        assert_eq!(app.tasks()[0].raw, "a status:in_review");
+        assert_eq!(app.tasks()[1].raw, "b status:todo");
+        // Into the done column would complete tasks: refused for a selection.
+        app.set_status_from_prompt("done");
+        assert_eq!(app.tasks()[0].raw, "a status:in_review");
+        assert_eq!(
+            app.flash_active(),
+            Some("selection would complete or reopen tasks: use x")
+        );
+        app.undo();
+        assert_eq!(app.tasks()[0].raw, "a status:in_progress");
+        // `.` outside Visual replays the recorded step on the cursor task.
+        app.selection.clear();
+        app.mode = Mode::Normal;
+        app.cursor = app
+            .visible_indices()
+            .iter()
+            .position(|&i| i == 3)
+            .expect("d visible");
+        app.repeat_last();
+        assert_eq!(app.tasks()[3].raw, "d status:backlog");
+    }
+
+    #[test]
+    fn toggle_project_rejects_whitespace_in_name() {
         let mut app = build_app("a +health\n");
-        app.add_project_to_current("two words");
+        app.toggle_project_on_current("two words");
         assert_eq!(app.tasks()[0].projects, vec!["health"]);
         assert_eq!(app.tasks()[0].raw, "a +health");
         assert_eq!(app.flash_active(), Some("invalid project name"));
     }
 
     #[test]
-    fn add_project_accepts_dashes_underscores_unicode() {
+    fn toggle_project_removes_existing_project() {
+        let mut app = build_app("a +health +work\n");
+        app.toggle_project_on_current("health");
+        assert_eq!(app.tasks()[0].projects, vec!["work"]);
+        assert_eq!(app.tasks()[0].raw, "a +work");
+        assert_eq!(app.flash_active(), Some("removed +health"));
+        let disk = std::fs::read_to_string(&app.file_path).expect("read todo file");
+        assert_eq!(disk, "a +work\n");
+        app.toggle_project_on_current("health");
+        assert_eq!(app.tasks()[0].projects, vec!["work", "health"]);
+        assert_eq!(app.flash_active(), Some("+health"));
+    }
+
+    #[test]
+    fn toggle_project_accepts_dashes_underscores_unicode() {
         let mut app = build_app("a\n");
-        app.add_project_to_current("life-admin_2026");
+        app.toggle_project_on_current("life-admin_2026");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026"]);
-        app.add_project_to_current("café");
+        app.toggle_project_on_current("café");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026", "café"]);
     }
 
@@ -891,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn create_or_open_note_appends_link_creates_file_and_queues_editor() {
+    fn open_note_without_token_appends_link_creates_file_and_queues_editor() {
         let dir = test_path().with_extension("notes");
         let cfg = Config {
             notes_dir: Some(dir.to_string_lossy().into_owned()),
@@ -899,7 +1128,7 @@ mod tests {
         };
         let mut app = build_app_with_config("Write PR summary +work @desk\n", cfg);
 
-        app.create_or_open_note_for_current();
+        app.open_note_for_current();
 
         let raw = &app.tasks()[0].raw;
         assert!(
@@ -914,20 +1143,21 @@ mod tests {
     }
 
     #[test]
-    fn open_note_without_existing_token_does_not_create_or_mutate_task() {
+    fn open_note_with_token_but_missing_file_creates_it() {
         let dir = test_path().with_extension("notes");
         let cfg = Config {
             notes_dir: Some(dir.to_string_lossy().into_owned()),
             ..Config::default()
         };
-        let mut app = build_app_with_config("Write PR summary +work @desk\n", cfg);
+        let raw = "Write PR summary note:projects/gone.md\n";
+        let mut app = build_app_with_config(raw, cfg);
 
         app.open_note_for_current();
 
-        assert_eq!(app.tasks()[0].raw, "Write PR summary +work @desk");
-        assert_eq!(app.flash_active(), Some("no note; press O to create"));
-        assert!(app.take_pending_editor_path().is_none());
-        assert!(!dir.exists());
+        assert_eq!(app.tasks()[0].raw, raw.trim());
+        let expected = dir.join("projects/gone.md");
+        assert_eq!(app.take_pending_editor_path(), Some(expected.clone()));
+        assert!(expected.exists());
     }
 
     #[test]

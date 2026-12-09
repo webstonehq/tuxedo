@@ -1,0 +1,36 @@
+---
+source: tests/snapshots.rs
+expression: buffer_to_styled(&buf)
+---
+{bg=#1f232b} {/}{fg=#8aa9c9 bg=#1f232b}▶{/}{fg=#e07a7a bg=#1f232b}▮{/}{fg=#8aa9c9 bg=#1f232b}◀{/}{bg=#1f232b} {/}{fg=#c8ccd4 bg=#1f232b mod=bold}calendar{/}{fg=#6b7280 bg=#1f232b}  •  7 tasks  •  {/}{fg=#8aa9c9 bg=#1f232b}sort:due{/}{bg=#1f232b}                                                              {/}
+{bg=#1a1d23}                                           {/}{fg=#6b7280 bg=#1a1d23}‹  {/}{fg=#c8ccd4 bg=#1a1d23 mod=bold}May 2026{/}{fg=#6b7280 bg=#1a1d23}  ›{/}{bg=#1a1d23}                                           {/}
+{fg=#6b7280 bg=#1a1d23 mod=bold} Sun           Mon            Tue           Wed           Thu           Fri            Sat          {/}
+{bg=#1a1d23}                                                                       {/}{fg=#c8ccd4 bg=#1f232b}  1           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b}  2          {/}{bg=#1a1d23} {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{fg=#c8ccd4 bg=#1f232b}  3          {/}{bg=#1a1d23} {/}{fg=#e07a7a bg=#1f232b}  4           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b}  5          {/}{bg=#1a1d23} {/}{fg=#e07a7a bg=#1f232b mod=bold}  6          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b}  7          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b}  8           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b}  9          {/}{bg=#1a1d23} {/}
+{bg=#1a1d23}              {/}{fg=#e07a7a bg=#1a1d23} Return libra…{/}{bg=#1a1d23}               {/}{fg=#c8ccd4 bg=#1a1d23} Finish Q2 b…{/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1a1d23} Review pull…{/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1a1d23} Call dentist…{/}{bg=#1a1d23}               {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{fg=#c8ccd4 bg=#1f232b} 10          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 11           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 12          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 13          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 14          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#3a4150 mod=bold} 15           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 16          {/}{bg=#1a1d23} {/}
+{bg=#1a1d23}                                                                       {/}{fg=#c8ccd4 bg=#3a4150} Migrate anal…{/}{bg=#1a1d23}               {/}
+{bg=#1a1d23}                                                                       {/}{fg=#c8ccd4 bg=#3a4150} Pay rent     {/}{bg=#1a1d23}               {/}
+{bg=#1a1d23}                                                                       {/}{bg=#3a4150}              {/}{bg=#1a1d23}               {/}
+{bg=#1a1d23}                                                                       {/}{bg=#3a4150}              {/}{bg=#1a1d23}               {/}
+{fg=#c8ccd4 bg=#1f232b} 17          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 18           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 19          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 20          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 21          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 22           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 23          {/}{bg=#1a1d23} {/}
+{bg=#1a1d23}                                           {/}{fg=#c8ccd4 bg=#1a1d23} Renew passp…{/}{bg=#1a1d23}                                            {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{fg=#c8ccd4 bg=#1f232b} 24          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 25           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 26          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 27          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 28          {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 29           {/}{bg=#1a1d23} {/}{fg=#c8ccd4 bg=#1f232b} 30          {/}{bg=#1a1d23} {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{fg=#c8ccd4 bg=#1f232b} 31          {/}{bg=#1a1d23}                                                                                       {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{bg=#1a1d23}                                                                                                    {/}
+{fg=#1a1d23 bg=#8aa9c9 mod=bold} CALENDAR {/}{bg=#252a33}  {/}{fg=#a8b0bc bg=#252a33}hjkl day · </> month · t today · Enter list{/}{bg=#252a33}      {/}{fg=#6b7280 bg=#252a33}16 open · 2026-05-06 · tuxedo 2026.8.1 {/}

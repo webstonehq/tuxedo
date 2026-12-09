@@ -5,14 +5,14 @@ expression: buffer_to_text(&buf)
  FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  6 task DETAIL                           
                                                                                                     
  PROJECTS                  (1)  TODO  ──────────────────────────── priority                         
-   +api              4      1 ▸     Cache dashboard queries +api s created   2026-05-01             
+   +api              4      1 ▸     Cache dashboard queries +api … created   2026-05-01             
    +reports          1     (2)  IN PROGRESS  ───────────────────── projects  +api                   
-   +web              1      2   (A) Fix login redirect @alex +web  contexts                         
-                            3   (B) Add CSV export @sam +reports s                                  
+   +web              1      2   (A) Fix login redirect @alex +web… contexts                         
+                            3   (B) Add CSV export @sam +reports …                                  
  CONTEXTS                  (1)  IN REVIEW  ─────────────────────── RAW                              
-   @alex             1      4   (C) Rate-limit public API +api sta                                  
+   @alex             1      4   (C) Rate-limit public API +api st…                                  
    @sam              1     (1)  RESEARCH  ──────────────────────── 2026-05-01 Cache dashboard       
-                            5       Spike: edge caching +api statu queries +api status:todo         
+                            5       Spike: edge caching +api stat… queries +api status:todo         
  STATUSES                  (1)  NO STATUS  ───────────────────────                                  
    todo              1      6       Audit unused dependencies +api                                  
    in_progress       2                                                                              

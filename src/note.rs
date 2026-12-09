@@ -66,7 +66,7 @@ pub fn note_template(task: &Task) -> String {
     if let Some(created) = &task.created_date {
         out.push_str(&format!("- Created: {created}\n"));
     }
-    if let Some(due) = &task.due {
+    if let Some(due) = task.due_display() {
         out.push_str(&format!("- Due: {due}\n"));
     }
     if !task.projects.is_empty() {

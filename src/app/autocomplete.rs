@@ -135,17 +135,24 @@ impl App {
     }
 
     /// Whether the autocomplete popup should render and consume keys. False
-    /// when there's no active token, the corpus has no matches, or the user
-    /// has explicitly dismissed the popup with Esc.
+    /// when there's no active token, the corpus has no matches, the user
+    /// has explicitly dismissed the popup with Esc, or the add/edit dialog is
+    /// in its vim Normal sub-mode (where Ctrl-n/Ctrl-p/Tab can't reach it).
     pub fn autocomplete_visible(&self) -> bool {
+        if self.mode == Mode::Insert && self.draft.input_mode() == super::DialogInputMode::Normal {
+            return false;
+        }
         !self.draft.autocomplete_suppressed() && !self.autocomplete_matches().is_empty()
     }
 
     /// Suggestions for the `+project` / `@context` token currently under the
     /// cursor. Empty when no token is active or the corpus has nothing
     /// matching the prefix. Sorted prefix-matches-first then contains-only,
-    /// each group alphabetical, capped at 8. Statuses keep board order and
-    /// are not capped, so the `m` prompt can list every column.
+    /// each group alphabetical, capped at 8. When the whole token already
+    /// names an existing tag (e.g. editing a task's `+work`), every tag of
+    /// that kind is offered, the current one first, so Ctrl-n/Ctrl-p can
+    /// swap it for another. Statuses keep board order and are not capped,
+    /// so the `m` prompt can list every column.
     pub fn autocomplete_matches(&self) -> Vec<&str> {
         let Some(target) = self.autocomplete_target() else {
             return Vec::new();
@@ -172,6 +179,14 @@ impl App {
                         .filter(|name| include.includes(sigil, name)),
                 );
             }
+        }
+        // An existing tag under the cursor: offer it first, then every
+        // other tag of that kind, so the token can be swapped wholesale.
+        let token = &self.draft.text()[target.replace_start..target.replace_end];
+        if let Some(current) = seen.take(token) {
+            let mut all: Vec<&str> = std::iter::once(current).chain(seen).collect();
+            all.truncate(AUTOCOMPLETE_CAP);
+            return all;
         }
         let mut hits = rank_matches(seen, &prefix_lc);
         hits.truncate(AUTOCOMPLETE_CAP);

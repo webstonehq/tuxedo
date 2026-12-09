@@ -81,6 +81,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             }
 
             let task = &app.tasks()[abs];
+            let blocked = app.visible_blocked()[i];
             let opts = task_row::RowOpts {
                 idx_label: i,
                 cursor: i == app.cursor && app.mode != Mode::Help && app.mode != Mode::Settings,
@@ -91,6 +92,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 match_term,
                 today: app.today(),
                 hidden_keys: &app.prefs.hidden_keys,
+                blocked,
             };
             if i == app.cursor {
                 cursor_line = Some(lines.len());

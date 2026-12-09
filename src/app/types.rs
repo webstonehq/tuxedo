@@ -47,6 +47,8 @@ pub enum Mode {
     /// target and no `./todo.txt` exists. `c` creates `./todo.txt`, `s`
     /// opens the bundled sample, `q`/`Esc` quits without creating anything.
     Welcome,
+    /// `#` prompt: GitHub issue number to append as `github:<n>`.
+    PromptGithub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

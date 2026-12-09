@@ -19,14 +19,14 @@ expression: buffer_to_text(&buf)
    @l│    p                 cycle priority A→B→C→·    [ / ]             toggle filter / detail│     
    @p│    J / K             move task down / up       T                 theme picker          │     
      │    c                 add/remove context        D                 cycle density         │     
-     │    +                 add project               L                 toggle line numbers   │     
+     │    + / #             add project / issue       L                 toggle line numbers   │     
      │    yy / yb           copy line / body                                                  │     
      │    u                 undo                    SYSTEM                                    │     
      │                                                : / Ctrl-P        command palette       │     
      │  RECURRENCE (rec:)                             s                 share capture QR      │     
-     │    j / k / Tab       next / prev field         ? / ,             help / settings       │     
-     │    h / l / + / -     change value              q / Ctrl-c        quit                  │     
-     │    Enter / Esc       save / cancel                                                     │     
+     │    j / k / Tab       next / prev field         Ctrl-O            open URL / link: tag  │     
+     │    h / l / + / -     change value              ? / ,             help / settings       │     
+     │    Enter / Esc       save / cancel             q / Ctrl-c        quit                  │     
      │────────────────────────────────────────────────────────────────────────────────────────│     
      │  FORMAT                                                                                │     
      │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     

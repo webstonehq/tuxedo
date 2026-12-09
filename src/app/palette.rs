@@ -262,6 +262,16 @@ pub const ENTRIES: &[PaletteEntry] = &[
         keys: "W",
         action: Action::ChangeWeekStart,
     },
+    PaletteEntry {
+        label: "Open task link",
+        keys: "Ctrl-O",
+        action: Action::OpenLink,
+    },
+    PaletteEntry {
+        label: "Add GitHub issue to task",
+        keys: "#",
+        action: Action::BeginPromptGithub,
+    },
 ];
 
 #[derive(Debug, Default, Clone)]

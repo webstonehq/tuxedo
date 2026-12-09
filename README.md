@@ -135,6 +135,7 @@ element you leave out keeps falling back to the base field shown.
 | `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
 | `header.sort` | `sort:` label | `accent` |
 | `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+| `list.cursor_fg` | all text on the cursor row (when set, it replaces token colors there; the Terminal theme uses black on white) | `fg` |
 
 ```toml
 mode.insert_bg = "#b26fc1"
@@ -288,6 +289,33 @@ auto-archive it — completed tasks stay in the file until you run `archive` (or
 press `A` in the TUI), matching tuxedo's interactive model. There is no `-d`
 config-file flag; configure paths with the environment variables above.
 
+### Agent skill
+
+[`skills/tuxedo-cli`](skills/tuxedo-cli/SKILL.md) is an
+[Agent Skill](https://agentskills.io) that teaches AI coding agents (Codex,
+Claude Code, …) to drive the CLI safely: pick the right todo file, inspect
+with `--json`, act only on unambiguous task matches, confirm bulk changes and
+deletions, and verify every change. It activates only when you mention
+Tuxedo, and reads the installed binary's `--help` for the command surface.
+
+Download it into the skills directory your agent reads:
+
+```sh
+URL=https://raw.githubusercontent.com/webstonehq/tuxedo/main/skills/tuxedo-cli/SKILL.md
+
+# Personal Codex skills
+mkdir -p ~/.codex/skills/tuxedo-cli && curl -fsSL -o ~/.codex/skills/tuxedo-cli/SKILL.md "$URL"
+# Project-local agent skills
+mkdir -p .agents/skills/tuxedo-cli && curl -fsSL -o .agents/skills/tuxedo-cli/SKILL.md "$URL"
+# Personal Claude Code skills
+mkdir -p ~/.claude/skills/tuxedo-cli && curl -fsSL -o ~/.claude/skills/tuxedo-cli/SKILL.md "$URL"
+# Project-local Claude Code skills
+mkdir -p .claude/skills/tuxedo-cli && curl -fsSL -o .claude/skills/tuxedo-cli/SKILL.md "$URL"
+```
+
+Re-run the command to update. The copy in this repository is the source of
+truth.
+
 ## Keybindings
 
 Custom normal-mode keybindings can be added in
@@ -423,7 +451,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `p` | cycle priority A → B → C → · ([configurable](#priority-presets)) |
 | `J` / `K` | move task down / up within current sort ties |
 | `c` | add or remove a context |
-| `+` | add a project |
+| `+` | add or remove a project |
 | `#` | add a GitHub issue as `github:123` (type `123` or `#123`) |
 | `yy` | copy current line to clipboard |
 | `yb` | copy current body only (no priority, dates, projects, contexts, `key:value`) |
@@ -460,6 +488,14 @@ The modal keys below apply in Normal mode:
 | `Esc` (in Normal) | cancel and close |
 | `Enter` (in Insert and Normal) | save |
 
+### Date picker
+
+Typing `due:` or `t:` in the dialog (or picking `/due` / `/t` from the slash
+menu) opens a calendar. `h`/`j`/`k`/`l` (or the arrows) move the focused day,
+`w` / `W` jump one week forward / back and `m` / `M` one month forward / back
+from the focused date, `t` and `T` jump to today and tomorrow, `x` clears the
+date, `Enter` writes it and `Esc` cancels.
+
 ### Filtering, sort, view
 
 | Key | Action |
@@ -480,8 +516,7 @@ The modal keys below apply in Normal mode:
 | `A` | archive completed tasks → `done.txt` |
 | `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
-| `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
-| `O` | create the current task's note if needed, then open it |
+| `o` | open the current task's `note:<path>` in `$VISUAL` / `$EDITOR`, creating it if needed |
 
 By default the list groups by the active sort: priority sort under
 `PRIORITY A`, `PRIORITY B`, … headers, due sort under due-date buckets, file
@@ -535,13 +570,16 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
 (A) 2026-04-28 Call dentist @phone +health due:2026-05-08
 ```
 
-- `(A)` — priority, A through Z (omit for none)
+- `(A)` — priority, A through Z (omit for none). Completing a task moves its
+  priority into a `pri:A` tag (a done `x` line carries no `(A)`); reactivating
+  it turns the tag back into `(A)`. Done tasks can't be re-prioritized: press
+  `x` in the TUI to reactivate first
 - `2026-04-28` — creation date in ISO 8601
 - `+project` — project tag
 - `@context` — context tag
 - `key:value` — extension; `due:YYYY-MM-DD` is recognized for sort and
   due-bucket grouping in the list view. `note:<path>` is recognized by the
-  note actions (`o` / `O`): relative paths resolve under `notes_dir`, then
+  note action (`o`): relative paths resolve under `notes_dir`, then
   `$NOTES_DIR`, then `~/notes`. `link:<url>` is opened by `Ctrl-O` (see
   [Links](#links)). Keys you'd rather not see can be hidden from the rows via
   [`hide_keys`](#hiding-keyvalue-tags)
@@ -559,7 +597,11 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   *strict* recurrence anchored to the previous due date (e.g.
   `rec:+1m` for monthly rent on the 15th); without it, the new due is
   computed from the completion date (e.g. `rec:1w` for "water plants
-  one week after I last did").
+  one week after I last did"). An absolute threshold (`t:YYYY-MM-DD`) moves
+  with it: it keeps its distance to `due:`, or, when the task has no
+  `due:`, advances by the same interval (from the old threshold for strict
+  recurrence, from the completion date otherwise). Relative thresholds
+  like `t:-3d` already follow `due:` and are copied unchanged.
 
 Completed tasks are prefixed with `x ` and a completion date:
 
@@ -681,6 +723,13 @@ next session. Plain shell appends are useful for lightweight capture,
 but they do not take that lock; use the capture server or the same lock
 if a producer must be serialized with the TUI drain.
 
+The lock is a `flock` on `inbox.txt.tuxedo-lock` next to `todo.txt`. The
+file is transient: it exists only while a drain or capture append holds
+the lock and is unlinked before release, so nothing is left behind after
+tuxedo exits. A producer taking the same lock should re-check after
+locking that the file it holds is still the one at that path (same
+inode) and retry otherwise. On Windows the lock file is not removed.
+
 ## Configuration
 
 Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling
@@ -749,9 +798,9 @@ round-trip as plain text, so you can add, rename, or delete them by editing
 
 Task-note actions resolve relative `note:<path>` tokens under `notes_dir`.
 If `notes_dir` is not set, tuxedo falls back to `$NOTES_DIR` and then
-`~/notes`. `O` creates missing notes under `projects/tuxedo-tasks/` using a
-small Markdown template and appends the generated `note:<path>` token to the
-task; `o` only opens an existing linked note.
+`~/notes`. `o` opens the linked note; when the task has none, it creates one
+under `projects/tuxedo-tasks/` using a small Markdown template and appends the
+generated `note:<path>` token to the task.
 
 ```toml
 notes_dir = "~/notes"
@@ -797,6 +846,24 @@ recurrence_builder = false
 complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
+
+### Color depth
+
+Themes use 24-bit colors. Terminals without truecolor support (notably
+macOS Terminal.app on many macOS versions) render them wrong, so tuxedo
+picks a color depth with `color_mode`:
+
+- `auto` (default): truecolor when `COLORTERM` is `truecolor` or `24bit`,
+  256 colors in Terminal.app (`TERM_PROGRAM=Apple_Terminal`), truecolor
+  everywhere else.
+- `truecolor`: always use the theme's exact colors.
+- `256`: map every theme color to the nearest xterm 256-color index.
+
+```toml
+color_mode = "256"
+```
+
+`color_mode` is read at startup; restart tuxedo after changing it.
 
 ### Mouse
 

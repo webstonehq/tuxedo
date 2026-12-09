@@ -25,4 +25,5 @@ pub mod threshold;
 pub mod todo;
 pub mod ui;
 pub mod update;
+pub mod vdir;
 pub mod xdg;

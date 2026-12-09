@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::app::TreePos;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
@@ -32,6 +33,9 @@ pub struct RowOpts<'a> {
     pub hidden_keys: &'a [String],
     /// True when an undone task carries a `p:` pointing at this task's `id:`.
     pub blocked: bool,
+    /// Subtask nesting: indents the row under its parent with a `└` glyph
+    /// and marks a folded parent with `[+N]`.
+    pub tree: TreePos,
     /// How standalone bracket status markers (`[x]`, `[!]`, ...) are colored.
     pub status_markers: StatusMarkers,
     /// Render `due:`/`t:` dates as relative labels (see `relative_date_label`).
@@ -80,6 +84,13 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         glyph_style = glyph_style.add_modifier(Modifier::BOLD);
     }
     spans.push(Span::styled(glyph, glyph_style));
+
+    if opts.tree.depth > 0 {
+        spans.push(Span::styled(
+            format!("{}└ ", "  ".repeat(opts.tree.depth - 1)),
+            Style::default().ink(theme.dim),
+        ));
+    }
 
     if task.done {
         spans.push(Span::styled("    ", Style::default().ink(theme.done)));
@@ -161,6 +172,12 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         );
         emitted_body_token = true;
         rest = &rest[tok_end..];
+    }
+    if opts.tree.folded {
+        spans.push(Span::styled(
+            format!(" [+{}]", opts.tree.subtasks),
+            Style::default().ink(theme.dim),
+        ));
     }
     let line_style = if opts.cursor {
         // handles the background highligh and serves as a fallback.
@@ -278,6 +295,10 @@ fn push_token_spans<'a>(
         ));
         return;
     }
+    if let Some(style) = status_token_style(token, task.done, theme) {
+        spans.push(Span::styled(token, style));
+        return;
+    }
     // URLs are picked off before the generic key:value branch — `http:` would
     // otherwise classify as a lowercase key and steal the underline + accent
     // styling that doubles as the OSC 8 hyperlink marker (see `ui::hyperlinks`).
@@ -386,6 +407,15 @@ fn is_hidden_kv(token: &str, hidden_keys: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+/// Accent for a `status:<value>` token, the done color on completed tasks.
+pub(crate) fn status_token_style(token: &str, task_done: bool, theme: &Theme) -> Option<Style> {
+    let value = token.strip_prefix("status:")?;
+    if value.is_empty() || value.starts_with('"') {
+        return None;
+    }
+    Some(Style::default().ink(if task_done { theme.done } else { theme.accent }))
 }
 
 pub(crate) fn url_token_style(task_done: bool, theme: &Theme) -> Style {
@@ -601,6 +631,7 @@ mod tests {
             hidden_keys: &[],
             status_markers: StatusMarkers::Off,
             blocked: false,
+            tree: Default::default(),
             relative_dates: false,
             date_format: None,
         };
@@ -628,6 +659,7 @@ mod tests {
             hidden_keys: &[],
             status_markers: StatusMarkers::Off,
             blocked: false,
+            tree: Default::default(),
             relative_dates: false,
             date_format: None,
         };
@@ -662,6 +694,7 @@ mod tests {
             hidden_keys: hidden,
             status_markers: StatusMarkers::Off,
             blocked: false,
+            tree: Default::default(),
             relative_dates: false,
             date_format: None,
         };
@@ -735,6 +768,7 @@ mod tests {
             hidden_keys: &[],
             status_markers: StatusMarkers::Off,
             blocked: false,
+            tree: Default::default(),
             relative_dates: false,
             date_format: None,
         };
@@ -772,6 +806,7 @@ mod tests {
             hidden_keys: &[],
             status_markers: StatusMarkers::Off,
             blocked: false,
+            tree: Default::default(),
             relative_dates: false,
             date_format: None,
         };
@@ -836,6 +871,7 @@ mod tests {
             hidden_keys: &[],
             status_markers: StatusMarkers::Off,
             blocked: true,
+            tree: Default::default(),
             relative_dates: false,
             date_format: None,
         };
@@ -1053,6 +1089,7 @@ mod tests {
             hidden_keys: &[],
             status_markers: StatusMarkers::Off,
             blocked: false,
+            tree: Default::default(),
             relative_dates: false,
             date_format: None,
         };

@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, Filter, FilterSection, FilterTarget, ordered_unique};
+use crate::app::{App, Filter, FilterSection, FilterTarget, View};
 use crate::core::filter;
 use crate::theme::{InkStyle, Theme};
 
@@ -13,9 +13,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     super::fill_bg(frame, area, Style::default().bg(theme.panel.color));
     app.filters_rect.set(area);
 
-    let order = app.prefs.filter_order;
-    let projects = ordered_unique(app.tasks(), order, |t| &t.projects);
-    let contexts = ordered_unique(app.tasks(), order, |t| &t.contexts);
+    // Archive view lists done.txt's tags: its filter narrows done.txt.
+    let projects = app.view_tag_counts(|t| &t.projects);
+    let contexts = app.view_tag_counts(|t| &t.contexts);
 
     let mut lines: Vec<Line> = Vec::new();
     let mut row_index: Vec<(usize, FilterTarget)> = Vec::new();
@@ -76,9 +76,32 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     }
                 }
             }
+            FilterSection::Statuses => {
+                // Board order, literal tags only — the same values `fm`
+                // cycles. Hidden until some task carries a `status:` tag.
+                let statuses = app.view_status_counts();
+                if statuses.is_empty() {
+                    continue;
+                }
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(theme, " STATUSES", theme.accent));
+                for (name, count) in statuses {
+                    let active = app.filter.statuses.iter().any(|s| s == name);
+                    row_index.push((lines.len(), FilterTarget::Status(name.to_string())));
+                    lines.push(filter_row(
+                        theme,
+                        "",
+                        name,
+                        count,
+                        active,
+                        theme.accent.color,
+                    ));
+                }
+            }
             FilterSection::Saved => {
+                // Saved filters can't be picked in the archive, so hide them there.
                 let saved = app.saved_filters();
-                if saved.is_empty() {
+                if saved.is_empty() || app.view() != View::List {
                     continue;
                 }
                 lines.push(line_pad(theme, vec![Span::raw(" ")]));

@@ -131,6 +131,10 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// Whether completing the last open subtask (a task carrying `p:N`)
+    /// also completes its parent (`id:N`). Defaults to `false`. Serialized
+    /// as `complete_parent_with_subtasks = true`.
+    pub complete_parent_with_subtasks: Option<bool>,
     /// Whether rewriting an existing task (edit, priority, tags,
     /// reschedule, complete, …) stamps it with `updated:<today>`. Creation
     /// and archive moves never do. Defaults to `false`. Serialized as
@@ -143,7 +147,7 @@ pub struct Config {
     /// pickers. `None` means `count`. Serialized as `filter_order = alpha`.
     pub filter_order: Option<FilterOrder>,
     /// Filters sidebar section order, normalized by
-    /// [`FilterSection::parse_list`] (always all three sections, or empty
+    /// [`FilterSection::parse_list`] (always all four sections, or empty
     /// for unset). Serialized as `filter_sections = saved, projects, contexts`.
     pub filter_sections: Vec<FilterSection>,
     /// How `/` search, saved filters and `tuxedo ls` terms match free text.
@@ -158,6 +162,21 @@ pub struct Config {
     /// round-trips, but `Prefs` falls back to ISO and reports it (see
     /// [`validate_date_format`]). Serialized as `date_format = "%d.%m.%Y"`.
     pub date_format: Option<String>,
+    /// Board column order for the `status:` tag. Comma-separated, each
+    /// entry slugged (`in progress` → `in_progress`), blanks dropped. Empty
+    /// means unset; `Prefs` falls back to the built-in five columns.
+    /// Serialized as `statuses = backlog, todo, done`.
+    pub statuses: Vec<String>,
+    /// Column untagged tasks display under. Serialized as
+    /// `default_status = backlog`.
+    pub default_status: Option<String>,
+    /// Column that means "done": `x` and moves into/out of it keep
+    /// completion and `status:` in sync. Serialized as `done_status = done`.
+    pub done_status: Option<String>,
+    /// Default directory for `tuxedo sync-vdir`: a vdir of `.ics` task files
+    /// kept in sync with a CalDAV server by pimsync or vdirsyncer. A leading
+    /// `~` is expanded. Serialized as `vdir = "~/.local/share/tasks/personal"`.
+    pub vdir: Option<String>,
 }
 
 /// The ISO display format used when `date_format` is unset or invalid.
@@ -224,6 +243,14 @@ impl std::str::FromStr for StatusMarkers {
 }
 
 impl Config {
+    /// The `done_status` in effect: the configured one, else `done` when
+    /// `statuses` is unset (the built-in board ends in `done`).
+    pub fn effective_done_status(&self) -> Option<String> {
+        self.done_status
+            .clone()
+            .or_else(|| self.statuses.is_empty().then(|| "done".to_string()))
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
             return Self::default();
@@ -401,6 +428,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         }
         "share_port" => c.share_port = v.parse().ok(),
         "notes_dir" if !v.trim().is_empty() => c.notes_dir = Some(v.to_string()),
+        "vdir" if !v.trim().is_empty() => c.vdir = Some(v.to_string()),
         // Comma-separated key list; surrounding whitespace trimmed and
         // empty entries (trailing/double comma) dropped so a hand-
         // edited line is forgiving.
@@ -416,6 +444,9 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         // not a single ASCII letter is dropped rather than failing the
         // whole file, matching this parser's forward-compatible habit.
         "priorities" => c.priorities = parse_priorities(v),
+        "statuses" => c.statuses = parse_statuses(v),
+        "default_status" => c.default_status = parse_status(v),
+        "done_status" => c.done_status = parse_status(v),
         "week_start" => c.week_start = v.parse().ok(),
         "recurrence_builder" => c.recurrence_builder = parse_bool(v),
         "search_parent_dirs" => c.search_parent_dirs = parse_bool(v),
@@ -427,6 +458,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "filter_sections" => c.filter_sections = FilterSection::parse_list(v),
         "status_markers" => c.status_markers = v.parse().ok(),
         "track_updated" => c.track_updated = parse_bool(v),
+        "complete_parent_with_subtasks" => c.complete_parent_with_subtasks = parse_bool(v),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -510,6 +542,10 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         ("show_blocked", c.show_blocked),
         ("relative_dates", c.relative_dates),
         ("track_updated", c.track_updated),
+        (
+            "complete_parent_with_subtasks",
+            c.complete_parent_with_subtasks,
+        ),
     ] {
         set(root, key, v.map(Value::from));
     }
@@ -522,6 +558,7 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
     sync_section(root, "filter", &c.filters);
     sync_section(root, "link", &c.link_templates);
     set(root, "notes_dir", c.notes_dir.as_deref().map(string));
+    set(root, "vdir", c.vdir.as_deref().map(string));
     let hidden = (!c.hidden_keys.is_empty()).then(|| string(&c.hidden_keys.join(", ")));
     set(root, "hide_keys", hidden);
     let priorities = (!c.priorities.is_empty()).then(|| {
@@ -529,6 +566,14 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         string(&joined.join(", "))
     });
     set(root, "priorities", priorities);
+    let statuses = (!c.statuses.is_empty()).then(|| string(&c.statuses.join(", ")));
+    set(root, "statuses", statuses);
+    set(
+        root,
+        "default_status",
+        c.default_status.as_deref().map(string),
+    );
+    set(root, "done_status", c.done_status.as_deref().map(string));
     set(
         root,
         "week_start",
@@ -681,6 +726,39 @@ fn quote(s: &str) -> String {
     out
 }
 
+/// A single slugged status value; blank means unset.
+fn parse_status(v: &str) -> Option<String> {
+    let s = crate::core::filter::status_slug(unquote_entry(v.trim()));
+    (!s.is_empty()).then_some(s)
+}
+
+/// Board columns: `a, b, c` or the TOML-array form `["a", "b"]`, each
+/// entry slugged (`in progress` → `in_progress`), blanks and repeats
+/// dropped.
+fn parse_statuses(v: &str) -> Vec<String> {
+    let v = v.trim();
+    let v = v
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(v);
+    let mut out: Vec<String> = Vec::new();
+    for entry in v.split(',') {
+        let s = crate::core::filter::status_slug(unquote_entry(entry.trim()));
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// `entry` without one pair of surrounding `"` or `'` quotes.
+fn unquote_entry(entry: &str) -> &str {
+    ['"', '\'']
+        .iter()
+        .find_map(|&q| entry.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(entry)
+}
+
 /// Accepts `A, B, C` and the TOML-array form `["A", "B", "C"]`.
 fn parse_priorities(v: &str) -> Vec<char> {
     let v = v.trim();
@@ -691,10 +769,7 @@ fn parse_priorities(v: &str) -> Vec<char> {
     let mut out: Vec<char> = Vec::new();
     for entry in v.split(',') {
         let entry = entry.trim();
-        let entry = ['"', '\'']
-            .iter()
-            .find_map(|&q| entry.strip_prefix(q)?.strip_suffix(q))
-            .unwrap_or(entry);
+        let entry = unquote_entry(entry);
         let mut chars = entry.chars();
         let (Some(ch), None) = (chars.next(), chars.next()) else {
             continue;
@@ -757,6 +832,15 @@ mod tests {
         assert_eq!(parse("").mouse, None);
         assert!(crate::app::Prefs::from_config(Config::default()).mouse);
         assert!(!crate::app::Prefs::from_config(parse("mouse = false\n")).mouse);
+    }
+
+    #[test]
+    fn complete_parent_with_subtasks_parses_and_defaults_off() {
+        assert_eq!(
+            parse("complete_parent_with_subtasks = true\n").complete_parent_with_subtasks,
+            Some(true)
+        );
+        assert_eq!(parse("").complete_parent_with_subtasks, None);
     }
 
     #[test]
@@ -837,16 +921,22 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(true),
             track_updated: Some(true),
             status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Alpha),
             filter_sections: vec![
                 FilterSection::Saved,
+                FilterSection::Statuses,
                 FilterSection::Contexts,
                 FilterSection::Projects,
             ],
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Ansi256),
+            statuses: vec!["todo".into(), "in_dev".into(), "shipped".into()],
+            default_status: Some("todo".into()),
+            done_status: Some("shipped".into()),
+            vdir: Some("~/.local/share/tasks/personal".into()),
         };
 
         let s = serialize(&c);
@@ -921,19 +1011,20 @@ mod tests {
 
     #[test]
     fn filter_sections_normalize_order() {
-        use FilterSection::{Contexts, Projects, Saved};
+        use FilterSection::{Contexts, Projects, Saved, Statuses};
         let sections = |v: &str| parse(&format!("filter_sections = {v}")).filter_sections;
         assert_eq!(
-            sections("saved, projects, contexts"),
-            [Saved, Projects, Contexts]
+            sections("saved, projects, statuses, contexts"),
+            [Saved, Projects, Statuses, Contexts]
         );
         // Missing sections are appended in default order.
-        assert_eq!(sections("saved"), [Saved, Projects, Contexts]);
-        assert_eq!(sections("contexts"), [Contexts, Projects, Saved]);
+        assert_eq!(sections("saved"), [Saved, Projects, Contexts, Statuses]);
+        assert_eq!(sections("contexts"), [Contexts, Projects, Statuses, Saved]);
+        assert_eq!(sections("statuses"), [Statuses, Projects, Contexts, Saved]);
         // Unknown and duplicate names are ignored; whitespace is forgiven.
         assert_eq!(
             sections(" contexts ,bogus, contexts,,saved"),
-            [Contexts, Saved, Projects]
+            [Contexts, Saved, Projects, Statuses]
         );
         // Nothing usable means unset.
         assert!(sections("bogus, ").is_empty());
@@ -1212,18 +1303,46 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(false),
             track_updated: Some(false),
             status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Count),
             filter_sections: Vec::new(),
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Truecolor),
+            statuses: Vec::new(),
+            default_status: None,
+            done_status: None,
+            vdir: None,
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());
         let loaded = Config::load_from(&path);
         assert_eq!(loaded, written);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn statuses_are_slugged_deduped_and_blanks_dropped() {
+        let c = parse("statuses = backlog, in progress, , in  progress, done\n");
+        assert_eq!(c.statuses, ["backlog", "in_progress", "done"]);
+        let c = parse("default_status = in review\ndone_status = \n");
+        assert_eq!(c.default_status.as_deref(), Some("in_review"));
+        assert_eq!(c.done_status, None);
+    }
+
+    #[test]
+    fn statuses_read_as_toml_array_or_string_and_save_back() {
+        let c =
+            parse("statuses = [\"todo\", \"in review\", \"todo\"]\ndone_status = \"in review\"\n");
+        assert_eq!(c.statuses, ["todo", "in_review"]);
+        assert_eq!(c.done_status.as_deref(), Some("in_review"));
+        let c = parse("statuses = \"todo, shipped\"\ndefault_status = 'todo'\n");
+        assert_eq!(c.statuses, ["todo", "shipped"]);
+        assert_eq!(c.default_status.as_deref(), Some("todo"));
+        let reparsed = parse(&serialize(&c));
+        assert_eq!(reparsed.statuses, c.statuses);
+        assert_eq!(reparsed.default_status, c.default_status);
     }
 
     #[test]
@@ -1307,7 +1426,8 @@ weekly = "report" # trailing comment
             [
                 FilterSection::Saved,
                 FilterSection::Projects,
-                FilterSection::Contexts
+                FilterSection::Contexts,
+                FilterSection::Statuses
             ]
         );
         assert_eq!(c.status_markers, Some(StatusMarkers::Bg));
@@ -1404,7 +1524,8 @@ weekly = "report" # trailing comment
             [
                 FilterSection::Saved,
                 FilterSection::Contexts,
-                FilterSection::Projects
+                FilterSection::Projects,
+                FilterSection::Statuses
             ]
         );
         assert_eq!(
@@ -1460,7 +1581,8 @@ track_updated = yes
             [
                 FilterSection::Contexts,
                 FilterSection::Saved,
-                FilterSection::Projects
+                FilterSection::Projects,
+                FilterSection::Statuses
             ]
         );
         assert_eq!(loaded.status_markers, Some(StatusMarkers::Fg));
@@ -1484,7 +1606,7 @@ track_updated = yes
         assert!(body.contains("search_mode = \"substring\"\n"), "{body}");
         assert!(body.contains("filter_order = \"alpha\"\n"), "{body}");
         assert!(
-            body.contains("filter_sections = \"contexts, saved, projects\"\n"),
+            body.contains("filter_sections = \"contexts, saved, projects, statuses\"\n"),
             "{body}"
         );
         assert!(body.contains("status_markers = \"fg\"\n"), "{body}");

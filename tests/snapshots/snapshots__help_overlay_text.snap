@@ -6,22 +6,22 @@ expression: buffer_to_text(&buf)
      ┌ tuxedo · help ─────────────────────────────────────────────────────────────────────────┐     
  PROJ│  NAVIGATION                                  VIEW                                      │     
    +w│    j, ↓ / k, ↑       next / previous task      /                 fuzzy search          │     
-   +h│    gg / G            first / last task         fp / fc           filter project/context│     
-   +f│    5j / 5k / 5G      count: move 5 / to #5     ff / fs           saved filter pick/save│     
-   +h│    Ctrl-d / Ctrl-u   page down / up            S / fg / za       sort / group by / fold│     
-   +l│                                                v                 visual / multi-select │     
-   +p│  EDITING                                       l                 list view             │     
-   +t│    n                 new task                  a                 archive view          │     
-     │    e / i             edit (normal / insert)    A                 archive completed     │rd   
- CONT│    r                 reschedule task           H                 show done in list     │     
-   @e│    x                 toggle complete           F                 show future in list   │     
+   +h│    gg / G            first / last task         fp / fc / fd      filter proj/ctx/due   │     
+   +f│    5j / 5k / 5G      count: move 5 / to #5     fm / > / < / m    status filter/move/set│     
+   +h│    Ctrl-d / Ctrl-u   page down / up            ff / fs           saved filter pick/save│     
+   +l│                                                S / fg / za       sort / group by / fold│     
+   +p│  EDITING                                       v                 visual / multi-select │     
+   +t│    n / N             new task / subtask        l                 list view             │     
+     │    e / i             edit (normal / insert)    a / C             archive / calendar    │rd   
+ CONT│    r                 reschedule task           A                 archive completed     │     
+   @e│    x                 toggle complete           H / F             show done / future    │     
    @h│    dd                delete task               B                 show blocked in list  │     
    @l│    p                 cycle priority A→B→C→·    [ / ]             toggle filter / detail│     
    @p│    J / K             move task down / up       T                 theme picker          │     
      │    c                 add/remove context        D                 cycle density         │     
      │    + / #             add/rm project / issue    L / R             line nums / rel dates │     
      │    yy / yb           copy line / body                                                  │     
-     │    u / Ctrl-r        undo / redo             SYSTEM                                    │     
+     │    u / Ctrl-r / .    undo / redo / repeat    SYSTEM                                    │     
      │                                                :, Ctrl-p         command palette       │     
      │  RECURRENCE (rec:)                             s                 share capture QR      │     
      │    j, Tab / k        next / prev field         Ctrl-o            open URL / link: tag  │     

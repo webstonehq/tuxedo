@@ -49,6 +49,18 @@ fn main() -> Result<()> {
             update::run()?;
             return Ok(());
         }
+        Some("serve") => {
+            // Everything after `serve`, minus the global `--search-up`.
+            let rest: Vec<String> = argv
+                .iter()
+                .skip_while(|a| *a != "serve")
+                .skip(1)
+                .filter(|a| *a != "--search-up")
+                .cloned()
+                .collect();
+            let search_up = search_up_flag || tuxedo::cmd::search_parent_dirs(&Config::load());
+            std::process::exit(tuxedo::serve::daemon::run(&rest, search_up)?)
+        }
         Some(s) if s.starts_with('-') && s != "--sample" => {
             eprintln!("tuxedo: unknown option: {s}");
             eprintln!("try `tuxedo --help`");
@@ -183,6 +195,7 @@ fn main() -> Result<()> {
 fn print_usage() {
     println!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
     println!("       tuxedo <command> [args]       run a one-shot command");
+    println!("       tuxedo [--search-up] serve [start|stop|status]");
     println!("       tuxedo update");
     println!("       tuxedo help");
     println!();
@@ -194,6 +207,9 @@ fn print_usage() {
     println!("Inside the TUI, press `s` to expose a phone-friendly capture");
     println!("endpoint on your LAN and show a QR code for it. Captures land");
     println!("in a sibling inbox.txt that the TUI merges on the next poll.");
+    println!("`tuxedo serve` runs the same server without the TUI (merging");
+    println!("inbox.txt itself); `serve start` runs it in the background,");
+    println!("`serve stop` stops it, `serve status` shows its URL.");
     println!();
     println!("Commands (task numbers are 1-based file lines, as shown by `list`):");
     println!("  add, a TEXT...            add a task (natural-language dates supported)");
@@ -211,11 +227,26 @@ fn print_usage() {
     println!("  listpri, lsp [PRIORITY]   list prioritized tasks");
     println!("  listproj, lsprj           list +projects");
     println!("  listcon, lsc              list @contexts");
+    println!("  listaddons                list installed todo.txt-cli add-ons");
+    println!("  command ACTION [args]     run a built-in ACTION, bypassing add-ons");
+    println!("  serve [start|stop|status] run the phone capture server (see above)");
+    println!(
+        "  sync-vdir [DIR]           two-way sync with a vdir of .ics tasks (CalDAV via pimsync)"
+    );
     println!("  update                    print instructions for upgrading tuxedo");
+    println!();
+    println!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
+    println!("*/ACTION or ACTION from the :-separated $TODO_ACTIONS_DIR (default: first of");
+    println!(
+        "~/.todo/actions, ~/.todo.actions.d, ~/.config/todo/actions). Add-ons override todo.sh built-ins"
+    );
+    println!("(not help/update/listaddons/command/serve/sync-vdir); a non-built-in ACTION that");
+    println!("names an existing file opens that file instead.");
     println!();
     println!("Options:");
     println!("  -f, --force      skip confirmation prompts (e.g. for del)");
     println!("      --json       machine-readable output for the commands above");
+    println!("      --dry-run    sync-vdir: show planned changes without writing");
     println!("  -h, --help       show this message and exit");
     println!("  -V, --version    print version and exit");
     println!("      --sample     open the sample todo.txt in the TUI");
@@ -518,8 +549,13 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::PromptRenameProject
         | Mode::PromptRenameContext
         | Mode::PromptSaveFilter
-        | Mode::PromptGithub => handle_prompt(app, key),
-        Mode::PickProject | Mode::PickContext | Mode::PickSavedFilter => handle_pick(app, key),
+        | Mode::PromptGithub
+        | Mode::PromptStatus => handle_prompt(app, key),
+        Mode::PickProject
+        | Mode::PickContext
+        | Mode::PickStatus
+        | Mode::PickDueDate
+        | Mode::PickSavedFilter => handle_pick(app, key),
         Mode::PickTheme => handle_pick_theme(app, key),
         Mode::PickGrouping => handle_pick_grouping(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
@@ -790,6 +826,9 @@ fn handle_insert_normal(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('h') | KeyCode::Left => app.draft_left(),
         KeyCode::Char('l') | KeyCode::Right => app.draft_right(),
+        KeyCode::Char('0') | KeyCode::Home => app.draft_home(),
+        KeyCode::Char('^') => app.draft_first_non_blank(),
+        KeyCode::Char('$') | KeyCode::End => app.draft_end(),
         KeyCode::Char('w') if app.chord.consume('d') => app.draft_delete_word_forward(),
         KeyCode::Char('w') if app.chord.consume('c') => {
             app.draft_delete_word_forward();
@@ -802,6 +841,10 @@ fn handle_insert_normal(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') => app.chord.arm('c'),
         KeyCode::Char('x') => app.draft_delete_forward(),
         KeyCode::Char('i') => app.draft.set_input_mode(DialogInputMode::Insert),
+        KeyCode::Char('I') => {
+            app.draft_first_non_blank();
+            app.draft.set_input_mode(DialogInputMode::Insert);
+        }
         KeyCode::Char('a') => {
             app.draft_right();
             app.draft.set_input_mode(DialogInputMode::Insert);
@@ -884,6 +927,9 @@ fn handle_insert(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
             app.draft.set_input_mode(DialogInputMode::Normal);
+        }
+        KeyCode::Up | KeyCode::Down if key.modifiers.is_empty() => {
+            app.draft_row_step(key.code == KeyCode::Down);
         }
         KeyCode::Enter => {
             let outcome = if app.selection.editing().is_some() {
@@ -1092,6 +1138,10 @@ fn handle_pick(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('j') | KeyCode::Down => app.pick_step(true),
         KeyCode::Char('k') | KeyCode::Up => app.pick_step(false),
+        // Renaming rewrites todo.txt; done.txt stays read-only.
+        KeyCode::Char('r') if app.view() == View::Archive => app.flash("read-only in archive"),
+        KeyCode::Char('J') if app.mode == Mode::PickDueDate => app.pick_due_jump(true),
+        KeyCode::Char('K') if app.mode == Mode::PickDueDate => app.pick_due_jump(false),
         KeyCode::Char('r') => match app.mode {
             Mode::PickProject => app.begin_rename_project(),
             Mode::PickContext => app.begin_rename_context(),
@@ -1208,6 +1258,15 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => app.close_prompt(),
         KeyCode::Enter => {
+            // The status prompt doubles as a picker: Enter takes the
+            // highlighted column, unless the draft is still empty and the
+            // highlight was never moved, which clears the tag instead.
+            if app.mode == Mode::PromptStatus
+                && app.autocomplete_visible()
+                && (!app.draft.text().is_empty() || app.draft.autocomplete_index() > 0)
+            {
+                app.autocomplete_accept();
+            }
             let prev_mode = app.mode;
             let value = app.draft.text().to_string();
             // Back to the mode the prompt came from first, so a prompt
@@ -1224,6 +1283,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
                 Mode::PromptRenameContext => app.rename_current_context_as(&value),
                 Mode::PromptGithub if bulk => app.add_github_issue_to_selected(&value),
                 Mode::PromptGithub => app.add_github_issue_to_current(&value),
+                Mode::PromptStatus => app.set_status_from_prompt(&value),
                 _ => {}
             }
         }
@@ -1252,6 +1312,7 @@ fn apply_action(app: &mut App, action: Action) {
     // Archive view is read-only with two exceptions: `x` un-archives the
     // row at the cursor, `dd` permanently removes it from done.txt. Other
     // mutating actions flash a hint and abort. Navigation, view-switch,
+    // `/` search, `fp`/`fc`/`fm`/`fd` pickers (over done.txt's own tasks),
     // theme/density/layout toggles, and overlays (help/settings) fall
     // through to the normal handler below.
     if app.view() == View::Archive {
@@ -1269,6 +1330,7 @@ fn apply_action(app: &mut App, action: Action) {
                 return;
             }
             Action::BeginAdd
+            | Action::AddSubtask
             | Action::BeginEdit
             | Action::BeginEditInsert
             | Action::LaunchEditor
@@ -1277,11 +1339,11 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::MoveTaskUp
             | Action::ToggleVisual
             | Action::ToggleSelected
-            | Action::BeginSearch
             | Action::BeginPromptProject
             | Action::BeginPromptContext
-            | Action::PickProject
-            | Action::PickContext
+            | Action::StatusNext
+            | Action::StatusPrev
+            | Action::BeginPromptStatus
             | Action::PickSavedFilter
             | Action::SaveCurrentFilter
             | Action::CycleSort
@@ -1292,12 +1354,53 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::ToggleShowBlocked
             | Action::Undo
             | Action::Redo
+            | Action::RepeatLast
             | Action::BeginPromptGithub => {
                 app.flash("read-only in archive");
                 return;
             }
             _ => {}
         }
+    }
+    // Calendar view has no task cursor: anything that targets "the current
+    // task" or the `/`-search (which the grid ignores) would act on rows the
+    // user can't see. Enter filters the list to the selected day instead.
+    if app.view() == View::Calendar
+        && matches!(
+            action,
+            Action::AddSubtask
+                | Action::BeginEdit
+                | Action::BeginEditInsert
+                | Action::LaunchEditor
+                | Action::ToggleComplete
+                | Action::Delete
+                | Action::Reschedule
+                | Action::CyclePriority
+                | Action::MoveTaskDown
+                | Action::MoveTaskUp
+                | Action::ToggleVisual
+                | Action::ToggleSelected
+                | Action::BeginSearch
+                | Action::PickSavedFilter
+                | Action::SaveCurrentFilter
+                | Action::PickGrouping
+                | Action::ToggleGroup
+                | Action::BeginPromptProject
+                | Action::BeginPromptContext
+                | Action::BeginPromptGithub
+                | Action::CopyLine
+                | Action::CopyBody
+                | Action::OpenNote
+                | Action::OpenLink
+                | Action::RepeatLast
+                | Action::PickDueDate
+                | Action::StatusNext
+                | Action::StatusPrev
+                | Action::BeginPromptStatus
+        )
+    {
+        app.flash("not in calendar · Enter lists the day");
+        return;
     }
     let len = app.rows().len();
     match action {
@@ -1347,6 +1450,15 @@ fn apply_action(app: &mut App, action: Action) {
             let seed = app.filter().tag_seed();
             app.draft_set_insert(seed);
             app.selection.exit_edit();
+        }
+        Action::AddSubtask => {
+            if let Some(parent) = app.cur_abs() {
+                app.mode = Mode::Insert;
+                // Seeded like `n`; the `p:` link is added on save.
+                let seed = app.filter().tag_seed();
+                app.draft_set_insert(seed);
+                app.selection.enter_add_subtask(parent);
+            }
         }
         Action::BeginEdit => {
             if let Some(abs) = app.cur_abs()
@@ -1410,6 +1522,7 @@ fn apply_action(app: &mut App, action: Action) {
         }
         Action::Undo => app.undo(),
         Action::Redo => app.redo(),
+        Action::RepeatLast => app.repeat_last(),
         Action::ToggleVisual => {
             app.mode = if app.mode == Mode::Visual {
                 Mode::Normal
@@ -1433,6 +1546,7 @@ fn apply_action(app: &mut App, action: Action) {
             };
             app.set_view(next);
         }
+        Action::ToggleCalendarView => app.toggle_calendar_view(),
         Action::ArchiveCompleted => {
             if app.view() == View::Archive {
                 app.flash("already in archive");
@@ -1445,6 +1559,11 @@ fn apply_action(app: &mut App, action: Action) {
         Action::ArmF => app.chord.arm('f'),
         Action::PickProject => app.enter_pick_project(),
         Action::PickContext => app.enter_pick_context(),
+        Action::PickStatus => app.enter_pick_status(),
+        Action::StatusNext => app.step_status(true),
+        Action::StatusPrev => app.step_status(false),
+        Action::BeginPromptStatus => app.open_prompt(Mode::PromptStatus),
+        Action::PickDueDate => app.enter_pick_due(),
         Action::PickSavedFilter => app.enter_pick_saved(),
         Action::SaveCurrentFilter => {
             if app.filter().search.is_empty() {
@@ -1564,13 +1683,49 @@ fn apply_action(app: &mut App, action: Action) {
 }
 
 fn handle_normal(app: &mut App, key: KeyEvent) {
+    if app.view() == View::Calendar && app.chord.active().is_none() && handle_calendar(app, key) {
+        app.count.clear();
+        return;
+    }
     if let Some(action) = resolve_normal_key(app, key) {
+        // A resolved key either completed the pending chord or cancelled it
+        // (e.g. `f` then Esc), so the prefix and its key hints go away.
+        // `ArmF` re-arms `f` in `apply_action`.
+        app.chord.clear();
         apply_action(app, action);
         // A count applies only to the action it prefixes (e.g. `3x` must
         // not leave a pending 3 for a later `j`).
         app.count.clear();
     }
     app.clamp_cursor();
+}
+
+/// Calendar-view motions. Fixed keys (not rebindable): the grid owns
+/// h/j/k/l and arrows, so `l` moves right instead of returning to the list.
+/// A count prefix repeats the motion (`3j` = three weeks). Returns `false`
+/// for any other key so global actions (`?`, `:`, `H`, `C`, `q`, …) still
+/// resolve through the normal bindings.
+fn handle_calendar(app: &mut App, key: KeyEvent) -> bool {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return false;
+    }
+    let n = i64::from(app.count.active().unwrap_or(1).max(1));
+    match key.code {
+        KeyCode::Char('h') | KeyCode::Left => app.calendar_move_days(-n),
+        KeyCode::Char('l') | KeyCode::Right => app.calendar_move_days(n),
+        KeyCode::Char('k') | KeyCode::Up => app.calendar_move_days(-7 * n),
+        KeyCode::Char('j') | KeyCode::Down => app.calendar_move_days(7 * n),
+        KeyCode::Char('<') | KeyCode::PageUp => app.calendar_move_months(-(n as i32)),
+        KeyCode::Char('>') | KeyCode::PageDown => app.calendar_move_months(n as i32),
+        KeyCode::Char('t') => app.calendar_go_today(),
+        KeyCode::Enter => app.calendar_filter_selected_day(),
+        KeyCode::Esc => app.set_view(View::List),
+        _ => return false,
+    }
+    true
 }
 
 fn copy_current_task(app: &mut App, body_only: bool) {
@@ -1624,7 +1779,7 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use tuxedo::app::{Density, Sort};
+    use tuxedo::app::{Density, GroupKey, Sort};
     use tuxedo::config::Config;
 
     fn key(c: char) -> KeyEvent {
@@ -2087,6 +2242,30 @@ mod tests {
     }
 
     #[test]
+    fn dot_repeats_project_prompt_on_next_task() {
+        let mut app = build_app();
+        assert_eq!(resolve(&mut app, key('.')), Some(Action::RepeatLast));
+        handle_key(&mut app, key('+'));
+        for c in "work".chars() {
+            handle_key(&mut app, key(c));
+        }
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('.'));
+        assert_eq!(task_lines(&app), ["a +work", "b +work", "c"]);
+        assert_eq!(app.flash_active(), Some("+work"));
+    }
+
+    #[test]
+    fn dot_is_read_only_in_archive() {
+        let mut app = build_app();
+        handle_key(&mut app, key('x'));
+        handle_key(&mut app, key('a'));
+        handle_key(&mut app, key('.'));
+        assert_eq!(app.flash_active(), Some("read-only in archive"));
+    }
+
+    #[test]
     fn plain_keys_resolve_to_their_actions() {
         let mut app = build_app();
         assert_eq!(resolve(&mut app, key('q')), Some(Action::Quit));
@@ -2168,6 +2347,71 @@ mod tests {
     }
 
     #[test]
+    fn calendar_keys_move_day_and_enter_filters_list() {
+        let mut app = build_app_with_raw("a due:2026-05-08\nb due:2026-06-09\nc due:2026-05-08\n");
+        press(&mut app, "C");
+        assert_eq!(app.view(), View::Calendar);
+        // Today is 2026-05-07: `l` is a day right (not "go list"), `>` next
+        // month, `2k` two weeks up, `t` back to today.
+        press(&mut app, "l");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 5, 8).expect("valid date")
+        );
+        press(&mut app, ">2k");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 5, 25).expect("valid date")
+        );
+        press(&mut app, "t>j");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 6, 14).expect("valid date")
+        );
+        press(&mut app, "hhhhh");
+        handle_normal(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.view(), View::List);
+        assert_eq!(app.filter().due.as_deref(), Some("2026-06-09"));
+        assert_eq!(app.visible_indices(), &[1]);
+    }
+
+    #[test]
+    fn calendar_esc_returns_to_list_and_task_actions_are_blocked() {
+        let mut app = build_app_with_raw("a due:2026-05-07\n");
+        press(&mut app, "C");
+        press(&mut app, "x");
+        assert!(!app.tasks()[0].done, "x must not complete a hidden row");
+        // `N` would add a subtask of the hidden list cursor.
+        press(&mut app, "N");
+        assert_eq!(app.mode, Mode::Normal, "N must not open the subtask dialog");
+        // `.` would replay on the hidden list cursor too.
+        press(&mut app, "+");
+        press(&mut app, ".");
+        assert_eq!(task_lines(&app), ["a due:2026-05-07"]);
+        assert_eq!(app.mode, Mode::Normal);
+        handle_normal(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.view(), View::List);
+        press(&mut app, "C");
+        press(&mut app, "C");
+        assert_eq!(app.view(), View::List, "C toggles back");
+    }
+
+    #[test]
+    fn angle_brackets_move_status_in_list_and_months_in_calendar() {
+        let mut app = build_app_with_raw("a status:todo due:2026-05-07\n");
+        press(&mut app, ">");
+        assert_eq!(task_lines(&app), ["a status:in_progress due:2026-05-07"]);
+        press(&mut app, "<");
+        assert_eq!(task_lines(&app), ["a status:todo due:2026-05-07"]);
+        press(&mut app, "C>");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 6, 7).expect("valid date")
+        );
+        assert_eq!(task_lines(&app), ["a status:todo due:2026-05-07"]);
+    }
+
+    #[test]
     fn gg_chord_only_fires_on_second_press() {
         let mut app = build_app();
         // First 'g' arms the chord but produces no action.
@@ -2215,6 +2459,17 @@ mod tests {
         assert_eq!(resolve(&mut app, key('y')), None);
         // 'b' after armed 'y' copies the body.
         assert_eq!(resolve(&mut app, key('b')), Some(Action::CopyBody));
+    }
+
+    #[test]
+    fn esc_cancels_a_pending_chord() {
+        let mut app = build_app();
+        handle_normal(&mut app, key('f'));
+        assert_eq!(app.chord.active(), Some('f'));
+        handle_normal(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.chord.active(), None);
+        // A cancelled leader no longer turns a later `p` into `fp`.
+        assert_eq!(resolve(&mut app, key('p')), Some(Action::CyclePriority));
     }
 
     #[test]
@@ -2646,6 +2901,135 @@ mod tests {
         assert!(app.archive().tasks()[0].done);
     }
 
+    const ARCHIVE_TAGGED: &str = "x 2026-05-03 2026-04-01 ship +release @laptop\n\
+                                  x 2026-05-02 2026-04-01 plant +garden @home\n\
+                                  x 2026-05-01 2026-04-01 tag +release @phone\n";
+
+    fn archive_bodies(app: &App) -> Vec<String> {
+        app.visible_indices()
+            .iter()
+            .map(|&i| app.archive().tasks()[i].raw.clone())
+            .collect()
+    }
+
+    #[test]
+    fn archive_project_picker_cycles_done_txt_projects() {
+        let mut app = build_app_with_archive("live +work @desk\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickProject);
+        assert_eq!(app.mode, Mode::PickProject);
+        // Seeded from the cursor row (newest first), never from todo.txt.
+        assert_eq!(app.filter().projects, ["release"]);
+        let mut seen = app.filter().projects.clone();
+        for _ in 0..2 {
+            app.pick_step(true);
+            seen.extend(app.filter().projects.clone());
+        }
+        assert_eq!(seen, ["release", "garden", "release"]);
+        assert!(!seen.iter().any(|p| p == "work"));
+        // `space` pins a value, so either project shows.
+        app.pick_toggle();
+        app.pick_step(true);
+        assert_eq!(app.filter().projects, ["release", "garden"]);
+        assert_eq!(archive_bodies(&app).len(), 3);
+    }
+
+    #[test]
+    fn archive_due_picker_walks_done_txt_due_dates() {
+        let archive = "x 2026-05-03 2026-04-01 ship +release due:2026-05-02T09:00\n\
+                       x 2026-05-02 2026-04-01 plant +garden due:2026-04-20\n\
+                       x 2026-05-01 2026-04-01 tag +release\n";
+        let mut app = build_app_with_archive("live due:2026-04-25\n", Some(archive));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickDueDate);
+        assert_eq!(app.mode, Mode::PickDueDate);
+        // Seeded from the cursor row's timed due, matched by its date part.
+        assert_eq!(app.filter().due.as_deref(), Some("2026-05-02"));
+        assert_eq!(
+            archive_bodies(&app),
+            ["x 2026-05-03 2026-04-01 ship +release due:2026-05-02T09:00"]
+        );
+        // `K` skips todo.txt's 2026-04-25: only done.txt dates count here.
+        handle_pick(&mut app, key('K'));
+        assert_eq!(app.filter().due.as_deref(), Some("2026-04-20"));
+        app.pick_accept();
+        // The archive's due filter stays with the archive.
+        app.set_view(View::List);
+        assert_eq!(app.filter().due, None);
+        assert_eq!(app.visible_indices().len(), 1);
+        app.set_view(View::Archive);
+        assert_eq!(app.filter().due.as_deref(), Some("2026-04-20"));
+    }
+
+    #[test]
+    fn archive_context_picker_filters_rows_keeping_date_groups() {
+        let mut app = build_app_with_archive("live @desk\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickContext);
+        assert_eq!(app.filter().contexts, ["laptop"]);
+        assert_eq!(
+            archive_bodies(&app),
+            ["x 2026-05-03 2026-04-01 ship +release @laptop"]
+        );
+        app.pick_cancel();
+        app.set_project_filter(Some("release".into()));
+        assert_eq!(
+            archive_bodies(&app),
+            [
+                "x 2026-05-03 2026-04-01 ship +release @laptop",
+                "x 2026-05-01 2026-04-01 tag +release @phone",
+            ]
+        );
+        assert_eq!(
+            app.visible_groups(),
+            [
+                GroupKey::ArchiveDate("2026-05-03".into()),
+                GroupKey::ArchiveDate("2026-05-01".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn archive_search_filters_archived_rows() {
+        let mut app = build_app_with_archive("a\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::BeginSearch);
+        assert_eq!(app.mode, Mode::Search);
+        app.set_search("plant".into());
+        assert_eq!(
+            archive_bodies(&app),
+            ["x 2026-05-02 2026-04-01 plant +garden @home"]
+        );
+    }
+
+    #[test]
+    fn archive_and_list_filters_are_independent() {
+        let mut app = build_app_with_archive("a +work\nb +home\n", Some(ARCHIVE_TAGGED));
+        app.set_project_filter(Some("work".into()));
+        app.set_view(View::Archive);
+        assert!(
+            app.filter().projects.is_empty(),
+            "list filter leaked into archive"
+        );
+        app.set_project_filter(Some("garden".into()));
+        app.set_view(View::List);
+        assert_eq!(app.filter().projects, ["work"]);
+        assert_eq!(app.visible_indices().len(), 1);
+        app.set_view(View::Archive);
+        assert_eq!(app.filter().projects, ["garden"]);
+        assert_eq!(app.visible_indices().len(), 1);
+    }
+
+    #[test]
+    fn archive_picker_rename_is_read_only() {
+        let mut app = build_app_with_archive("a\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickProject);
+        handle_pick(&mut app, key('r'));
+        assert_eq!(app.mode, Mode::PickProject);
+        assert_eq!(app.flash_active(), Some("read-only in archive"));
+    }
+
     #[test]
     fn lowercase_r_reschedules_task_with_due_date() {
         let mut app = build_app_with_due();
@@ -2764,6 +3148,24 @@ mod tests {
             app.draft_insert_char(c);
         }
         assert_eq!(app.draft.text(), "+work @home Buy milk");
+    }
+
+    #[test]
+    fn begin_add_seeds_due_date_from_due_picker() {
+        let mut app = build_app_with_due();
+        apply_action(&mut app, Action::PickDueDate);
+        assert_eq!(app.mode, Mode::PickDueDate);
+        app.pick_accept();
+        apply_action(&mut app, Action::BeginAdd);
+        assert_eq!(app.draft.text(), "due:2026-06-30 ");
+    }
+
+    #[test]
+    fn fd_chord_routes_to_pick_due_date_not_delete() {
+        let mut app = build_app();
+        assert_eq!(resolve(&mut app, key('f')), Some(Action::ArmF));
+        apply_action(&mut app, Action::ArmF);
+        assert_eq!(resolve(&mut app, key('d')), Some(Action::PickDueDate));
     }
 
     #[test]
@@ -2932,6 +3334,76 @@ mod tests {
         assert_eq!(app.draft.text(), "a");
     }
 
+    /// Edit dialog seeded with `text` in Normal mode, cursor at the end.
+    fn dialog_normal(text: &str) -> App {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        app.draft_set(text.into());
+        app
+    }
+
+    fn code(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn dialog_normal_zero_and_home_jump_to_line_start() {
+        for k in [key('0'), code(KeyCode::Home)] {
+            let mut app = dialog_normal("  buy milk +home");
+            handle_insert(&mut app, k);
+            assert_eq!(app.draft.cursor(), 0, "{k:?}");
+            assert_eq!(app.draft.input_mode(), DialogInputMode::Normal);
+        }
+    }
+
+    #[test]
+    fn dialog_normal_caret_jumps_to_first_non_blank() {
+        let mut app = dialog_normal("  buy milk +home");
+        handle_insert(&mut app, key('^'));
+        assert_eq!(app.draft.cursor(), 2);
+    }
+
+    #[test]
+    fn dialog_normal_dollar_and_end_jump_to_line_end() {
+        // Terminals report `$` with or without SHIFT; both must jump.
+        let shifted = KeyEvent::new(KeyCode::Char('$'), KeyModifiers::SHIFT);
+        for k in [key('$'), shifted, code(KeyCode::End)] {
+            let mut app = dialog_normal("buy milk +home");
+            app.draft_home();
+            handle_insert(&mut app, k);
+            assert_eq!(app.draft.cursor(), app.draft.text().len(), "{k:?}");
+            assert_eq!(app.draft.text(), "buy milk +home", "{k:?} must not edit");
+        }
+    }
+
+    #[test]
+    fn dialog_normal_capital_i_inserts_at_line_start() {
+        let mut app = dialog_normal("  buy milk");
+        handle_insert(&mut app, key('I'));
+        assert_eq!(app.draft.input_mode(), DialogInputMode::Insert);
+        handle_insert(&mut app, key('x'));
+        assert_eq!(app.draft.text(), "  xbuy milk");
+    }
+
+    #[test]
+    fn dialog_insert_home_end_and_ctrl_a_e_jump_without_typing() {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        app.draft_set_insert("buy milk".into());
+        let len = app.draft.text().len();
+        for (k, want) in [
+            (code(KeyCode::Home), 0),
+            (code(KeyCode::End), len),
+            (ctrl('a'), 0),
+            (ctrl('e'), len),
+        ] {
+            handle_insert(&mut app, k);
+            assert_eq!(app.draft.cursor(), want, "{k:?}");
+        }
+        assert_eq!(app.draft.text(), "buy milk");
+        assert_eq!(app.draft.input_mode(), DialogInputMode::Insert);
+    }
+
     #[test]
     fn ctrl_u_clears_to_start_in_search_mode() {
         // Ctrl+U in the search box wipes back to the start and re-runs the
@@ -2987,6 +3459,39 @@ mod tests {
         handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(app.draft.cursor(), "buy milk".len());
         assert_eq!(app.draft.text(), "buy milk");
+    }
+
+    #[test]
+    fn up_down_move_between_wrapped_rows_then_to_line_ends() {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        // Width 10 wraps "aaaa bbbb cccc dd" into "aaaa bbbb " / "cccc dd".
+        app.draft_set_insert("aaaa bbbb cccc dd".into());
+        app.dialog_input_w.set(10);
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        // From the end of row 2 (column 7), up keeps column 7 on row 1.
+        assert_eq!(app.draft.cursor(), 7);
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), 0, "first row: jump to line start");
+        handle_insert(&mut app, kev(KeyCode::Right, KeyModifiers::NONE));
+        handle_insert(&mut app, kev(KeyCode::Right, KeyModifiers::NONE));
+        handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            app.draft.cursor(),
+            "aaaa bbbb cc".len(),
+            "column 2 on row 2"
+        );
+        handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            app.draft.cursor(),
+            "aaaa bbbb cccc dd".len(),
+            "last row: line end"
+        );
+        // A short target row clamps to its last cell, not into the next row.
+        app.draft_set_insert("aaaa bb cccccccc".into());
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), "aaaa bb".len());
+        assert_eq!(app.draft.text(), "aaaa bb cccccccc");
     }
 
     #[test]
@@ -3357,15 +3862,27 @@ mod tests {
     }
 
     /// Write an executable fake editor that replaces its file argument with
-    /// `body`.
+    /// `body`. A `sh` child writes it so this process never holds a writable
+    /// fd that a sibling test thread's fork could inherit (exec would then
+    /// fail with ETXTBSY).
     #[cfg(unix)]
     fn fake_editor(name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::process::Stdio;
         let path = mktempcfg(name);
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '{body}' > \"$1\"\n"))
+        let mut child = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn sh to write fake editor");
+        child
+            .stdin
+            .take()
+            .expect("sh stdin")
+            .write_all(format!("#!/bin/sh\nprintf '{body}' > \"$1\"\n").as_bytes())
             .expect("write fake editor");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake editor");
+        assert!(child.wait().expect("wait for sh").success());
         path.display().to_string()
     }
 

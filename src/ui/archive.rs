@@ -19,6 +19,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
+    let filter_label = header::filter_label(&app.filter, |d| app.display_day(d));
     header::render(
         frame,
         header_area,
@@ -26,9 +27,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         header::HeaderProps {
             title: Some("done.txt"),
             // file: "completed",
-            count: app.archive().len(),
+            count: app.visible_indices().len(),
             sort: "completion-date",
-            filter: None,
+            filter: filter_label.as_deref(),
         },
     );
 
@@ -41,8 +42,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     if visible.is_empty() {
         app.view_row_index[View::Archive.idx()].replace(Vec::new());
+        let msg = if app.filter.has_any() {
+            "   no archived tasks match the filter"
+        } else {
+            "   no completed tasks yet"
+        };
         let para = Paragraph::new(vec![Line::from(Span::styled(
-            "   no completed tasks yet".to_string(),
+            msg.to_string(),
             Style::default().ink(theme.dim),
         ))])
         .style(Style::default().bg(theme.bg.color).ink(theme.fg));
@@ -112,6 +118,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             status_markers: app.prefs.status_markers,
             date_format: app.prefs.date_format.as_deref(),
             blocked: false,
+            tree: Default::default(),
             relative_dates: app.prefs.relative_dates,
         };
         if i == app.cursor {

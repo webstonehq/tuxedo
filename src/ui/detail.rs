@@ -13,7 +13,7 @@ use crate::link;
 use crate::theme::{InkStyle, Theme};
 use crate::todo::{self, Task};
 use crate::ui::task_row::{
-    due_label, due_token_style, format_due, relative_date_label, url_token_style,
+    self, due_label, due_token_style, format_due, relative_date_label, url_token_style,
 };
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -272,6 +272,9 @@ fn raw_token_style(
     }
     if let Some(rest) = token.strip_prefix("due:") {
         return due_token_style(task.done, rest, today, now, theme);
+    }
+    if let Some(style) = task_row::status_token_style(token, task.done, theme) {
+        return style;
     }
     if link::is_url(token) {
         return url_token_style(task.done, theme);

@@ -234,8 +234,10 @@ impl KeyBindings {
                 return None;
             }
             KeyCode::Char('n') => Action::BeginAdd,
+            KeyCode::Char('N') => Action::AddSubtask,
             KeyCode::Char('r') => Action::Reschedule,
             KeyCode::Char('a') => Action::ToggleArchiveView,
+            KeyCode::Char('C') => Action::ToggleCalendarView,
             KeyCode::Char('l') => Action::GoList,
             KeyCode::Char('e') => Action::BeginEdit,
             KeyCode::Char('i') => Action::BeginEditInsert,
@@ -243,6 +245,8 @@ impl KeyBindings {
             KeyCode::Char('E') => Action::LaunchEditor,
             KeyCode::Char('x') => Action::ToggleComplete,
             // 'dd' chord. First press arms; second fires.
+            // `fd` opens the due-date picker; checked before the `dd` toggle.
+            KeyCode::Char('d') if chord.consume('f') => Action::PickDueDate,
             KeyCode::Char('d') if chord.toggle('d') => Action::Delete,
             // 'yy' chord copies the whole line; 'yb' (after 'y' is armed) copies
             // the body only. Plain 'y' just arms the leader.
@@ -264,11 +268,21 @@ impl KeyBindings {
                     Action::BeginPromptContext
                 }
             }
+            KeyCode::Char('m') => {
+                if chord.consume('f') {
+                    Action::PickStatus
+                } else {
+                    Action::BeginPromptStatus
+                }
+            }
+            KeyCode::Char('>') => Action::StatusNext,
+            KeyCode::Char('<') => Action::StatusPrev,
             KeyCode::Char('/') => Action::BeginSearch,
             KeyCode::Char('?') => Action::OpenHelp,
             KeyCode::Char(',') => Action::OpenSettings,
             KeyCode::Char(':') => Action::OpenCommandPalette,
             KeyCode::Char('u') => Action::Undo,
+            KeyCode::Char('.') => Action::RepeatLast,
             KeyCode::Char('v') => Action::ToggleVisual,
             KeyCode::Char(' ') => Action::ToggleSelected,
             KeyCode::Char('A') => Action::ArchiveCompleted,
@@ -371,6 +385,33 @@ impl KeyBindings {
         self.effective_keys(action).join(" / ")
     }
 
+    /// Second keys that complete a chord while `leader` is armed, as
+    /// `(key label, action)` in binding order. Each candidate is replayed
+    /// from the armed state through `resolve_action`, so chords shadowed by
+    /// a custom binding drop out and a rebound chord reports its new action.
+    pub fn chord_continuations(&self, leader: char) -> Vec<(String, Action)> {
+        let defaults = NORMAL_DEFAULTS
+            .iter()
+            .filter_map(|(text, action)| default_binding(*action, text));
+        let mut out: Vec<(String, Action)> = Vec::new();
+        for binding in defaults.chain(self.normal.iter().cloned()) {
+            let Some(second) = &binding.second else {
+                continue;
+            };
+            if binding.first.leader_char() != Some(leader) {
+                continue;
+            }
+            let mut chord = Chord::default();
+            chord.arm(leader);
+            let resolved = self.resolve_action(second.event(), &mut chord, &mut Count::default());
+            let key = second.label();
+            if resolved == Some(binding.action) && !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, binding.action));
+            }
+        }
+        out
+    }
+
     /// Reachable keys inside the recurrence overlay's separate namespace.
     pub fn effective_recurrence_keys(&self, action: RecAction) -> Vec<String> {
         let defaults = RECURRENCE_DEFAULTS
@@ -440,6 +481,7 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("Ctrl-d", Action::HalfPageDown),
     ("Ctrl-u", Action::HalfPageUp),
     ("n", Action::BeginAdd),
+    ("N", Action::AddSubtask),
     ("e", Action::BeginEdit),
     ("i", Action::BeginEditInsert),
     ("x", Action::ToggleComplete),
@@ -455,14 +497,18 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("Ctrl-p", Action::OpenCommandPalette),
     ("u", Action::Undo),
     ("Ctrl-r", Action::Redo),
+    (".", Action::RepeatLast),
     ("v", Action::ToggleVisual),
     ("Space", Action::ToggleSelected),
     ("l", Action::GoList),
     ("a", Action::ToggleArchiveView),
+    ("C", Action::ToggleCalendarView),
     ("A", Action::ArchiveCompleted),
     ("f", Action::ArmF),
     ("fp", Action::PickProject),
     ("fc", Action::PickContext),
+    ("fm", Action::PickStatus),
+    ("fd", Action::PickDueDate),
     ("ff", Action::PickSavedFilter),
     ("fs", Action::SaveCurrentFilter),
     ("S", Action::CycleSort),
@@ -470,6 +516,9 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("za", Action::ToggleGroup),
     ("+", Action::BeginPromptProject),
     ("c", Action::BeginPromptContext),
+    ("m", Action::BeginPromptStatus),
+    (">", Action::StatusNext),
+    ("<", Action::StatusPrev),
     ("[", Action::ToggleLeftPane),
     ("]", Action::ToggleRightPane),
     ("T", Action::OpenThemePicker),
@@ -1196,6 +1245,66 @@ mod tests {
         );
     }
 
+    fn owned(items: &[(&str, Action)]) -> Vec<(String, Action)> {
+        items
+            .iter()
+            .map(|(key, action)| (key.to_string(), *action))
+            .collect()
+    }
+
+    #[test]
+    fn builtin_f_prefix_lists_every_f_chord() {
+        let bindings = KeyBindings::default();
+        assert_eq!(
+            bindings.chord_continuations('f'),
+            owned(&[
+                ("p", Action::PickProject),
+                ("c", Action::PickContext),
+                ("m", Action::PickStatus),
+                ("d", Action::PickDueDate),
+                ("f", Action::PickSavedFilter),
+                ("s", Action::SaveCurrentFilter),
+                ("g", Action::PickGrouping),
+            ])
+        );
+        assert_eq!(
+            bindings.chord_continuations('y'),
+            owned(&[("y", Action::CopyLine), ("b", Action::CopyBody)])
+        );
+        assert_eq!(
+            bindings.chord_continuations('g'),
+            owned(&[("g", Action::CursorTop)])
+        );
+        assert_eq!(
+            bindings.chord_continuations('d'),
+            owned(&[("d", Action::Delete)])
+        );
+        assert_eq!(
+            bindings.chord_continuations('z'),
+            owned(&[("a", Action::ToggleGroup)])
+        );
+        assert!(bindings.chord_continuations('q').is_empty());
+    }
+
+    #[test]
+    fn custom_prefix_lists_its_chords() {
+        let bindings = KeyBindings::parse(
+            r#"
+            [normal]
+            pick_project = "mp"
+            undo = ["mu", "m Ctrl-z"]
+            "#,
+        );
+        assert_eq!(
+            bindings.chord_continuations('m'),
+            owned(&[
+                ("p", Action::PickProject),
+                ("u", Action::Undo),
+                ("Ctrl-z", Action::Undo),
+            ])
+        );
+    }
+
     #[test]
     fn toml_file_decodes_escapes_and_comments() {
         let bindings = KeyBindings::parse(
@@ -1215,6 +1324,30 @@ mod tests {
         assert_eq!(
             bindings.resolve_normal(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE), &mut chord),
             Some(ResolvedKey::Action(Action::OpenHelp))
+        );
+    }
+
+    #[test]
+    fn shadowed_chords_are_excluded_and_rebound_chords_relabelled() {
+        // A custom single `p` shadows `fp`; a custom `fc` replaces the
+        // built-in context picker, and its `f` re-arms the leader, which
+        // shadows `ff`.
+        let bindings = KeyBindings::parse(
+            r#"
+            [normal]
+            open_help = "p"
+            undo = "fc"
+            "#,
+        );
+        assert_eq!(
+            bindings.chord_continuations('f'),
+            owned(&[
+                ("m", Action::PickStatus),
+                ("d", Action::PickDueDate),
+                ("s", Action::SaveCurrentFilter),
+                ("g", Action::PickGrouping),
+                ("c", Action::Undo),
+            ])
         );
     }
 

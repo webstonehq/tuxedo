@@ -1,4 +1,5 @@
 use super::App;
+use super::repeat::{Repeatable, StatusMove, TaskEdit};
 use super::types::Mode;
 use crate::core::{BulkCompleteOutcome, BulkDeleteOutcome, BulkUpdateOutcome};
 use crate::link;
@@ -28,8 +29,9 @@ impl App {
 
     /// Apply `edit` to every selected task as one undo step. The selection
     /// and Visual mode stay so further edits can follow; `label` names the
-    /// change in the flash.
-    fn update_selected<F>(&mut self, label: &str, edit: F)
+    /// change in the flash. True when the edit went through (including when
+    /// every task already had the requested state).
+    fn update_selected<F>(&mut self, label: &str, edit: F) -> bool
     where
         F: FnMut(&mut Task) -> Result<(), TagError>,
     {
@@ -39,11 +41,31 @@ impl App {
                 self.flash(format!("{label}  ({changed} tasks)"));
                 self.recompute_visible();
                 self.clamp_cursor();
+                true
             }
-            BulkUpdateOutcome::Unchanged => self.flash(format!("{label}  (no changes)")),
-            BulkUpdateOutcome::InvalidName => self.flash("invalid name"),
-            BulkUpdateOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            BulkUpdateOutcome::Error(e) => self.flash_store_error("write failed", e),
+            BulkUpdateOutcome::Unchanged => {
+                self.flash(format!("{label}  (no changes)"));
+                true
+            }
+            BulkUpdateOutcome::InvalidName => {
+                self.flash("invalid name");
+                false
+            }
+            BulkUpdateOutcome::Aborted(r) => {
+                self.handle_reconcile_abort(r);
+                false
+            }
+            BulkUpdateOutcome::Error(e) => {
+                self.flash_store_error("write failed", e);
+                false
+            }
+        }
+    }
+
+    /// [`App::update_selected`] for a [`TaskEdit`], recorded for `.`.
+    fn edit_selected(&mut self, edit: TaskEdit) {
+        if self.update_selected(&edit.label(), |t| edit.apply(t)) {
+            self.record_change(Repeatable::Edit(edit));
         }
     }
 
@@ -71,20 +93,13 @@ impl App {
             .iter()
             .filter_map(|i| self.store.tasks().get(i))
             .all(has);
-        match (project, all_have) {
-            (true, true) => self.update_selected(&format!("removed +{name}"), |t| {
-                t.remove_project(name).map(|_| ())
-            }),
-            (true, false) => {
-                self.update_selected(&format!("+{name}"), |t| t.add_project(name).map(|_| ()))
-            }
-            (false, true) => self.update_selected(&format!("removed @{name}"), |t| {
-                t.remove_context(name).map(|_| ())
-            }),
-            (false, false) => {
-                self.update_selected(&format!("@{name}"), |t| t.add_context(name).map(|_| ()))
-            }
-        }
+        let name = name.to_string();
+        self.edit_selected(match (project, all_have) {
+            (true, true) => TaskEdit::RemoveProject(name),
+            (true, false) => TaskEdit::AddProject(name),
+            (false, true) => TaskEdit::RemoveContext(name),
+            (false, false) => TaskEdit::AddContext(name),
+        });
     }
 
     /// Visual `p`: step the cursor task's priority to the next in the ring
@@ -98,23 +113,16 @@ impl App {
             .and_then(|t| t.priority);
         let next = todo::next_in_cycle(current, &self.prefs.priority_presets);
         let label = next.map_or_else(|| "no priority".to_string(), |p| format!("({p})"));
-        self.update_selected(&label, |t| t.set_priority(next).map_err(TagError::Parse));
+        if self.update_selected(&label, |t| t.set_priority(next).map_err(TagError::Parse)) {
+            self.record_change(Repeatable::CyclePriority);
+        }
     }
 
     /// Visual `r`: set (or with `None` clear) `due:` on every selected task.
     /// A plain date keeps each task's own `due:` time, like the single-task
     /// calendar does.
     pub fn set_due_on_selected(&mut self, date: Option<&str>) {
-        let label = date.map_or_else(|| "cleared due".to_string(), |d| format!("due:{d}"));
-        self.update_selected(&label, |t| {
-            let value = date.map(|d| match (todo::split_due(d), t.due_time.as_deref()) {
-                ((_, None), Some(time)) => todo::join_due(d, Some(time)),
-                _ => d.to_string(),
-            });
-            let raw = super::draft_overlay::with_kv(&t.raw, "due", value.as_deref());
-            *t = todo::parse_line(&raw).map_err(TagError::Parse)?;
-            Ok(())
-        });
+        self.edit_selected(TaskEdit::SetDue(date.map(str::to_string)));
     }
 
     /// Visual `#`: append `github:<n>` to every selected task lacking it.
@@ -123,15 +131,40 @@ impl App {
             self.flash("issue must be a number, e.g. 123 or #123");
             return;
         };
-        let tag = format!("{}:{n}", link::GITHUB_KEY);
-        self.update_selected(&tag, |t| {
-            if t.raw.split_whitespace().any(|tok| tok == tag) {
+        self.edit_selected(TaskEdit::Github(n.to_string()));
+    }
+
+    /// Visual `>` / `<` / `m`: move every selected task one board column
+    /// (each from its own column; tasks at an edge stay put) or into one
+    /// column, as one undo step. With a `done_status`, a move that would
+    /// complete or reopen a selected task is refused: `x` completes a
+    /// selection with its recurrence and parent cascade.
+    pub(super) fn move_status_selected(&mut self, mv: StatusMove) {
+        let columns = self.status_columns();
+        let statuses = self.prefs.statuses.clone();
+        let flips = self
+            .selection
+            .iter()
+            .filter_map(|i| self.store.tasks().get(i))
+            .any(|t| {
+                mv.target(&statuses, &columns, t)
+                    .is_ok_and(|v| self.status_flips_completion(t, v.as_deref()))
+            });
+        if flips {
+            self.flash("selection would complete or reopen tasks: use x");
+            return;
+        }
+        let edited = self.update_selected(&mv.label(), |t| {
+            let Ok(value) = mv.target(&statuses, &columns, t) else {
                 return Ok(());
-            }
-            let raw = format!("{} {tag}", t.raw.trim_end());
+            };
+            let raw = todo::set_kv(&t.raw, "status", value.as_deref());
             *t = todo::parse_line(&raw).map_err(TagError::Parse)?;
             Ok(())
         });
+        if edited {
+            self.record_change(Repeatable::Status(mv));
+        }
     }
 
     /// Bulk-complete every task in the selection that isn't already done.
@@ -142,15 +175,25 @@ impl App {
             return;
         }
         let indices: Vec<usize> = self.selection.iter().collect();
-        match self.store.complete_many(&indices) {
-            BulkCompleteOutcome::Done { completed, spawned } => {
+        let done_status = self.prefs.done_status.as_deref();
+        match self.store.complete_many(&indices, done_status) {
+            BulkCompleteOutcome::Done {
+                completed,
+                spawned,
+                parents,
+            } => {
+                self.record_change(Repeatable::ToggleComplete);
                 self.selection.clear();
                 self.mode = Mode::Normal;
-                self.flash(if spawned > 0 {
-                    format!("completed {completed} (+{spawned} recurring)")
+                let recurring = if spawned > 0 {
+                    format!(" (+{spawned} recurring)")
                 } else {
-                    format!("completed {completed}")
-                });
+                    String::new()
+                };
+                self.flash(format!(
+                    "completed {completed}{recurring}{}",
+                    super::mutations::parents_note(parents)
+                ));
                 self.recompute_visible();
                 self.clamp_cursor();
             }
@@ -172,6 +215,7 @@ impl App {
         let indices: Vec<usize> = self.selection.iter().collect();
         match self.store.delete_many(&indices) {
             BulkDeleteOutcome::Done { deleted } => {
+                self.record_change(Repeatable::Delete);
                 self.selection.clear();
                 self.mode = Mode::Normal;
                 self.flash(format!("deleted {deleted}"));

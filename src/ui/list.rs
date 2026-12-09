@@ -20,7 +20,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
-    let filter_label = header::filter_label(&app.filter);
+    let filter_label = header::filter_label(&app.filter, |d| app.display_day(d));
     header::render(
         frame,
         header_area,
@@ -131,6 +131,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 status_markers: app.prefs.status_markers,
                 date_format: app.prefs.date_format.as_deref(),
                 blocked,
+                tree: app.visible_tree()[i],
                 relative_dates: app.prefs.relative_dates,
             };
             if row == app.cursor {
@@ -206,6 +207,8 @@ fn group_count_key(gk: &GroupKey) -> String {
         GroupKey::ListPriority(Some(c)) => format!("p:{c}"),
         GroupKey::ListPriority(None) => "p:_".to_string(),
         GroupKey::ListDue(b) => format!("d:{}", b.label()),
+        GroupKey::ListStatus(Some(s)) => format!("s:{s}"),
+        GroupKey::ListStatus(None) => "s_".to_string(),
         GroupKey::Done => "done".to_string(),
         // Not produced for List view; encode defensively.
         GroupKey::ArchiveDate(d) => format!("a:{d}"),
@@ -227,6 +230,8 @@ fn group_header<'a>(
         GroupKey::ListPriority(Some(c)) => (format!("PRIORITY {c}"), theme.priority_color(*c)),
         GroupKey::ListPriority(None) => ("NO PRIORITY".to_string(), theme.dim),
         GroupKey::ListDue(b) => (b.label().to_string(), due_bucket_color(theme, *b)),
+        GroupKey::ListStatus(Some(s)) => (filter::status_label(s), theme.accent),
+        GroupKey::ListStatus(None) => ("NO STATUS".to_string(), theme.dim),
         GroupKey::Done => ("DONE".to_string(), theme.done),
         // Defensive fallthrough — not produced under List view.
         GroupKey::ArchiveDate(d) => (d.clone(), theme.accent),

@@ -12,6 +12,8 @@ pub enum Action {
     HalfPageDown,
     HalfPageUp,
     BeginAdd,
+    /// `N` — open the add dialog for a subtask of the current task.
+    AddSubtask,
     /// Edit the current task starting in Normal (vim) mode (`e`).
     BeginEdit,
     /// Edit the current task starting in Insert mode (`i`).
@@ -32,10 +34,14 @@ pub enum Action {
     ToggleSelected,
     GoList,
     ToggleArchiveView,
+    /// `C` — switch between the list and the month-grid calendar view.
+    ToggleCalendarView,
     ArchiveCompleted,
     ArmF,
     PickProject,
     PickContext,
+    /// `fd` — open the due-date picker.
+    PickDueDate,
     /// `ff` — open the saved-search cycle picker.
     PickSavedFilter,
     /// `fs` — name the active `/`-search and persist it.
@@ -47,6 +53,14 @@ pub enum Action {
     ToggleGroup,
     BeginPromptProject,
     BeginPromptContext,
+    /// `>` — move the current task to the next board column.
+    StatusNext,
+    /// `<` — move the current task to the previous board column.
+    StatusPrev,
+    /// `m` — prompt for the current task's `status:` value.
+    BeginPromptStatus,
+    /// `fm` — filter by status (j/k cycle).
+    PickStatus,
     ToggleLeftPane,
     ToggleRightPane,
     CycleTheme,
@@ -78,6 +92,10 @@ pub enum Action {
     /// when the editor exits. No default key (command palette, or bind
     /// `edit_file` in keybinds.toml).
     EditFile,
+    /// `.` — replay the last repeatable change (project, context, GitHub
+    /// issue, priority, complete, delete) on the cursor task or the Visual
+    /// selection.
+    RepeatLast,
 }
 
 impl Action {
@@ -92,6 +110,7 @@ impl Action {
             "half_page_down" => Some(Self::HalfPageDown),
             "half_page_up" => Some(Self::HalfPageUp),
             "begin_add" | "add" => Some(Self::BeginAdd),
+            "add_subtask" | "subtask" => Some(Self::AddSubtask),
             "begin_edit" | "edit" => Some(Self::BeginEdit),
             "begin_edit_insert" | "edit_insert" => Some(Self::BeginEditInsert),
             "toggle_complete" => Some(Self::ToggleComplete),
@@ -110,10 +129,16 @@ impl Action {
             "toggle_selected" => Some(Self::ToggleSelected),
             "go_list" | "list" => Some(Self::GoList),
             "toggle_archive_view" | "archive_view" => Some(Self::ToggleArchiveView),
+            "toggle_calendar_view" | "calendar_view" | "calendar" => Some(Self::ToggleCalendarView),
             "archive_completed" => Some(Self::ArchiveCompleted),
             "arm_f" => Some(Self::ArmF),
             "pick_project" => Some(Self::PickProject),
             "pick_context" => Some(Self::PickContext),
+            "pick_status" => Some(Self::PickStatus),
+            "status_next" => Some(Self::StatusNext),
+            "status_prev" => Some(Self::StatusPrev),
+            "begin_prompt_status" | "prompt_status" => Some(Self::BeginPromptStatus),
+            "pick_due_date" => Some(Self::PickDueDate),
             "pick_saved_filter" => Some(Self::PickSavedFilter),
             "save_current_filter" => Some(Self::SaveCurrentFilter),
             "cycle_sort" => Some(Self::CycleSort),
@@ -143,6 +168,7 @@ impl Action {
             "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
             "launch_editor" => Some(Self::LaunchEditor),
             "edit_file" => Some(Self::EditFile),
+            "repeat_last" | "repeat" => Some(Self::RepeatLast),
             _ => None,
         }
     }
@@ -225,6 +251,14 @@ mod tests {
     }
 
     #[test]
+    fn repeat_last_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("repeat_last"),
+            Some(Action::RepeatLast)
+        );
+    }
+
+    #[test]
     fn open_theme_picker_is_rebindable() {
         assert_eq!(
             Action::from_keybind_name("open_theme_picker"),
@@ -262,6 +296,14 @@ mod tests {
         assert_eq!(
             Action::from_keybind_name("move_task_up"),
             Some(Action::MoveTaskUp)
+        );
+    }
+
+    #[test]
+    fn add_subtask_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("add_subtask"),
+            Some(Action::AddSubtask)
         );
     }
 }

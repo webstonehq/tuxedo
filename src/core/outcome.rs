@@ -48,15 +48,19 @@ pub enum Reconcile {
     ReadError,
 }
 
+/// `parents` counts tasks completed by `complete_parent_with_subtasks`
+/// because the completed task was their last open subtask.
 #[derive(Debug)]
 pub enum CompleteOutcome {
     Completed {
         abs: usize,
+        parents: usize,
     },
     /// Completed a recurring task; the successor was inserted at `next`.
     CompletedSpawned {
         abs: usize,
         next: usize,
+        parents: usize,
     },
     Uncompleted {
         abs: usize,
@@ -108,6 +112,22 @@ pub enum AddOutcome {
     Error(StoreError),
 }
 
+/// Result of [`Store::add_subtask`](super::Store::add_subtask).
+#[derive(Debug)]
+pub enum SubtaskOutcome {
+    /// The child was appended at `abs` carrying `p:<id>`. `assigned` is true
+    /// when this call also gave the parent its `id:`.
+    Added {
+        abs: usize,
+        id: String,
+        assigned: bool,
+    },
+    Empty,
+    OutOfRange,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
 /// Shared by `edit_line` (replace), `append_at`, `prepend_at`, and
 /// `remove_term_at` — all "rewrite raw, re-parse, persist" operations.
 #[derive(Debug)]
@@ -153,7 +173,13 @@ pub enum RenameOutcome {
 
 #[derive(Debug)]
 pub enum BulkCompleteOutcome {
-    Done { completed: usize, spawned: usize },
+    /// `parents`: tasks completed by `complete_parent_with_subtasks` because
+    /// their last open subtask was among the completed ones.
+    Done {
+        completed: usize,
+        spawned: usize,
+        parents: usize,
+    },
     NothingToComplete,
     Aborted(Reconcile),
     Error(StoreError),
@@ -178,6 +204,13 @@ pub enum BulkUpdateOutcome {
     Unchanged,
     /// The edit was rejected (e.g. an invalid tag name); nothing was written.
     InvalidName,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
+#[derive(Debug)]
+pub enum ReplaceOutcome {
+    Replaced,
     Aborted(Reconcile),
     Error(StoreError),
 }

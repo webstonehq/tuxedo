@@ -2,6 +2,8 @@
 //! [`Store`]. A recognized subcommand runs once; otherwise the binary launches
 //! the TUI.
 
+mod addons;
+mod color;
 mod json;
 
 use anyhow::{Context, Result};
@@ -19,17 +21,27 @@ struct Args {
     json: bool,
     /// `-f`/`--force`: skip confirmation prompts (matches todo.sh's `-f`).
     force: bool,
+    /// `--dry-run`: report planned changes without writing (`sync-vdir`).
+    dry_run: bool,
+    /// `-c`/`--color` → `Some(true)`, `-p`/`--plain` → `Some(false)`; the
+    /// last one wins (todo.sh). `None` defers to the environment.
+    color: Option<bool>,
     free: Vec<String>,
 }
 
 fn parse_args(rest: &[String]) -> Result<Args, String> {
     let mut json = false;
     let mut force = false;
+    let mut dry_run = false;
+    let mut color = None;
     let mut free = Vec::new();
     for a in rest {
         match a.as_str() {
             "--json" => json = true,
             "-f" | "--force" => force = true,
+            "--dry-run" => dry_run = true,
+            "-c" | "--color" => color = Some(true),
+            "-p" | "--plain" => color = Some(false),
             // Consumed by `run` before path resolution.
             "--search-up" => {}
             s if s.starts_with('-') && s != "-" => {
@@ -38,7 +50,13 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
             _ => free.push(a.clone()),
         }
     }
-    Ok(Args { json, force, free })
+    Ok(Args {
+        json,
+        force,
+        dry_run,
+        color,
+        free,
+    })
 }
 
 /// Whether config enables walking up parent directories for `todo.txt`.
@@ -46,24 +64,71 @@ pub fn search_parent_dirs(cfg: &Config) -> bool {
     cfg.search_parent_dirs.unwrap_or(false)
 }
 
-/// Every recognized subcommand and alias.
+/// tuxedo's own commands (todo.sh has no such action). Unlike todo.sh's
+/// commands, an add-on can't override these: `tuxedo ACTION` always runs the
+/// built-in. Every tuxedo-specific command belongs here, whether it is
+/// dispatched by [`run_builtin`] (and so also listed in [`SUBCOMMANDS`]) or
+/// by `main`.
+pub const PROTECTED_COMMANDS: &[&str] = &[
+    "help",
+    "update",
+    "listaddons",
+    "command",
+    "serve",
+    "sync-vdir",
+];
+
+/// Every one-shot command and alias [`run_builtin`] dispatches. An add-on of
+/// the same name overrides a todo.sh-compatible one, as in todo.sh
+/// (`tuxedo command ACTION` runs the built-in regardless); tuxedo's own are
+/// also in [`PROTECTED_COMMANDS`].
 const SUBCOMMANDS: &[&str] = &[
-    "add", "a", "append", "app", "prepend", "prep", "replace", "edit", "e", "pri", "p", "depri",
-    "dp", "done", "do", "complete", "del", "rm", "archive", "list", "ls", "listall", "lsa",
-    "listpri", "lsp", "listproj", "lsprj", "listcon", "lsc",
+    "add",
+    "a",
+    "append",
+    "app",
+    "prepend",
+    "prep",
+    "replace",
+    "edit",
+    "e",
+    "pri",
+    "p",
+    "depri",
+    "dp",
+    "done",
+    "do",
+    "complete",
+    "del",
+    "rm",
+    "archive",
+    "list",
+    "ls",
+    "listall",
+    "lsa",
+    "listpri",
+    "lsp",
+    "listproj",
+    "lsprj",
+    "listcon",
+    "lsc",
+    "sync-vdir",
 ];
 
 /// Locate the subcommand: the first non-global token, if it is a known
 /// subcommand. Returns its index in `argv`. Global flags (`--json`, `-f`/
-/// `--force`, `--search-up`) may precede it, todo.sh-style.
+/// `--force`, `-c`/`--color`, `-p`/`--plain`, `--search-up`) may precede
+/// it, todo.sh-style.
 fn find_subcommand(argv: &[String]) -> Option<usize> {
     let mut i = 0;
     while i < argv.len() {
         let a = argv[i].as_str();
-        if matches!(a, "--json" | "-f" | "--force" | "--search-up") {
+        if is_global_flag(a) {
             i += 1;
         } else {
-            return SUBCOMMANDS.contains(&a).then_some(i);
+            return SUBCOMMANDS
+                .contains(&a.to_lowercase().as_str())
+                .then_some(i);
         }
     }
     None
@@ -74,10 +139,86 @@ fn find_subcommand(argv: &[String]) -> Option<usize> {
 /// invocation, so the caller falls through to the TUI. Otherwise returns the
 /// process exit code (0 ok, 1 user error, 2 usage error).
 pub fn run(argv: &[String]) -> Result<Option<i32>> {
+    let Some(pos) = argv.iter().position(|a| !is_global_flag(a)) else {
+        return run_builtin(argv);
+    };
+    let token = argv[pos].as_str();
+    // todo.sh lowercases the action before lookup and dispatch.
+    let action = token.to_lowercase();
+    match action.as_str() {
+        // todo.sh: `command ACTION` runs the built-in, bypassing add-ons.
+        "command" => {
+            let mut rest = argv.to_vec();
+            rest.remove(pos);
+            match run_builtin(&rest)? {
+                Some(code) => Ok(Some(code)),
+                None => Ok(Some(usage("command ACTION [args...]"))),
+            }
+        }
+        "listaddons" => {
+            let Some(names) = addons::list() else {
+                eprintln!(
+                    "TODO: '{}' does not exist.",
+                    addons::actions_dir_value().to_string_lossy()
+                );
+                return Ok(Some(1));
+            };
+            for name in names {
+                println!("{name}");
+            }
+            Ok(Some(0))
+        }
+        a if addon_candidate(token, a) => match addons::find(a) {
+            Ok(Some(exe)) => {
+                let globals = &argv[..pos];
+                let force = globals.iter().any(|a| a == "-f" || a == "--force");
+                let search_up = globals.iter().any(|a| a == "--search-up")
+                    || search_parent_dirs(&Config::load());
+                addons::run(&exe, a, &argv[pos + 1..], force, search_up).map(Some)
+            }
+            Ok(None) => run_builtin(argv),
+            Err(e) => {
+                eprintln!("TODO: {e}");
+                Ok(Some(1))
+            }
+        },
+        _ => run_builtin(argv),
+    }
+}
+
+/// Options accepted before the subcommand, todo.sh-style.
+fn is_global_flag(a: &str) -> bool {
+    matches!(
+        a,
+        "--json"
+            | "-f"
+            | "--force"
+            | "-c"
+            | "--color"
+            | "-p"
+            | "--plain"
+            | "--search-up"
+            | "--dry-run"
+    )
+}
+
+/// Whether `token` may name an add-on. Add-ons override todo.sh's built-in
+/// commands ([`SUBCOMMANDS`]), as in todo.sh; tuxedo's own commands
+/// ([`PROTECTED_COMMANDS`]) are never shadowed. Any other token is an add-on
+/// only when no file or directory of that name exists, so `tuxedo notes.txt`
+/// still opens the file. `action` is `token` lowercased.
+fn addon_candidate(token: &str, action: &str) -> bool {
+    if PROTECTED_COMMANDS.contains(&action) {
+        return false;
+    }
+    SUBCOMMANDS.contains(&action) || !std::path::Path::new(token).exists()
+}
+
+fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     let Some(cmd_pos) = find_subcommand(argv) else {
         return Ok(None);
     };
-    let cmd = argv[cmd_pos].clone();
+    let cmd = argv[cmd_pos].to_lowercase();
     // Everything except the subcommand token is options + the command's args.
     let mut rest: Vec<String> = Vec::with_capacity(argv.len().saturating_sub(1));
     rest.extend_from_slice(&argv[..cmd_pos]);
@@ -90,6 +231,10 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
             return Ok(Some(2));
         }
     };
+    if args.dry_run && cmd != "sync-vdir" {
+        eprintln!("tuxedo: --dry-run is only supported by sync-vdir");
+        return Ok(Some(2));
+    }
 
     // Path resolution: ./todo.txt (or, with search-up, the nearest ancestor
     // todo.txt), then $TODO_FILE / $TODO_DIR / $DONE_FILE.
@@ -104,14 +249,25 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut store = Store::open_sync_with_done(path, done, body, today);
+    let mut config_vdir = None;
     if is_mutating_command(&cmd) {
         store.set_hooks(cfg.hooks);
         store.set_track_updated(cfg.track_updated.unwrap_or(false));
+        config_vdir = cfg.vdir;
     }
 
     let json = args.json;
     let force = args.force;
     let pos = &args.free;
+    let palette = (!json
+        && color::enabled(
+            args.color,
+            std::env::var("TODOTXT_PLAIN").ok().as_deref(),
+            std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+            std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        ))
+    .then(color::Palette::from_env);
+    let palette = palette.as_ref();
     let mut code = match cmd.as_str() {
         "add" | "a" => cmd_add(&mut store, pos, json),
         "append" | "app" => cmd_text_op(&mut store, pos, json, TextOp::Append),
@@ -119,15 +275,19 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         "replace" => cmd_text_op(&mut store, pos, json, TextOp::Replace),
         "pri" | "p" => cmd_pri(&mut store, pos, json),
         "depri" | "dp" => cmd_depri(&mut store, pos, json),
-        "done" | "do" | "complete" => cmd_done(&mut store, pos, json),
+        "done" | "do" | "complete" => {
+            let done_status = Config::load().effective_done_status();
+            cmd_done(&mut store, pos, json, done_status.as_deref())
+        }
         "del" | "rm" => cmd_del(&mut store, pos, json, force),
         "archive" => cmd_archive(&mut store, json),
-        "list" | "ls" => cmd_list(&store, pos, json),
-        "listall" | "lsa" => cmd_listall(&store, pos, json),
-        "listpri" | "lsp" => cmd_listpri(&store, pos, json),
-        "listproj" | "lsprj" => cmd_listtags(&store, json, TagKind::Project),
-        "listcon" | "lsc" => cmd_listtags(&store, json, TagKind::Context),
+        "list" | "ls" => cmd_list(&store, pos, json, palette),
+        "listall" | "lsa" => cmd_listall(&store, pos, json, palette),
+        "listpri" | "lsp" => cmd_listpri(&store, pos, json, palette),
+        "listproj" | "lsprj" => cmd_listtags(&store, json, TagKind::Project, palette),
+        "listcon" | "lsc" => cmd_listtags(&store, json, TagKind::Context, palette),
         "edit" | "e" => cmd_edit(&mut store, pos, json),
+        "sync-vdir" => cmd_sync_vdir(&mut store, pos, json, args.dry_run, config_vdir),
         other => {
             eprintln!("tuxedo: unknown command: {other}");
             2
@@ -165,6 +325,7 @@ fn is_mutating_command(cmd: &str) -> bool {
             | "del"
             | "rm"
             | "archive"
+            | "sync-vdir"
     )
 }
 
@@ -422,7 +583,9 @@ fn cmd_depri(store: &mut Store, pos: &[String], json: bool) -> i32 {
     code
 }
 
-fn cmd_done(store: &mut Store, pos: &[String], json: bool) -> i32 {
+/// `done_status` (when configured) is set on each completed task, as `x`
+/// does in the TUI.
+fn cmd_done(store: &mut Store, pos: &[String], json: bool, done_status: Option<&str>) -> i32 {
     if pos.is_empty() {
         return usage("done N...");
     }
@@ -450,11 +613,11 @@ fn cmd_done(store: &mut Store, pos: &[String], json: bool) -> i32 {
             code = err(format!("task {} already done", abs + 1));
             continue;
         }
-        match store.toggle_complete(abs) {
-            CompleteOutcome::Completed { abs } => {
+        match store.toggle_complete_with_status(abs, done_status.map(Some)) {
+            CompleteOutcome::Completed { abs, .. } => {
                 completed.push((abs + 1, store.tasks()[abs].clone(), None));
             }
-            CompleteOutcome::CompletedSpawned { abs, next } => {
+            CompleteOutcome::CompletedSpawned { abs, next, .. } => {
                 completed.push((
                     abs + 1,
                     store.tasks()[abs].clone(),
@@ -622,6 +785,84 @@ fn cmd_archive(store: &mut Store, json: bool) -> i32 {
     }
 }
 
+fn cmd_sync_vdir(
+    store: &mut Store,
+    pos: &[String],
+    json: bool,
+    dry_run: bool,
+    config_vdir: Option<String>,
+) -> i32 {
+    let dir = match (pos, config_vdir) {
+        ([dir], _) => std::path::PathBuf::from(dir),
+        ([], Some(dir)) => crate::note::expand_tilde(dir.trim()),
+        _ => return usage("sync-vdir [DIR]  (DIR defaults to `vdir` in config.toml)"),
+    };
+    if !dir.is_dir() {
+        return store_error(
+            json,
+            "sync-vdir",
+            format!("{}: not a directory", dir.display()),
+        );
+    }
+    let Some(state) = crate::vdir::state_path(store.file_path(), &dir) else {
+        return store_error(json, "sync-vdir", "no state directory: set HOME");
+    };
+    let report = match crate::vdir::sync(store, &dir, &state, dry_run) {
+        Ok(r) => r,
+        Err(e) => return store_error(json, "sync-vdir", format!("{e:#}")),
+    };
+    if json {
+        let mut s = String::from("{\"ok\":true,\"action\":\"sync-vdir\",\"dry_run\":");
+        s.push_str(if dry_run { "true" } else { "false" });
+        s.push_str(",\"uids_assigned\":");
+        s.push_str(&report.uids_assigned.to_string());
+        s.push_str(",\"changes\":[");
+        for (i, c) in report.changes.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str("{\"op\":\"");
+            s.push_str(c.kind.as_str());
+            s.push_str("\",\"uid\":");
+            json::esc(&c.uid, &mut s);
+            s.push_str(",\"summary\":");
+            json::esc(&c.summary, &mut s);
+            s.push('}');
+        }
+        s.push_str("],\"warnings\":");
+        s.push_str(&json::string_array(&report.warnings));
+        s.push('}');
+        println!("{s}");
+        return 0;
+    }
+    for w in &report.warnings {
+        eprintln!("tuxedo: {w}");
+    }
+    for c in &report.changes {
+        println!("{:<12} {} (uid:{})", c.kind.as_str(), c.summary, c.uid);
+    }
+    let mut footer = format!("{}: ", file_prefix(store));
+    footer.push_str(&match report.changes.len() {
+        0 => "already in sync".to_string(),
+        1 => "1 change".to_string(),
+        n => format!("{n} changes"),
+    });
+    match report.conflicts() {
+        0 => {}
+        n => footer.push_str(&format!(", {n} conflict(s) resolved in favour of todo.txt")),
+    }
+    if report.uids_assigned > 0 {
+        footer.push_str(&format!(", {} uid tag(s) added", report.uids_assigned));
+    }
+    footer.push_str(if dry_run {
+        " (dry run, nothing written)."
+    } else {
+        "."
+    });
+    println!("{footer}");
+    0
+}
+
 // ----- listing commands --------------------------------------------------
 
 /// Build a [`Filter`] from `list` TERM tokens: `+proj`, `@ctx`, else text.
@@ -681,14 +922,24 @@ fn num_width(total: usize) -> usize {
 }
 
 /// Print numbered task rows (todo.sh format: right-aligned number, single
-/// space, raw line). `width` is shared so columns line up.
-fn print_rows(tasks: &[Task], idxs: &[usize], width: usize) {
+/// space, raw line). `width` is shared so columns line up. With a `palette`
+/// the rows are highlighted; the visible text is unchanged.
+fn print_rows(
+    tasks: &[Task],
+    idxs: &[usize],
+    width: usize,
+    today: &str,
+    palette: Option<&color::Palette>,
+) {
     for &i in idxs {
-        println!("{:>width$} {}", i + 1, tasks[i].raw);
+        match palette {
+            Some(p) => println!("{}", p.row(i + 1, width, &tasks[i], today)),
+            None => println!("{:>width$} {}", i + 1, tasks[i].raw),
+        }
     }
 }
 
-fn cmd_list(store: &Store, pos: &[String], json: bool) -> i32 {
+fn cmd_list(store: &Store, pos: &[String], json: bool, palette: Option<&color::Palette>) -> i32 {
     let filter = filter_from_terms(pos);
     let tasks = store.tasks();
     let idxs = matching_indices(tasks, &filter, store.today(), |_| true);
@@ -696,7 +947,7 @@ fn cmd_list(store: &Store, pos: &[String], json: bool) -> i32 {
         let refs: Vec<(usize, &Task)> = idxs.iter().map(|&i| (i + 1, &tasks[i])).collect();
         println!("{}", json::task_array(&refs));
     } else {
-        print_rows(tasks, &idxs, num_width(tasks.len()));
+        print_rows(tasks, &idxs, num_width(tasks.len()), store.today(), palette);
         println!("--");
         println!(
             "{}: {} of {} tasks shown",
@@ -708,7 +959,7 @@ fn cmd_list(store: &Store, pos: &[String], json: bool) -> i32 {
     0
 }
 
-fn cmd_listall(store: &Store, pos: &[String], json: bool) -> i32 {
+fn cmd_listall(store: &Store, pos: &[String], json: bool, palette: Option<&color::Palette>) -> i32 {
     let filter = filter_from_terms(pos);
     let tasks = store.tasks();
     let live = matching_indices(tasks, &filter, store.today(), |_| true);
@@ -725,8 +976,8 @@ fn cmd_listall(store: &Store, pos: &[String], json: bool) -> i32 {
         );
     } else {
         let width = num_width(tasks.len().max(archived_tasks.len()));
-        print_rows(tasks, &live, width);
-        print_rows(archived_tasks, &done, width);
+        print_rows(tasks, &live, width, store.today(), palette);
+        print_rows(archived_tasks, &done, width, store.today(), palette);
         println!("--");
         println!(
             "{}: {} of {} tasks shown",
@@ -748,7 +999,7 @@ fn cmd_listall(store: &Store, pos: &[String], json: bool) -> i32 {
     0
 }
 
-fn cmd_listpri(store: &Store, pos: &[String], json: bool) -> i32 {
+fn cmd_listpri(store: &Store, pos: &[String], json: bool, palette: Option<&color::Palette>) -> i32 {
     // Optional single PRIORITY filter (A-Z).
     let only: Option<char> = match pos.first() {
         None => None,
@@ -770,7 +1021,7 @@ fn cmd_listpri(store: &Store, pos: &[String], json: bool) -> i32 {
         let refs: Vec<(usize, &Task)> = idxs.iter().map(|&i| (i + 1, &tasks[i])).collect();
         println!("{}", json::task_array(&refs));
     } else {
-        print_rows(tasks, &idxs, num_width(tasks.len()));
+        print_rows(tasks, &idxs, num_width(tasks.len()), store.today(), palette);
         println!("--");
         println!(
             "{}: {} of {} tasks shown",
@@ -787,7 +1038,7 @@ enum TagKind {
     Context,
 }
 
-fn cmd_listtags(store: &Store, json: bool, kind: TagKind) -> i32 {
+fn cmd_listtags(store: &Store, json: bool, kind: TagKind, palette: Option<&color::Palette>) -> i32 {
     // todo.sh `listproj`/`listcon` greps the whole todo.txt (completed lines
     // included) and `sort -u`s the results — alphabetical and unique. This
     // differs from the TUI sidebar, which orders by count and excludes done
@@ -815,7 +1066,10 @@ fn cmd_listtags(store: &Store, json: bool, kind: TagKind) -> i32 {
         );
     } else {
         for n in &names {
-            println!("{sigil}{n}");
+            match palette {
+                Some(p) => println!("{}", p.tag(sigil, n)),
+                None => println!("{sigil}{n}"),
+            }
         }
     }
     0
@@ -828,6 +1082,30 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn done_applies_done_status_and_spawn_drops_status() {
+        let raw = "a status:todo\nb rec:1d due:2026-05-06 status:doing\nc status:todo\n";
+        let mut store = crate::core::test_support::build_store(raw);
+        let pos = argv(&["1", "2"]);
+        assert_eq!(cmd_done(&mut store, &pos, true, Some("done")), 0);
+        let raws: Vec<&str> = store.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "x 2026-05-06 2026-05-06 a status:done",
+                "x 2026-05-06 2026-05-06 b rec:1d due:2026-05-06 status:done",
+                "2026-05-06 b rec:1d due:2026-05-07",
+                "c status:todo",
+            ]
+        );
+        let mut store = crate::core::test_support::build_store("a status:todo\n");
+        assert_eq!(cmd_done(&mut store, &argv(&["1"]), true, None), 0);
+        assert_eq!(
+            store.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 a status:todo"
+        );
     }
 
     #[test]
@@ -856,6 +1134,18 @@ mod tests {
         assert!(a.json);
         assert!(a.force);
         assert_eq!(a.free, vec!["3".to_string()]);
+        assert_eq!(a.color, None);
+    }
+
+    #[test]
+    fn color_flags_last_one_wins() {
+        assert_eq!(parse_args(&argv(&["-c", "-p"])).unwrap().color, Some(false));
+        assert_eq!(
+            parse_args(&argv(&["--plain", "--color"])).unwrap().color,
+            Some(true)
+        );
+        assert_eq!(find_subcommand(&argv(&["-p", "ls"])), Some(1));
+        assert_eq!(find_subcommand(&argv(&["--color", "-f", "lsa"])), Some(2));
     }
 
     #[test]

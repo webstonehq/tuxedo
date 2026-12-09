@@ -5,19 +5,19 @@ expression: buffer_to_text(&buf)
  FILTERS                   ▶▮◀ done.txt  •  0 tasks  •  sort:compl DETAIL                           
                                                                                                     
  PROJECTS                    no completed tasks yet                (no task)                        
-   +work             4                                                                              
-   +health           3                                                                              
-   +finance          2                                                                              
-   +home             1                                                                              
-   +learning         1                                                                              
-   +personal         1                                                                              
-   +travel           1                                                                              
+   tag with +project                                                                                
                                                                                                     
  CONTEXTS                                                                                           
-   @errands          4                                                                              
-   @home             4                                                                              
-   @laptop           4                                                                              
-   @phone            3                                                                              
+   tag with @context                                                                                
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

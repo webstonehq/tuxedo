@@ -1,23 +1,24 @@
-//! XDG Base Directory resolution shared between `config`, `theme`, and the
-//! vdir sync state.
+//! XDG Base Directory resolution shared between `config`, `theme`, the
+//! background capture server's pidfile, and vdir sync state.
 
 use std::path::PathBuf;
 
-/// Resolve the XDG base config directory. Per the XDG Base Directory Spec,
-/// `XDG_CONFIG_HOME` MUST be an absolute path; relative values are ignored.
-/// We warn once so users debugging path resolution can see why their relative
-/// override didn't take effect.
+/// Resolve the XDG base config directory (`$XDG_CONFIG_HOME`, default
+/// `$HOME/.config`).
 pub fn config_home() -> Option<PathBuf> {
-    base_dir("XDG_CONFIG_HOME", ".config")
+    base_dir("XDG_CONFIG_HOME", &[".config"])
 }
 
-/// Resolve the XDG base state directory (`$XDG_STATE_HOME`, else
-/// `~/.local/state`), with the same absolute-path rule as [`config_home`].
+/// Resolve the XDG base state directory (`$XDG_STATE_HOME`, default
+/// `$HOME/.local/state`).
 pub fn state_home() -> Option<PathBuf> {
-    base_dir("XDG_STATE_HOME", ".local/state")
+    base_dir("XDG_STATE_HOME", &[".local", "state"])
 }
 
-fn base_dir(var: &str, home_fallback: &str) -> Option<PathBuf> {
+/// Per the XDG Base Directory Spec, `var` MUST be an absolute path; relative
+/// values are ignored. We warn so users debugging path resolution can see
+/// why their relative override didn't take effect.
+fn base_dir(var: &str, fallback: &[&str]) -> Option<PathBuf> {
     if let Some(v) = std::env::var_os(var)
         && !v.is_empty()
     {
@@ -30,6 +31,7 @@ fn base_dir(var: &str, home_fallback: &str) -> Option<PathBuf> {
             p.display()
         );
     }
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(home_fallback))
+    let mut home = PathBuf::from(std::env::var_os("HOME")?);
+    home.extend(fallback);
+    Some(home)
 }

@@ -805,4 +805,67 @@ mod tests {
         assert!(fx.ics("abc").contains("RRULE:FREQ=WEEKLY\r\n"));
         assert!(fx.sync().is_empty());
     }
+
+    #[test]
+    fn completing_a_recurring_task_shifts_due_time_and_threshold_on_the_server() {
+        let fx = Fixture::new(
+            "(A) 2026-05-01 Standup status:todo due:2026-05-06T09:30 t:2026-05-04 rec:+1w uid:abc\n",
+        );
+        fx.sync();
+        let ics = fx.ics("abc");
+        assert!(ics.contains("DUE:20260506T093000\r\n"), "{ics}");
+        assert!(ics.contains("DTSTART:20260504T000000\r\n"), "{ics}");
+
+        // Complete it in tuxedo: the successor keeps `uid:abc` with the
+        // shifted due (and time) and threshold, and drops `status:`.
+        let todo = fx.root.join("todo.txt");
+        let body = std::fs::read_to_string(&todo).unwrap();
+        let mut store =
+            Store::open_sync_with_done(todo, fx.root.join("done.txt"), body, "2026-05-06".into());
+        assert!(matches!(
+            store.toggle_complete_with_status(0, Some(Some("done"))),
+            crate::core::CompleteOutcome::CompletedSpawned { .. }
+        ));
+        let report = fx.run(false);
+        assert_eq!(report.uids_assigned, 1, "the done copy gets a fresh uid");
+        let lines = fx.lines();
+        assert!(lines[0].contains(" status:done "), "{}", lines[0]);
+        assert!(lines[0].ends_with(" pri:A"), "{}", lines[0]);
+        assert_eq!(
+            lines[1],
+            "(A) 2026-05-06 Standup due:2026-05-13T09:30 t:2026-05-11 rec:+1w uid:abc"
+        );
+        let next = fx.ics("abc");
+        assert!(next.contains("DUE:20260513T093000\r\n"), "{next}");
+        assert!(next.contains("DTSTART:20260511T000000\r\n"), "{next}");
+        assert!(next.contains("PRIORITY:1\r\n"), "{next}");
+        assert!(next.contains("STATUS:NEEDS-ACTION\r\n"), "{next}");
+        let done = fx.ics(&uid(&lines[0]));
+        assert!(done.contains("STATUS:COMPLETED\r\n"), "{done}");
+        assert!(done.contains("PRIORITY:1\r\n"), "{done}");
+        assert!(fx.sync().is_empty(), "stable after the round trip");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vetoing_before_hook_aborts_the_sync_before_anything_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fixture::new("Plan trip\n");
+        let guard = fx.root.join("guard.sh");
+        std::fs::write(&guard, "#!/bin/sh\necho 'sync frozen' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let todo = fx.root.join("todo.txt");
+        let body = std::fs::read_to_string(&todo).unwrap();
+        let mut store =
+            Store::open_sync_with_done(todo, fx.root.join("done.txt"), body, "2026-05-06".into());
+        store.set_hooks(crate::hooks::HookConfig {
+            before_mutation: Some(guard),
+            ..Default::default()
+        });
+        let err = sync(&mut store, &fx.vdir(), &fx.root.join("state"), false).unwrap_err();
+        assert!(format!("{err:#}").contains("sync frozen"), "{err:#}");
+        assert_eq!(fx.lines(), ["Plan trip"]);
+        assert!(fx.files().is_empty(), "no .ics written");
+        assert!(!fx.root.join("state").exists(), "no state written");
+    }
 }

@@ -30,8 +30,13 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_in(&self.0, args)
+    }
+
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_tuxedo"))
             .args(args)
+            .current_dir(cwd)
             .env("TODO_FILE", self.path("todo.txt"))
             .env("DONE_FILE", self.path("done.txt"))
             .env("XDG_CONFIG_HOME", self.path("config"))
@@ -85,6 +90,51 @@ fn dry_run_is_rejected_for_other_commands() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         std::fs::read_to_string(sb.path("todo.txt")).expect("read todo"),
+        "Pay rent +home\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn search_up_syncs_the_ancestor_file_and_an_addon_cannot_shadow_sync_vdir() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    // An add-on named like the command must not run.
+    let actions = sb.path("actions");
+    std::fs::create_dir_all(&actions).expect("actions dir");
+    std::fs::write(
+        actions.join("sync-vdir"),
+        "#!/bin/sh\necho hijacked\nexit 9\n",
+    )
+    .expect("write add-on");
+    std::fs::set_permissions(
+        actions.join("sync-vdir"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod add-on");
+    let project = sb.path("project");
+    let nested = project.join("deep");
+    std::fs::create_dir_all(&nested).expect("nested dir");
+    std::fs::write(project.join("todo.txt"), "Ancestor task\n").expect("seed ancestor");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_tuxedo"))
+        .args(["--search-up", "sync-vdir"])
+        .current_dir(&nested)
+        .env("TODO_ACTIONS_DIR", &actions)
+        .env("TODO_FILE", sb.path("todo.txt"))
+        .env("DONE_FILE", sb.path("done.txt"))
+        .env("XDG_CONFIG_HOME", sb.path("config"))
+        .env("XDG_STATE_HOME", sb.path("state"))
+        .env("TUXEDO_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run tuxedo");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("hijacked"));
+    let synced = std::fs::read_to_string(project.join("todo.txt")).expect("read ancestor");
+    assert!(synced.starts_with("Ancestor task uid:"), "{synced}");
+    assert_eq!(
+        std::fs::read_to_string(sb.path("todo.txt")).expect("read env todo"),
         "Pay rent +home\n"
     );
 }

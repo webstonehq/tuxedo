@@ -34,6 +34,8 @@ pub struct Fields {
     /// iCalendar priority class: 0 none, 1 high (A), 5 medium (B), 9 low (C+).
     pub priority: u8,
     pub due: Option<NaiveDate>,
+    /// `HH:MM` of a timed `due:YYYY-MM-DDTHH:MM` ⇄ a DATE-TIME `DUE`.
+    pub due_time: Option<String>,
     /// From an absolute `t:` threshold date.
     pub start: Option<NaiveDate>,
     pub done: bool,
@@ -86,8 +88,13 @@ impl Field {
         match self {
             Field::Summary => a.summary != b.summary,
             Field::Priority => a.priority != b.priority,
-            Field::Due => a.due != b.due,
-            Field::Start => a.start != b.start,
+            Field::Due => a.due != b.due || a.due_time != b.due_time,
+            // DTSTART must share DUE's value type (DATE vs DATE-TIME), so it
+            // is rewritten when the due time comes or goes.
+            Field::Start => {
+                a.start != b.start
+                    || (b.start.is_some() && a.due_time.is_some() != b.due_time.is_some())
+            }
             Field::Status => a.done != b.done || a.completed != b.completed,
             Field::Created => a.created != b.created,
             Field::Categories => a.categories != b.categories,
@@ -135,12 +142,16 @@ pub fn fields_of_task(t: &Task) -> Fields {
     categories.dedup();
     Fields {
         summary: todo::body_only(&t.raw),
-        priority: t.priority.map_or(0, |c| match c {
+        priority: effective_priority(t).map_or(0, |c| match c {
             'A' => 1,
             'B' => 5,
             _ => 9,
         }),
         due: t.due.as_deref().and_then(iso),
+        due_time: t
+            .due_time
+            .clone()
+            .filter(|_| t.due.as_deref().and_then(iso).is_some()),
         start: t.threshold.as_deref().and_then(iso),
         done: t.done,
         completed: if t.done {
@@ -152,6 +163,25 @@ pub fn fields_of_task(t: &Task) -> Fields {
         categories,
         rule: t.rec.as_deref().map_or(Rule::Absent, rule_of_rec),
     }
+}
+
+/// The task's priority: `(X)` on an open line, the `pri:X` tag `x` keeps on
+/// a done one (see `Task::mark_done`).
+fn effective_priority(t: &Task) -> Option<char> {
+    t.priority
+        .or_else(|| if t.done { done_priority(&t.raw) } else { None })
+}
+
+/// The `pri:X` tag of a done line.
+fn done_priority(raw: &str) -> Option<char> {
+    raw.split_whitespace().rev().find_map(|tok| {
+        let v = tok.strip_prefix("pri:")?;
+        let mut chars = v.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if c.is_ascii_uppercase() => Some(c),
+            _ => None,
+        }
+    })
 }
 
 fn iso(s: &str) -> Option<NaiveDate> {
@@ -282,6 +312,23 @@ fn date_value(v: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok()
 }
 
+/// A DATE or DATE-TIME value as a local date plus, for a DATE-TIME, its
+/// local `HH:MM`. UTC times are converted to local time; floating and `TZID`
+/// times are taken as written.
+fn date_time_value(v: &str) -> Option<(NaiveDate, Option<String>)> {
+    let v = v.trim();
+    if let Some(utc) = v.strip_suffix('Z')
+        && let Ok(dt) = NaiveDateTime::parse_from_str(utc, "%Y%m%dT%H%M%S")
+    {
+        let local = Utc.from_utc_datetime(&dt).with_timezone(&Local);
+        return Some((local.date_naive(), Some(local.format("%H:%M").to_string())));
+    }
+    if let Ok(dt) = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S") {
+        return Some((dt.date(), Some(dt.format("%H:%M").to_string())));
+    }
+    Some((date_value(v)?, None))
+}
+
 /// `CREATED`/`COMPLETED` must be UTC date-times; todo.txt only has dates.
 /// Local noon keeps the calendar date intact when read back in any zone.
 fn utc_noon(d: NaiveDate) -> String {
@@ -338,6 +385,7 @@ impl Vtodo {
 
     pub fn fields(&self) -> Fields {
         let date = |name| self.get(name).and_then(|p| date_value(&p.value));
+        let due = self.get("DUE").and_then(|p| date_time_value(&p.value));
         let status = self
             .get("STATUS")
             .map(|p| p.value.trim().to_ascii_uppercase());
@@ -367,7 +415,8 @@ impl Vtodo {
                     6..=9 => 9,
                     _ => 0,
                 }),
-            due: date("DUE"),
+            due: due.as_ref().map(|(d, _)| *d),
+            due_time: due.and_then(|(_, t)| t),
             start: date("DTSTART"),
             done,
             completed: if done { date("COMPLETED") } else { None },
@@ -397,17 +446,23 @@ fn managed_props(f: &Fields, which: &[Field], line: &str, now: DateTime<Utc>) ->
             }
             Field::Due => {
                 if let Some(d) = f.due {
-                    out.push(Prop::new(
-                        "DUE",
-                        ";VALUE=DATE",
-                        d.format("%Y%m%d").to_string(),
-                    ));
+                    let date = d.format("%Y%m%d");
+                    out.push(match &f.due_time {
+                        // Floating local time, as written on the line.
+                        Some(t) => Prop::new("DUE", "", format!("{date}T{}00", t.replace(':', ""))),
+                        None => Prop::new("DUE", ";VALUE=DATE", date.to_string()),
+                    });
                 }
             }
             Field::Start => {
                 if let Some(d) = f.start {
-                    let value = d.format("%Y%m%d").to_string();
-                    out.push(Prop::new("DTSTART", ";VALUE=DATE", value));
+                    let date = d.format("%Y%m%d");
+                    // Same value type as DUE (RFC 5545): midnight when DUE
+                    // carries a time.
+                    out.push(match f.due_time {
+                        Some(_) => Prop::new("DTSTART", "", format!("{date}T000000")),
+                        None => Prop::new("DTSTART", ";VALUE=DATE", date.to_string()),
+                    });
                 }
             }
             Field::Status if f.done => {
@@ -538,8 +593,11 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
             });
         }
     }
-    if old.due != remote.due {
-        set_kv(&mut parts.tokens, "due", remote.due.map(fmt_iso).as_deref());
+    if old.due != remote.due || old.due_time != remote.due_time {
+        let due = remote
+            .due
+            .map(|d| todo::join_due(&fmt_iso(d), remote.due_time.as_deref()));
+        set_kv(&mut parts.tokens, "due", due.as_deref());
     }
     if old.start != remote.start {
         set_kv(&mut parts.tokens, "t", remote.start.map(fmt_iso).as_deref());
@@ -568,8 +626,11 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
             Rule::Other(_) => {}
         }
     }
+    // The line's priority, wherever it sits: `(X)` when open, `pri:X` when
+    // done (see `Task::mark_done`). Placed after the status is settled.
+    let mut priority = base.as_ref().and_then(effective_priority);
     if old.priority != remote.priority {
-        parts.priority = match remote.priority {
+        priority = match remote.priority {
             1 => Some('A'),
             5 => Some('B'),
             9 => Some('C'),
@@ -582,10 +643,6 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
     if old.done != remote.done || old.completed != remote.completed {
         if remote.done {
             let date = fmt_iso(remote.completed.unwrap_or(today));
-            if !parts.done {
-                // Completing drops the priority, like `Task::mark_done`.
-                parts.priority = None;
-            }
             parts.done = true;
             parts.created.get_or_insert_with(|| date.clone());
             parts.done_date = Some(date);
@@ -596,6 +653,18 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
     }
     if base.is_none() && parts.created.is_none() {
         parts.created = Some(fmt_iso(today));
+    }
+    if parts.done {
+        // A done line keeps its priority as a trailing `pri:X` tag.
+        parts.priority = None;
+        set_kv(
+            &mut parts.tokens,
+            "pri",
+            priority.map(String::from).as_deref(),
+        );
+    } else {
+        parts.priority = priority;
+        set_kv(&mut parts.tokens, "pri", None);
     }
     set_kv(&mut parts.tokens, "uid", Some(uid));
     parts.render()
@@ -718,6 +787,9 @@ mod tests {
             "(D) weekdays rec:1b",
             "every other weekday rec:2b",
             "Relative threshold t:-3d due:2026-02-30",
+            "(A) Timed call due:2026-07-01T09:30 t:2026-06-28",
+            "x 2026-05-06 2026-05-01 Paid rent due:2026-05-05T18:00 pri:A",
+            "plan status:in_review id:3 p:1 updated:2026-05-01",
         ] {
             let t = task(raw);
             let v = Vtodo::parse(&new_ics("u", &t, now())).unwrap();
@@ -766,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn import_completion_drops_priority_and_uses_completed_date() {
+    fn import_completion_keeps_priority_as_pri_tag_and_uses_completed_date() {
         let mut remote = fields_of_task(&task(RICH));
         remote.done = true;
         remote.completed = NaiveDate::from_ymd_opt(2026, 5, 1);
@@ -778,6 +850,96 @@ mod tests {
         let back = task(&line);
         assert!(back.done);
         assert_eq!(back.priority, None);
+        assert!(line.ends_with(" pri:B"), "{line}");
+        // The done line exports the same priority, so nothing differs.
+        assert_eq!(fields_of_task(&back), remote);
+        // Reopening remotely restores `(B)`, as `x` does in tuxedo.
+        let mut reopened = remote.clone();
+        reopened.done = false;
+        reopened.completed = None;
+        let line = import_line(Some(&line), &reopened, "abc", today());
+        assert!(line.starts_with("(B) 2026-01-02 Call mom"), "{line}");
+        assert!(!line.contains("pri:"), "{line}");
+    }
+
+    #[test]
+    fn pri_tag_round_trips_and_follows_remote_priority_changes() {
+        let done = "x 2026-05-06 2026-05-01 Paid rent +home pri:A uid:r";
+        let fields = fields_of_task(&task(done));
+        assert_eq!(fields.priority, 1);
+        let ics = new_ics("r", &task(done), now());
+        assert!(ics.contains("PRIORITY:1\r\n"), "{ics}");
+        assert!(ics.contains("STATUS:COMPLETED\r\n"), "{ics}");
+        assert_eq!(import_line(Some(done), &fields, "r", today()), done);
+        let mut remote = fields;
+        remote.priority = 5;
+        assert_eq!(
+            import_line(Some(done), &remote, "r", today()),
+            "x 2026-05-06 2026-05-01 Paid rent +home pri:B uid:r"
+        );
+        remote.priority = 0;
+        assert_eq!(
+            import_line(Some(done), &remote, "r", today()),
+            "x 2026-05-06 2026-05-01 Paid rent +home uid:r"
+        );
+    }
+
+    #[test]
+    fn timed_due_maps_to_a_date_time_due() {
+        let raw = "(A) Dentist due:2026-07-01T09:30 t:2026-06-28 uid:d";
+        let ics = new_ics("d", &task(raw), now());
+        assert!(ics.contains("DUE:20260701T093000\r\n"), "{ics}");
+        assert!(ics.contains("DTSTART:20260628T000000\r\n"), "{ics}");
+        let fields = Vtodo::parse(&ics).unwrap().fields();
+        assert_eq!(fields.due_time.as_deref(), Some("09:30"));
+        assert_eq!(import_line(Some(raw), &fields, "d", today()), raw);
+
+        // Another app moves the time: only the `due:` token changes.
+        let mut remote = fields.clone();
+        remote.due_time = Some("14:15".into());
+        assert_eq!(
+            import_line(Some(raw), &remote, "d", today()),
+            "(A) Dentist due:2026-07-01T14:15 t:2026-06-28 uid:d"
+        );
+        // ...or drops it: back to a plain date.
+        remote.due_time = None;
+        assert_eq!(
+            import_line(Some(raw), &remote, "d", today()),
+            "(A) Dentist due:2026-07-01 t:2026-06-28 uid:d"
+        );
+
+        // Dropping the time in todo.txt rewrites DUE and DTSTART as DATEs.
+        let v = Vtodo::parse(&ics).unwrap();
+        let out = update_ics(
+            &v,
+            &task("(A) Dentist due:2026-07-01 t:2026-06-28 uid:d"),
+            now(),
+        );
+        assert!(out.contains("DUE;VALUE=DATE:20260701\r\n"), "{out}");
+        assert!(out.contains("DTSTART;VALUE=DATE:20260628\r\n"), "{out}");
+        assert_eq!(out.matches("DTSTART").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn utc_due_time_reads_as_local_wall_clock() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:z\r\nSUMMARY:Call\r\n\
+                   DUE:20260701T120000Z\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let fields = Vtodo::parse(ics).unwrap().fields();
+        let utc = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+        let local = utc.with_timezone(&Local);
+        assert_eq!(fields.due, Some(local.date_naive()));
+        assert_eq!(fields.due_time, Some(local.format("%H:%M").to_string()));
+    }
+
+    #[test]
+    fn summary_edit_keeps_status_subtask_and_updated_tags() {
+        let raw = "(B) 2026-05-01 Draft spec status:in_review id:4 p:1 updated:2026-05-02 uid:s";
+        let mut remote = fields_of_task(&task(raw));
+        remote.summary = "Draft final spec".into();
+        assert_eq!(
+            import_line(Some(raw), &remote, "s", today()),
+            "(B) 2026-05-01 Draft final spec status:in_review id:4 p:1 updated:2026-05-02 uid:s"
+        );
     }
 
     #[test]
@@ -806,7 +968,13 @@ mod tests {
                         DESCRIPTION:Bring notes\r\nDUE;TZID=Europe/Berlin:20260701T090000\r\n\
                         BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
         let v = Vtodo::parse(existing).unwrap();
-        let out = update_ics(&v, &task("(A) Call mom due:2026-07-01 uid:abc"), now());
+        // `TZID` times read as their wall-clock time, so a matching timed
+        // `due:` leaves the property (and its zone) alone.
+        let out = update_ics(
+            &v,
+            &task("(A) Call mom due:2026-07-01T09:00 uid:abc"),
+            now(),
+        );
         assert!(out.contains("DESCRIPTION:Bring notes\r\n"), "{out}");
         assert!(
             out.contains("DUE;TZID=Europe/Berlin:20260701T090000\r\n"),
@@ -814,7 +982,7 @@ mod tests {
         );
         assert!(out.contains("TRIGGER:-PT15M\r\n"), "{out}");
         assert!(out.contains("PRIORITY:1\r\n"), "{out}");
-        assert!(out.contains("X-TUXEDO-LINE:(A) Call mom due:2026-07-01 uid:abc\r\n"));
+        assert!(out.contains("X-TUXEDO-LINE:(A) Call mom due:2026-07-01T09:00 uid:abc\r\n"));
         assert_eq!(out.matches("SUMMARY:").count(), 1);
     }
 

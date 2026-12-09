@@ -693,6 +693,13 @@ next session. Plain shell appends are useful for lightweight capture,
 but they do not take that lock; use the capture server or the same lock
 if a producer must be serialized with the TUI drain.
 
+The lock is a `flock` on `inbox.txt.tuxedo-lock` next to `todo.txt`. The
+file is transient: it exists only while a drain or capture append holds
+the lock and is unlinked before release, so nothing is left behind after
+tuxedo exits. A producer taking the same lock should re-check after
+locking that the file it holds is still the one at that path (same
+inode) and retry otherwise. On Windows the lock file is not removed.
+
 ## Configuration
 
 Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling

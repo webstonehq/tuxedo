@@ -1884,7 +1884,33 @@ mod tests {
         assert_eq!(app.cursor, 1);
 
         apply_action(&mut app, Action::MoveTaskDown);
-        assert_eq!(app.flash_active(), Some("edge of due-date group"));
+        assert_eq!(app.flash_active(), Some("edge of due/priority group"));
+    }
+
+    #[test]
+    fn task_movement_in_due_sort_stops_at_priority_boundary() {
+        let mut app = build_app_with_archive(
+            "(A) urgent due:2026-06-01\n(B) later due:2026-06-01\n",
+            None,
+        );
+        app.prefs.sort = Sort::Due;
+        app.recompute_visible();
+        apply_action(&mut app, Action::MoveTaskDown);
+        assert_eq!(
+            task_lines(&app),
+            ["(A) urgent due:2026-06-01", "(B) later due:2026-06-01"]
+        );
+        assert_eq!(app.cursor, 0);
+        assert_eq!(app.flash_active(), Some("edge of due/priority group"));
+
+        app.cursor = 1;
+        apply_action(&mut app, Action::MoveTaskUp);
+        assert_eq!(
+            task_lines(&app),
+            ["(A) urgent due:2026-06-01", "(B) later due:2026-06-01"]
+        );
+        assert_eq!(app.cursor, 1);
+        assert_eq!(app.flash_active(), Some("edge of due/priority group"));
     }
 
     #[test]

@@ -3995,20 +3995,12 @@ mod tests {
 
     impl Drop for DraftRecoveryFixture {
         fn drop(&mut self) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o755));
-            }
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn failed_persist_rolls_back_store_keeps_draft_and_retries_cleanly() {
-        use std::os::unix::fs::PermissionsExt;
-
         for trigger in ['n', 'i', 'N'] {
             let mut f = DraftRecoveryFixture::new("failed-persist");
             let original = f.disk();
@@ -4016,10 +4008,11 @@ mod tests {
             f.keys(" persisted");
             let expected_draft = f.app.draft.text().to_string();
 
-            // Make the directory read-only so atomic temp-file persist fails
-            // while reading todo.txt still succeeds.
-            std::fs::set_permissions(&f.dir, std::fs::Permissions::from_mode(0o555))
-                .expect("chmod 555");
+            // A directory where the atomic write puts its temp file makes
+            // persist fail while reading todo.txt still succeeds. Unlike a
+            // read-only directory, this also fails when tests run as root.
+            let blocker = f.dir.join("todo.tmp");
+            std::fs::create_dir(&blocker).expect("create blocking temp directory");
             f.press(KeyCode::Enter);
 
             assert_eq!(f.app.mode, Mode::Insert, "dialog stays open on failed save");
@@ -4027,9 +4020,8 @@ mod tests {
             assert_eq!(task_lines(&f.app), ["one two", "other +work @home"]);
             assert_eq!(f.disk(), original);
 
-            // Restore write permissions and retry the same draft.
-            std::fs::set_permissions(&f.dir, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod 755");
+            // Unblock the temp path and retry the same draft.
+            std::fs::remove_dir(&blocker).expect("remove blocking temp directory");
             f.press(KeyCode::Enter);
 
             assert_eq!(f.app.mode, Mode::Normal);

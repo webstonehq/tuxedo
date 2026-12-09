@@ -84,27 +84,17 @@ pub fn start(todo_path: PathBuf, token: String, port: u16) -> Result<ShareInfo> 
 }
 
 fn handle(req: Request, todo_path: &Path, token: &str) -> Result<()> {
-    // Public assets first — these don't need the token because PWA
-    // installers (manifest discovery, favicon) fetch them from a
-    // separate origin context that doesn't carry our token through.
-    match (req.method(), req.url()) {
-        (Method::Get, "/manifest.webmanifest") => {
-            return respond(
-                req,
-                200,
-                "application/manifest+json; charset=utf-8",
-                assets::MANIFEST.as_bytes().to_vec(),
-            );
-        }
-        (Method::Get, "/icon.svg") => {
-            return respond(
-                req,
-                200,
-                "image/svg+xml; charset=utf-8",
-                assets::ICON_SVG.as_bytes().to_vec(),
-            );
-        }
-        _ => {}
+    // The icon is public: home-screen installers and favicon fetches may
+    // request it outside the token context. Everything else, including the
+    // manifest, lives under `/t/<token>/` so the manifest's relative
+    // `start_url`/`scope` resolve back to the tokenized page.
+    if *req.method() == Method::Get && req.url() == "/icon.svg" {
+        return respond(
+            req,
+            200,
+            "image/svg+xml; charset=utf-8",
+            assets::ICON_SVG.as_bytes().to_vec(),
+        );
     }
 
     let path = req.url().to_string();
@@ -113,11 +103,20 @@ fn handle(req: Request, todo_path: &Path, token: &str) -> Result<()> {
     };
 
     match (req.method().clone(), rest.as_str()) {
-        (Method::Get, "" | "/") => respond(
+        // Relative asset links (the manifest) only resolve under the
+        // trailing-slash form, so normalize `/t/<token>` to it.
+        (Method::Get, "") => redirect(req, &format!("{path}/")),
+        (Method::Get, "/") => respond(
             req,
             200,
             "text/html; charset=utf-8",
             assets::INDEX_HTML.as_bytes().to_vec(),
+        ),
+        (Method::Get, "/manifest.webmanifest") => respond(
+            req,
+            200,
+            "application/manifest+json; charset=utf-8",
+            assets::MANIFEST.as_bytes().to_vec(),
         ),
         (Method::Get, "/tasks") => {
             let body = build_tasks_view(todo_path)?;
@@ -212,6 +211,13 @@ fn respond(req: Request, status: u16, content_type: &str, body: Vec<u8>) -> Resu
     req.respond(resp).context("writing response")
 }
 
+fn redirect(req: Request, location: &str) -> Result<()> {
+    let header = Header::from_bytes(&b"Location"[..], location.as_bytes())
+        .map_err(|_| anyhow!("invalid location header"))?;
+    req.respond(Response::empty(StatusCode(308)).with_header(header))
+        .context("writing response")
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -293,5 +299,65 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let resp = std::net::TcpStream::connect(("127.0.0.1", info.port));
         assert!(resp.is_ok(), "server should accept TCP connections");
+    }
+
+    /// Minimal HTTP/1.0 GET against the local server; returns the raw
+    /// response (status line, headers, body).
+    fn http_get(port: u16, path: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    fn start_test_server(name: &str) -> (u16, String) {
+        let dir = std::env::temp_dir().join(format!("tuxedo-serve-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let todo_path = dir.join("todo.txt");
+        std::fs::write(&todo_path, "").unwrap();
+        let token = net::generate_token().unwrap();
+        let info = start(todo_path, token.clone(), 0).unwrap();
+        (info.port, token)
+    }
+
+    #[test]
+    fn manifest_is_served_under_token_path_only() {
+        let (port, token) = start_test_server("manifest");
+        let resp = http_get(port, &format!("/t/{token}/manifest.webmanifest"));
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+        assert!(resp.contains("application/manifest+json"));
+        assert!(resp.contains("\"start_url\": \"./\""));
+
+        let wrong = "b".repeat(token.len());
+        let resp = http_get(port, &format!("/t/{wrong}/manifest.webmanifest"));
+        assert!(resp.starts_with("HTTP/1.0 404"), "{resp}");
+        // The old public route is gone: its `./` start_url resolved to `/`.
+        let resp = http_get(port, "/manifest.webmanifest");
+        assert!(resp.starts_with("HTTP/1.0 404"), "{resp}");
+        // The icon stays public for installers fetching it out of context.
+        let resp = http_get(port, "/icon.svg");
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+    }
+
+    #[test]
+    fn index_links_manifest_relatively() {
+        let (port, token) = start_test_server("index");
+        let resp = http_get(port, &format!("/t/{token}/"));
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+        assert!(resp.contains(r#"<link rel="manifest" href="manifest.webmanifest">"#));
+    }
+
+    #[test]
+    fn token_root_without_slash_redirects_to_slash() {
+        let (port, token) = start_test_server("redirect");
+        let resp = http_get(port, &format!("/t/{token}"));
+        assert!(resp.starts_with("HTTP/1.0 308"), "{resp}");
+        assert!(resp.contains(&format!("Location: /t/{token}/")), "{resp}");
     }
 }

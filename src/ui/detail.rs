@@ -9,13 +9,13 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, FilterTarget};
 use crate::link;
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 use crate::todo::Task;
 use crate::ui::task_row::{due_label, due_token_style, url_token_style};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.panel));
+    super::fill_bg(frame, area, Style::default().bg(theme.panel.color));
     app.detail_rect.set(area);
 
     let task = app.cur_task();
@@ -23,7 +23,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let wrap_w = usize::from(area.width).saturating_sub(2);
     let (lines, token_index) = build_lines(theme, task, app.today(), wrap_w);
     app.detail_token_index.replace(token_index);
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg));
+    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg));
     frame.render_widget(para, area);
 }
 
@@ -45,14 +45,14 @@ fn build_lines<'a>(
         theme,
         vec![Span::styled(
             " DETAIL",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         )],
     ));
     rows.push(line_panel(theme, vec![Span::raw(" ")]));
     let Some(t) = task else {
         rows.push(line_panel(
             theme,
-            vec![Span::styled(" (no task)", Style::default().fg(theme.dim))],
+            vec![Span::styled(" (no task)", Style::default().ink(theme.dim))],
         ));
         return (rows, tokens);
     };
@@ -61,7 +61,7 @@ fn build_lines<'a>(
         Span::styled(
             format!("({p})"),
             Style::default()
-                .fg(theme.priority_color(p))
+                .ink(theme.priority_color(p))
                 .add_modifier(Modifier::BOLD),
         )
     } else {
@@ -70,17 +70,17 @@ fn build_lines<'a>(
     rows.push(line_panel(
         theme,
         vec![
-            Span::styled(" priority  ", Style::default().fg(theme.dim)),
+            Span::styled(" priority  ", Style::default().ink(theme.dim)),
             priority_value,
         ],
     ));
     rows.push(line_panel(
         theme,
         vec![
-            Span::styled(" created   ", Style::default().fg(theme.dim)),
+            Span::styled(" created   ", Style::default().ink(theme.dim)),
             Span::styled(
                 t.created_date.as_deref().unwrap_or("—"),
-                Style::default().fg(theme.fg),
+                Style::default().ink(theme.fg),
             ),
         ],
     ));
@@ -88,10 +88,10 @@ fn build_lines<'a>(
         rows.push(line_panel(
             theme,
             vec![
-                Span::styled(" due       ", Style::default().fg(theme.dim)),
-                Span::styled(due.as_str(), Style::default().fg(theme.fg)),
+                Span::styled(" due       ", Style::default().ink(theme.dim)),
+                Span::styled(due.as_str(), Style::default().ink(theme.fg)),
                 Span::raw("  "),
-                Span::styled(due_label(due, today), Style::default().fg(theme.overdue)),
+                Span::styled(due_label(due, today), Style::default().ink(theme.overdue)),
             ],
         ));
     }
@@ -102,7 +102,7 @@ fn build_lines<'a>(
         " projects  ",
         &t.projects,
         '+',
-        theme.project,
+        theme.project.color,
         FilterTarget::Project,
     ));
     rows.push(token_line(
@@ -112,7 +112,7 @@ fn build_lines<'a>(
         " contexts  ",
         &t.contexts,
         '@',
-        theme.context,
+        theme.context.color,
         FilterTarget::Context,
     ));
 
@@ -120,10 +120,10 @@ fn build_lines<'a>(
     if !t.notes.is_empty() {
         rows.push(line_panel(
             theme,
-            vec![Span::styled(" notes", Style::default().fg(theme.dim))],
+            vec![Span::styled(" notes", Style::default().ink(theme.dim))],
         ));
         for note in &t.notes {
-            let style = Style::default().fg(theme.fg);
+            let style = Style::default().ink(theme.fg);
             let chunks = wrap_words(note, wrap_w.saturating_sub(4), |_| style);
             for (i, mut spans) in chunks.into_iter().enumerate() {
                 let prefix = if i == 0 { "   - " } else { "     " };
@@ -137,10 +137,10 @@ fn build_lines<'a>(
         rows.push(line_panel(
             theme,
             vec![
-                Span::styled(" done      ", Style::default().fg(theme.dim)),
+                Span::styled(" done      ", Style::default().ink(theme.dim)),
                 Span::styled(
                     t.done_date.as_deref().unwrap_or(""),
-                    Style::default().fg(theme.done),
+                    Style::default().ink(theme.done),
                 ),
             ],
         ));
@@ -150,7 +150,7 @@ fn build_lines<'a>(
         theme,
         vec![Span::styled(
             " RAW",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         )],
     ));
     rows.push(line_panel(theme, vec![Span::raw(" ")]));
@@ -176,7 +176,7 @@ fn token_line<'a>(
     color: ratatui::style::Color,
     target: impl Fn(String) -> FilterTarget,
 ) -> Line<'a> {
-    let label_span = Span::styled(label, Style::default().fg(theme.dim));
+    let label_span = Span::styled(label, Style::default().ink(theme.dim));
     let mut col: u16 = label_span.width() as u16;
     let mut spans = vec![label_span];
     for (i, value) in values.iter().enumerate() {
@@ -210,7 +210,7 @@ fn raw_token_style(
     if task.done && !state.done_marker_consumed {
         state.done_marker_consumed = true;
         if token == "x" {
-            return Style::default().fg(theme.done);
+            return Style::default().ink(theme.done);
         }
     }
     if !state.priority_consumed
@@ -222,7 +222,7 @@ fn raw_token_style(
     {
         state.priority_consumed = true;
         return Style::default()
-            .fg(theme.priority_color(p))
+            .ink(theme.priority_color(p))
             .add_modifier(Modifier::BOLD);
     }
     if let Some(rest) = token.strip_prefix("due:") {
@@ -232,16 +232,16 @@ fn raw_token_style(
         return url_token_style(task.done, theme);
     }
     if token.len() > 1 && token.starts_with('+') {
-        return Style::default().fg(theme.project);
+        return Style::default().ink(theme.project);
     }
     if token.len() > 1 && token.starts_with('@') {
-        return Style::default().fg(theme.context);
+        return Style::default().ink(theme.context);
     }
-    Style::default().fg(theme.fg)
+    Style::default().ink(theme.fg)
 }
 
 fn line_panel<'a>(theme: &Theme, spans: Vec<Span<'a>>) -> Line<'a> {
-    Line::from(spans).style(Style::default().bg(theme.panel))
+    Line::from(spans).style(Style::default().bg(theme.panel.color))
 }
 
 /// Wrap whitespace-delimited tokens into styled spans, keeping the style of
@@ -394,11 +394,14 @@ mod tests {
                 .map(|span| span.content.as_ref())
                 .collect::<String>()
         };
-        assert_eq!(styled_text(MUTED.project), "+研究计划");
-        assert_eq!(styled_text(MUTED.context), "@工作");
+        assert_eq!(styled_text(MUTED.project.color), "+研究计划");
+        assert_eq!(styled_text(MUTED.context.color), "@工作");
         assert_eq!(
             raw.iter()
-                .filter(|line| line.spans.iter().any(|s| s.style.fg == Some(MUTED.project)))
+                .filter(|line| line
+                    .spans
+                    .iter()
+                    .any(|s| s.style.fg == Some(MUTED.project.color)))
                 .count(),
             2
         );
@@ -423,7 +426,7 @@ mod tests {
             url
         );
         assert!(split.iter().flatten().all(|span| {
-            span.style.fg == Some(MUTED.accent)
+            span.style.fg == Some(MUTED.accent.color)
                 && !span.style.add_modifier.contains(Modifier::UNDERLINED)
         }));
     }

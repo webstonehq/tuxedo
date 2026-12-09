@@ -1,9 +1,9 @@
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::link;
 use crate::search::subseq_match_ci;
-use crate::theme::Theme;
+use crate::theme::{Ink, InkStyle, Theme};
 use crate::todo::{Task, body_after_priority};
 
 #[derive(Clone, Copy, Default)]
@@ -32,7 +32,7 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         let num_color = if opts.cursor { theme.fg } else { theme.dim };
         spans.push(Span::styled(
             format!("{:>3} ", opts.idx_label + 1),
-            Style::default().fg(num_color),
+            Style::default().ink(num_color),
         ));
     }
     if opts.multi_mode {
@@ -42,7 +42,7 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         } else {
             theme.dim
         };
-        spans.push(Span::styled(mark, Style::default().fg(c)));
+        spans.push(Span::styled(mark, Style::default().ink(c)));
     }
 
     // status glyph + priority box
@@ -59,19 +59,19 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     } else {
         theme.list_cursor_marker()
     };
-    let mut glyph_style = Style::default().fg(glyph_color);
+    let mut glyph_style = Style::default().ink(glyph_color);
     if opts.cursor {
         glyph_style = glyph_style.add_modifier(Modifier::BOLD);
     }
     spans.push(Span::styled(glyph, glyph_style));
 
     if task.done {
-        spans.push(Span::styled("    ", Style::default().fg(theme.done)));
+        spans.push(Span::styled("    ", Style::default().ink(theme.done)));
     } else if let Some(p) = task.priority {
         spans.push(Span::styled(
             format!("({}) ", p),
             Style::default()
-                .fg(theme.priority_color(p))
+                .ink(theme.priority_color(p))
                 .add_modifier(Modifier::BOLD),
         ));
     } else {
@@ -138,12 +138,23 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     }
     let line_style = if opts.cursor {
         // handles the background highligh and serves as a fallback.
-        Style::default().bg(theme.cursor).fg(theme.fg)
+        Style::default()
+            .bg(theme.cursor.color)
+            .ink(theme.list_cursor_fg())
     } else if opts.selected {
-        Style::default().bg(theme.selected).fg(theme.fg)
+        Style::default().bg(theme.selected.color).ink(theme.fg)
     } else {
         Style::default()
     };
+    // An explicit `list.cursor_fg` wins over every token color on the cursor
+    // row, so no palette color can blend into the cursor background.
+    if opts.cursor
+        && let Some(fg) = theme.el.list_cursor_fg
+    {
+        for span in &mut spans {
+            span.style = span.style.ink(fg);
+        }
+    }
     Line::from(spans).style(line_style.add_modifier(if opts.blocked {
         Modifier::DIM
     } else {
@@ -161,7 +172,7 @@ fn push_token_spans<'a>(
     theme: &Theme,
 ) {
     if let Some(c) = sigil_token_color(token, task, theme) {
-        spans.push(Span::styled(token, Style::default().fg(c)));
+        spans.push(Span::styled(token, Style::default().ink(c)));
         return;
     }
     if let Some(rest) = token.strip_prefix("due:") {
@@ -188,7 +199,7 @@ fn push_token_spans<'a>(
         && k.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        spans.push(Span::styled(token, Style::default().fg(theme.dim)));
+        spans.push(Span::styled(token, Style::default().ink(theme.dim)));
         return;
     }
 
@@ -197,12 +208,12 @@ fn push_token_spans<'a>(
     let base_color = if task.done && !opts.cursor {
         theme.done
     } else {
-        theme.fg
+        overdue_text(task, opts.today, theme).unwrap_or(theme.fg)
     };
-    let base_style = apply_dim(Style::default().fg(base_color), task.done);
+    let base_style = apply_dim(Style::default().ink(base_color), task.done);
     let hl_style = Style::default()
-        .fg(theme.bg)
-        .bg(theme.matched)
+        .ink(theme.bg)
+        .bg(theme.matched.color)
         .add_modifier(Modifier::BOLD);
 
     let token_end = token_offset_in_body + token.len();
@@ -255,7 +266,7 @@ fn is_hidden_kv(token: &str, hidden_keys: &[String]) -> bool {
 pub(crate) fn url_token_style(task_done: bool, theme: &Theme) -> Style {
     let color = if task_done { theme.done } else { theme.accent };
     let mut style = Style::default()
-        .fg(color)
+        .ink(color)
         .add_modifier(Modifier::UNDERLINED);
     if task_done {
         style = style.add_modifier(Modifier::DIM);
@@ -263,7 +274,7 @@ pub(crate) fn url_token_style(task_done: bool, theme: &Theme) -> Style {
     style
 }
 
-fn sigil_token_color(token: &str, task: &Task, theme: &Theme) -> Option<Color> {
+fn sigil_token_color(token: &str, task: &Task, theme: &Theme) -> Option<Ink> {
     if !token.starts_with('+') && !token.starts_with('@') {
         return None;
     }
@@ -275,6 +286,14 @@ fn sigil_token_color(token: &str, task: &Task, theme: &Theme) -> Option<Color> {
     } else {
         Some(theme.context)
     }
+}
+
+/// The theme's `list.overdue_text` ink when `task` is open and overdue;
+/// `None` keeps the default body color.
+fn overdue_text(task: &Task, today: &str, theme: &Theme) -> Option<Ink> {
+    let ink = theme.el.list_overdue_text?;
+    let due = task.due.as_deref()?;
+    (!task.done && matches!(due_status(due, today), DueStatus::Overdue)).then_some(ink)
 }
 
 fn apply_dim(style: Style, dim: bool) -> Style {
@@ -339,7 +358,7 @@ pub(crate) fn due_token_style(task_done: bool, due: &str, today: &str, theme: &T
             DueStatus::Later | DueStatus::None => theme.dim,
         }
     };
-    let mut style = Style::default().fg(c);
+    let mut style = Style::default().ink(c);
     if matches!(status, DueStatus::Overdue | DueStatus::Today) {
         style = style.add_modifier(Modifier::BOLD);
     }
@@ -374,6 +393,7 @@ mod tests {
     use super::*;
     use crate::theme::MUTED;
     use crate::todo::parse_line;
+    use ratatui::style::Color;
 
     #[test]
     fn build_line_does_not_panic_on_unicode_with_match_term() {
@@ -421,7 +441,7 @@ mod tests {
         let highlighted: String = line
             .spans
             .iter()
-            .filter(|s| s.style.bg == Some(highlight_bg))
+            .filter(|s| s.style.bg == Some(highlight_bg.color))
             .map(|s| s.content.as_ref())
             .collect();
         assert_eq!(highlighted, "Cade");
@@ -524,7 +544,7 @@ mod tests {
             "URL span must carry Modifier::UNDERLINED; got {:?}",
             url_span.style,
         );
-        assert_eq!(url_span.style.fg, Some(MUTED.accent));
+        assert_eq!(url_span.style.fg, Some(MUTED.accent.color));
     }
 
     #[test]
@@ -553,7 +573,7 @@ mod tests {
             .expect("URL span");
         assert_ne!(
             url_span.style.fg,
-            Some(MUTED.dim),
+            Some(MUTED.dim.color),
             "URL must not pick up the dim key-value color",
         );
     }
@@ -588,5 +608,119 @@ mod tests {
             line.style.add_modifier.contains(Modifier::DIM),
             "blocked row line style must carry DIM"
         );
+    }
+
+    fn row_spans(raw: &str, theme: &Theme) -> Line<'static> {
+        let task = Box::leak(Box::new(parse_line(raw).unwrap()));
+        let opts = RowOpts {
+            today: "2026-05-06",
+            ..RowOpts::default()
+        };
+        build_line(task, opts, theme)
+    }
+
+    fn span_style(line: &Line<'_>, text: &str) -> Style {
+        line.spans
+            .iter()
+            .find(|s| s.content == text)
+            .unwrap_or_else(|| panic!("no span {text:?}"))
+            .style
+    }
+
+    #[test]
+    fn themed_modifiers_apply_to_rendered_row() {
+        let mut theme = MUTED;
+        theme.fg.mods = Modifier::BOLD | Modifier::ITALIC;
+        theme.project.mods = Modifier::UNDERLINED;
+        let line = row_spans("Call mom +family", &theme);
+        let body = span_style(&line, "Call");
+        assert_eq!(body.fg, Some(MUTED.fg.color));
+        assert!(
+            body.add_modifier
+                .contains(Modifier::BOLD | Modifier::ITALIC)
+        );
+        let project = span_style(&line, "+family");
+        assert!(project.add_modifier.contains(Modifier::UNDERLINED));
+        assert!(!project.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn overdue_text_styles_only_overdue_tasks() {
+        let mut theme = MUTED;
+        let ink = Ink {
+            color: Color::Rgb(1, 2, 3),
+            mods: Modifier::BOLD,
+        };
+        theme.el.list_overdue_text = Some(ink);
+
+        let overdue = span_style(&row_spans("Pay rent due:2026-05-01", &theme), "Pay");
+        assert_eq!(overdue.fg, Some(ink.color));
+        assert!(overdue.add_modifier.contains(Modifier::BOLD));
+
+        for raw in [
+            "Pay rent due:2026-05-06",
+            "Pay rent due:2026-06-01",
+            "Pay rent",
+            "x 2026-05-02 Pay rent due:2026-05-01",
+        ] {
+            let style = span_style(&row_spans(raw, &theme), "Pay");
+            assert_ne!(style.fg, Some(ink.color), "{raw}");
+        }
+
+        // Unset: overdue tasks keep the default body color.
+        let plain = span_style(&row_spans("Pay rent due:2026-05-01", &MUTED), "Pay");
+        assert_eq!(plain.fg, Some(MUTED.fg.color));
+    }
+
+    #[test]
+    fn cursor_fg_override_recolors_every_cursor_span() {
+        use crate::theme::TERMINAL;
+        let task = parse_line("(A) Call mom +family @phone due:2026-05-01").unwrap();
+        let opts = |cursor| RowOpts {
+            idx_label: 0,
+            cursor,
+            multi_mode: false,
+            multi_checked: false,
+            selected: false,
+            show_line_num: true,
+            match_term: None,
+            today: "2026-05-06",
+            hidden_keys: &[],
+            blocked: false,
+        };
+        let line = build_line(&task, opts(true), &TERMINAL);
+        assert_eq!(line.style.bg, Some(TERMINAL.cursor.color));
+        for span in &line.spans {
+            assert_eq!(span.style.fg, Some(Color::Black), "span {:?}", span.content);
+        }
+        // Off the cursor row, token colors are untouched.
+        let line = build_line(&task, opts(false), &TERMINAL);
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.fg == Some(TERMINAL.project.color))
+        );
+        // Without the override, the cursor row keeps its token colors.
+        let line = build_line(&task, opts(true), &MUTED);
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.fg == Some(MUTED.project.color))
+        );
+        // Style words on the override reach every cursor-row span.
+        let mut theme = TERMINAL;
+        theme.el.list_cursor_fg = Some(Ink {
+            color: Color::Black,
+            mods: Modifier::BOLD,
+        });
+        let line = build_line(&task, opts(true), &theme);
+        for span in &line.spans {
+            assert_eq!(span.style.fg, Some(Color::Black), "span {:?}", span.content);
+            assert!(
+                span.style.add_modifier.contains(Modifier::BOLD),
+                "span {:?}",
+                span.content
+            );
+        }
     }
 }

@@ -330,6 +330,18 @@ mod tests {
         assert!(store.tasks()[1].raw.contains("good line"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn drain_removes_lock_file_afterwards() {
+        let (mut store, dir, _) = build_store_with_dir("a\n");
+        std::fs::write(dir.join("inbox.txt"), "captured\n").unwrap();
+        assert_eq!(store.drain_inbox().merged, 1);
+        assert!(
+            !dir.join(inbox::LOCK_FILENAME).exists(),
+            "drain must not leave a lock file behind",
+        );
+    }
+
     #[test]
     fn drain_recovers_existing_staging_file() {
         let (mut store, dir, _) = build_store_with_dir("a\n");

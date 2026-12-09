@@ -6,29 +6,33 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::app::App;
 use crate::app::palette::{self, ENTRIES};
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 use crate::ui::dialog::draft_cursor_spans;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.dialog_title())
+                    .ink(theme.dialog_title())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" · command ", Style::default().fg(theme.dim)),
+            Span::styled(" · command ", Style::default().ink(theme.dim)),
         ]))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let bg = Style::default().bg(theme.panel).fg(theme.fg);
+    let bg = Style::default().bg(theme.panel.color).ink(theme.fg);
 
     let hits = app.command_palette.hits();
     // Footer reserved (1 row) + divider (1 row); the rest is for input + list.
@@ -45,7 +49,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             ">",
             Style::default()
-                .fg(theme.accent)
+                .ink(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -53,15 +57,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     input_spans.extend(draft_cursor_spans(
         app.draft.text(),
         app.draft.cursor(),
-        theme.fg,
-        theme.panel,
+        theme.fg.color,
+        theme.panel.color,
     ));
     let summary = if app.draft.text().is_empty() {
         String::new()
     } else {
         format!("  {} matches", hits.len())
     };
-    input_spans.push(Span::styled(summary, Style::default().fg(theme.dim)));
+    input_spans.push(Span::styled(summary, Style::default().ink(theme.dim)));
     frame.render_widget(
         Paragraph::new(Line::from(input_spans).style(bg)).style(bg),
         input_area,
@@ -71,7 +75,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(
             Line::from(Span::styled(
                 "─".repeat(usize::from(divider_area.width)),
-                Style::default().fg(theme.border),
+                Style::default().ink(theme.border),
             ))
             .style(bg),
         )
@@ -83,7 +87,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     if hits.is_empty() {
         let line = Line::from(vec![
             Span::raw("  "),
-            Span::styled("no matches", Style::default().fg(theme.dim)),
+            Span::styled("no matches", Style::default().ink(theme.dim)),
         ])
         .style(bg);
         frame.render_widget(Paragraph::new(line).style(bg), list_area);
@@ -120,19 +124,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Span::raw("  "),
         Span::styled(
             "↑↓ / Ctrl-N/P",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" navigate · ", Style::default().fg(theme.dim)),
+        Span::styled(" navigate · ", Style::default().ink(theme.dim)),
         Span::styled(
             "Enter",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" run · ", Style::default().fg(theme.dim)),
+        Span::styled(" run · ", Style::default().ink(theme.dim)),
         Span::styled(
             "Esc",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" cancel", Style::default().fg(theme.dim)),
+        Span::styled(" cancel", Style::default().ink(theme.dim)),
     ])
     .style(bg);
     frame.render_widget(Paragraph::new(footer).style(bg), footer_area);
@@ -152,24 +156,28 @@ fn render_row<'a>(
     let label_fg = theme.fg;
     let dim_fg = theme.dim;
     let hl_style = Style::default()
-        .fg(theme.bg)
-        .bg(theme.matched)
+        .ink(theme.bg)
+        .bg(theme.matched.color)
         .add_modifier(Modifier::BOLD);
     let label_style = if selected {
         Style::default()
-            .fg(label_fg)
-            .bg(bg)
+            .ink(label_fg)
+            .bg(bg.color)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(label_fg).bg(bg)
+        Style::default().ink(label_fg).bg(bg.color)
     };
 
     let mut spans: Vec<Span<'a>> = Vec::new();
     spans.push(Span::styled(
         if selected { " ▶ " } else { "   " },
         Style::default()
-            .fg(if selected { theme.accent } else { bg })
-            .bg(bg)
+            .fg(if selected {
+                theme.accent.color
+            } else {
+                bg.color
+            })
+            .bg(bg.color)
             .add_modifier(Modifier::BOLD),
     ));
 
@@ -226,11 +234,14 @@ fn render_row<'a>(
     if label_cols + keys_cols < total {
         spans.push(Span::styled(
             " ".repeat(total - label_cols - keys_cols),
-            Style::default().bg(bg),
+            Style::default().bg(bg.color),
         ));
     }
-    spans.push(Span::styled(keys, Style::default().fg(dim_fg).bg(bg)));
-    spans.push(Span::styled(" ", Style::default().bg(bg)));
+    spans.push(Span::styled(
+        keys,
+        Style::default().ink(dim_fg).bg(bg.color),
+    ));
+    spans.push(Span::styled(" ", Style::default().bg(bg.color)));
 
-    Line::from(spans).style(Style::default().bg(bg))
+    Line::from(spans).style(Style::default().bg(bg.color))
 }

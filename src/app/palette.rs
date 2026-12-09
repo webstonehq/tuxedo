@@ -49,7 +49,7 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::MoveTaskUp,
     },
     PaletteEntry {
-        label: "add project to current task",
+        label: "add or remove project on current task",
         action: Action::BeginPromptProject,
     },
     PaletteEntry {
@@ -65,16 +65,16 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::CopyBody,
     },
     PaletteEntry {
-        label: "open task note",
+        label: "open task note (create if missing)",
         action: Action::OpenNote,
-    },
-    PaletteEntry {
-        label: "create or open task note",
-        action: Action::CreateOrOpenNote,
     },
     PaletteEntry {
         label: "undo",
         action: Action::Undo,
+    },
+    PaletteEntry {
+        label: "redo",
+        action: Action::Redo,
     },
     PaletteEntry {
         label: "repeat last change",
@@ -191,6 +191,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
     PaletteEntry {
         label: "toggle line numbers",
         action: Action::ToggleLineNum,
+    },
+    PaletteEntry {
+        label: "toggle relative dates",
+        action: Action::ToggleRelativeDates,
     },
     PaletteEntry {
         label: "open help",
@@ -318,6 +322,12 @@ impl CommandPaletteState {
         let hit = self.cached_hits.get(self.cursor)?;
         ENTRIES.get(hit.entry_idx).map(|e| e.action)
     }
+}
+
+/// Palette label for `action`, or `None` for `ArmF` (a bare chord leader
+/// with no entry of its own).
+pub fn label(action: Action) -> Option<&'static str> {
+    ENTRIES.iter().find(|e| e.action == action).map(|e| e.label)
 }
 
 /// One filtered hit: the index into `ENTRIES`, plus the matched byte offsets
@@ -515,6 +525,7 @@ mod tests {
             Action::OpenSettings,
             Action::OpenCommandPalette,
             Action::Undo,
+            Action::Redo,
             Action::RepeatLast,
             Action::ToggleVisual,
             Action::ToggleSelected,
@@ -536,6 +547,7 @@ mod tests {
             Action::ToggleShowDone,
             Action::ToggleShowFuture,
             Action::ToggleShowBlocked,
+            Action::ToggleRelativeDates,
             Action::CopyLine,
             Action::CopyBody,
             Action::EscapeStack,

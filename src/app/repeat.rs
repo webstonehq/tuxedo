@@ -1,11 +1,10 @@
 //! `.` — vim's dot-repeat. The mutation wrappers record the last repeatable
 //! change made from Normal/Visual mode; [`App::repeat_last`] replays it on
-//! the cursor task, or on every task of an active Visual selection, as one
-//! undo step.
+//! the cursor task, or, in Visual mode, runs the matching bulk operation on
+//! the selection (with the same toggle rules as Visual `+`/`c`/`p`/`#`/`r`).
 
 use super::App;
-use super::types::Mode;
-use crate::core::BulkEditOutcome;
+use crate::core::BulkUpdateOutcome;
 use crate::link;
 use crate::todo::{self, TagError, Task};
 
@@ -13,60 +12,73 @@ use crate::todo::{self, TagError, Task};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Repeatable {
     Edit(TaskEdit),
+    /// `p`: step to the next priority in the configured ring.
+    CyclePriority,
     /// `x`: toggle the cursor task, or complete the Visual selection.
     ToggleComplete,
     /// `dd`
     Delete,
 }
 
-/// A line edit replayed in place on each target task.
+/// A line edit applied in place, shared by the Visual bulk operations and
+/// the single-task replay of `.`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskEdit {
-    /// `+`: add `+name`.
+    /// `+` that added `+name`.
     AddProject(String),
+    /// `+` that removed `+name`.
+    RemoveProject(String),
     /// `c` that added `@name`.
     AddContext(String),
     /// `c` that removed `@name`.
     RemoveContext(String),
-    /// `#`: append `github:<n>`.
+    /// `#`: append `github:<n>` unless already present.
     Github(String),
-    /// `p`: step to the next priority in the configured ring.
-    CyclePriority,
+    /// Visual `r`: set (`None`: clear) `due:`. A plain date keeps the
+    /// task's own `due:` time.
+    SetDue(Option<String>),
 }
 
 impl TaskEdit {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         match self {
             Self::AddProject(name) => format!("+{name}"),
+            Self::RemoveProject(name) => format!("removed +{name}"),
             Self::AddContext(name) => format!("@{name}"),
             Self::RemoveContext(name) => format!("removed @{name}"),
             Self::Github(n) => format!("{}:{n}", link::GITHUB_KEY),
-            Self::CyclePriority => "cycled priority".into(),
+            Self::SetDue(Some(d)) => format!("due:{d}"),
+            Self::SetDue(None) => "cleared due".into(),
         }
     }
 
-    /// Apply the edit to `task`; `Ok(true)` when the line changed.
-    fn apply(&self, task: &mut Task, priority_presets: &[char]) -> Result<bool, TagError> {
+    /// Apply the edit to `task`. A no-op leaves the line as it was, which
+    /// [`Store::update_many`](crate::core::Store::update_many) skips.
+    pub(super) fn apply(&self, task: &mut Task) -> Result<(), TagError> {
         match self {
-            Self::AddProject(name) => task.add_project(name),
-            Self::AddContext(name) => task.add_context(name),
-            Self::RemoveContext(name) => task.remove_context(name),
+            Self::AddProject(name) => task.add_project(name).map(|_| ()),
+            Self::RemoveProject(name) => task.remove_project(name).map(|_| ()),
+            Self::AddContext(name) => task.add_context(name).map(|_| ()),
+            Self::RemoveContext(name) => task.remove_context(name).map(|_| ()),
             Self::Github(n) => {
                 let tag = format!("{}:{n}", link::GITHUB_KEY);
                 if task.raw.split_whitespace().any(|t| t == tag) {
-                    return Ok(false);
+                    return Ok(());
                 }
                 *task = todo::parse_line(&format!("{} {tag}", task.raw.trim_end()))
                     .map_err(TagError::Parse)?;
-                Ok(true)
+                Ok(())
             }
-            Self::CyclePriority => {
-                let next = todo::next_in_cycle(task.priority, priority_presets);
-                if next == task.priority {
-                    return Ok(false);
-                }
-                task.set_priority(next).map_err(TagError::Parse)?;
-                Ok(true)
+            Self::SetDue(date) => {
+                let value =
+                    date.as_deref()
+                        .map(|d| match (todo::split_due(d), task.due_time.as_deref()) {
+                            ((_, None), Some(time)) => todo::join_due(d, Some(time)),
+                            _ => d.to_string(),
+                        });
+                let raw = super::draft_overlay::with_kv(&task.raw, "due", value.as_deref());
+                *task = todo::parse_line(&raw).map_err(TagError::Parse)?;
+                Ok(())
             }
         }
     }
@@ -77,61 +89,56 @@ impl App {
         self.last_change = Some(change);
     }
 
-    /// `.`: replay the last recorded change on the cursor task, or on every
-    /// selected task in Visual mode.
+    /// `.`: replay the last recorded change on the cursor task, or on the
+    /// selection in Visual mode through the same bulk operation the key
+    /// itself runs there.
     pub fn repeat_last(&mut self) {
         let Some(change) = self.last_change.clone() else {
             self.flash("nothing to repeat");
             return;
         };
-        let bulk = self.mode == Mode::Visual && !self.selection.is_empty();
-        match change {
-            Repeatable::ToggleComplete if bulk => self.complete_selected(),
-            Repeatable::Delete if bulk => self.delete_selected(),
-            Repeatable::Edit(edit) if bulk => {
-                let indices: Vec<usize> = self.selection.iter().collect();
-                self.repeat_edit(&edit, &indices, true);
-            }
-            _ => {
-                let Some(abs) = self.cur_abs() else {
-                    return;
-                };
-                match change {
-                    Repeatable::ToggleComplete => self.toggle_complete(abs),
-                    Repeatable::Delete => self.delete(abs),
-                    Repeatable::Edit(edit) => self.repeat_edit(&edit, &[abs], false),
+        if self.bulk_active() {
+            match change {
+                Repeatable::Edit(TaskEdit::AddProject(name) | TaskEdit::RemoveProject(name)) => {
+                    self.toggle_project_on_selected(&name)
                 }
+                Repeatable::Edit(TaskEdit::AddContext(name) | TaskEdit::RemoveContext(name)) => {
+                    self.toggle_context_on_selected(&name)
+                }
+                Repeatable::Edit(TaskEdit::Github(n)) => self.add_github_issue_to_selected(&n),
+                Repeatable::Edit(TaskEdit::SetDue(date)) => {
+                    self.set_due_on_selected(date.as_deref())
+                }
+                Repeatable::CyclePriority => self.cycle_priority_selected(),
+                Repeatable::ToggleComplete => self.complete_selected(),
+                Repeatable::Delete => self.delete_selected(),
             }
+            return;
+        }
+        let Some(abs) = self.cur_abs() else {
+            return;
+        };
+        match change {
+            Repeatable::Edit(edit) => self.repeat_edit(abs, &edit),
+            Repeatable::CyclePriority => self.cycle_priority(abs),
+            Repeatable::ToggleComplete => self.toggle_complete(abs),
+            Repeatable::Delete => self.delete(abs),
         }
     }
 
-    fn repeat_edit(&mut self, edit: &TaskEdit, indices: &[usize], bulk: bool) {
-        let presets = &self.prefs.priority_presets;
-        let outcome = self
-            .store
-            .edit_many(indices, |task| edit.apply(task, presets));
-        if bulk
-            && matches!(
-                outcome,
-                BulkEditOutcome::Done { .. } | BulkEditOutcome::Unchanged
-            )
-        {
-            self.selection.clear();
-            self.mode = Mode::Normal;
-        }
-        match outcome {
-            BulkEditOutcome::Done { changed } if bulk => {
-                self.flash(format!("{} on {changed}", edit.label()));
-                self.recompute_visible();
-                self.clamp_cursor();
+    /// Replay `edit` on the task at `abs` as its own undo step. The change
+    /// stays recorded, so `.` keeps applying it.
+    fn repeat_edit(&mut self, abs: usize, edit: &TaskEdit) {
+        let label = edit.label();
+        match self.store.update_many(&[abs], |t| edit.apply(t)) {
+            BulkUpdateOutcome::Done { .. } => {
+                self.flash(label);
+                self.after_mutation(abs);
             }
-            BulkEditOutcome::Done { .. } => {
-                self.flash(edit.label());
-                self.after_mutation(indices[0]);
-            }
-            BulkEditOutcome::Unchanged => self.flash("nothing changed"),
-            BulkEditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            BulkEditOutcome::Error(e) => self.flash(format!("repeat failed: {e}")),
+            BulkUpdateOutcome::Unchanged => self.flash(format!("{label}  (no changes)")),
+            BulkUpdateOutcome::InvalidName => self.flash("invalid name"),
+            BulkUpdateOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            BulkUpdateOutcome::Error(e) => self.flash_store_error("write failed", e),
         }
     }
 }
@@ -140,9 +147,17 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::test_support::build_app;
+    use crate::app::types::Mode;
 
     fn raws(app: &App) -> Vec<&str> {
         app.tasks().iter().map(|t| t.raw.as_str()).collect()
+    }
+
+    fn select(app: &mut App, indices: &[usize]) {
+        app.mode = Mode::Visual;
+        for &i in indices {
+            app.selection.toggle(i);
+        }
     }
 
     #[test]
@@ -156,22 +171,13 @@ mod tests {
     #[test]
     fn repeats_project_on_another_task() {
         let mut app = build_app("a\nb\n");
-        app.add_project_to_current("work");
+        app.toggle_project_on_current("work");
         app.cursor = 1;
         app.repeat_last();
         assert_eq!(raws(&app), ["a +work", "b +work"]);
         assert_eq!(app.flash_active(), Some("+work"));
         let disk = std::fs::read_to_string(&app.file_path).expect("read todo file");
         assert_eq!(disk, "a +work\nb +work\n");
-    }
-
-    #[test]
-    fn project_already_present_still_records_the_change() {
-        let mut app = build_app("a +work\nb\n");
-        app.add_project_to_current("work");
-        app.cursor = 1;
-        app.repeat_last();
-        assert_eq!(raws(&app), ["a +work", "b +work"]);
     }
 
     #[test]
@@ -182,7 +188,7 @@ mod tests {
         app.cursor = 1;
         app.repeat_last();
         assert_eq!(raws(&app), ["a @phone", "b @phone", "c"]);
-        assert_eq!(app.flash_active(), Some("nothing changed"));
+        assert_eq!(app.flash_active(), Some("@phone  (no changes)"));
         app.cursor = 2;
         app.repeat_last();
         assert_eq!(raws(&app), ["a @phone", "b @phone", "c @phone"]);
@@ -192,6 +198,17 @@ mod tests {
         app.repeat_last();
         assert_eq!(raws(&app), ["a", "b @phone", "c"]);
         assert_eq!(app.flash_active(), Some("removed @phone"));
+    }
+
+    #[test]
+    fn repeats_project_removal_without_toggling_back() {
+        let mut app = build_app("a +work\nb +work\nc\n");
+        app.toggle_project_on_current("work");
+        app.cursor = 1;
+        app.repeat_last();
+        app.cursor = 2;
+        app.repeat_last();
+        assert_eq!(raws(&app), ["a", "b", "c"]);
     }
 
     #[test]
@@ -222,37 +239,81 @@ mod tests {
     }
 
     #[test]
-    fn repeats_across_visual_selection_and_exits_visual() {
-        let mut app = build_app("a\nb\nc\n");
-        app.add_project_to_current("work");
-        app.mode = Mode::Visual;
-        app.selection.toggle(1);
-        app.selection.toggle(2);
+    fn visual_repeat_uses_the_bulk_toggle_rule_and_keeps_visual() {
+        let mut app = build_app("a\nb +work\nc\n");
+        app.toggle_project_on_current("work");
+        // Not every selected task has it: add it to the one missing it.
+        select(&mut app, &[1, 2]);
         app.repeat_last();
         assert_eq!(raws(&app), ["a +work", "b +work", "c +work"]);
-        assert_eq!(app.flash_active(), Some("+work on 2"));
-        assert!(app.selection.is_empty());
-        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.flash_active(), Some("+work  (1 tasks)"));
+        assert_eq!(app.mode, Mode::Visual);
+        assert_eq!(app.selection.len(), 2);
+        // Now all of them have it: the same `.` removes it, like Visual `+`.
+        app.repeat_last();
+        assert_eq!(raws(&app), ["a +work", "b", "c"]);
+    }
+
+    #[test]
+    fn visual_priority_repeat_moves_the_selection_in_lockstep() {
+        let mut app = build_app("a\n(A) b\nc\n");
+        app.cycle_priority(0);
+        select(&mut app, &[1, 2]);
+        app.cursor = 1;
+        app.repeat_last();
+        assert_eq!(raws(&app), ["(A) a", "(B) b", "(B) c"]);
+    }
+
+    #[test]
+    fn bulk_reschedule_is_repeated_on_the_cursor_task_keeping_its_time() {
+        let mut app = build_app("a\nb due:2026-05-01T09:30\nc\n");
+        select(&mut app, &[0]);
+        app.set_due_on_selected(Some("2026-06-01"));
+        app.selection.clear();
+        app.mode = Mode::Normal;
+        // Point the cursor at `b` wherever the sort placed it.
+        app.cursor = app
+            .visible_indices()
+            .iter()
+            .position(|&i| i == 1)
+            .expect("b is visible");
+        app.repeat_last();
+        assert_eq!(
+            raws(&app),
+            ["a due:2026-06-01", "b due:2026-06-01T09:30", "c"]
+        );
+        assert_eq!(app.flash_active(), Some("due:2026-06-01"));
     }
 
     #[test]
     fn repeat_complete_over_selection_completes_each() {
         let mut app = build_app("a\nb\nc\n");
         app.toggle_complete(0);
-        app.mode = Mode::Visual;
-        app.selection.toggle(1);
-        app.selection.toggle(2);
+        select(&mut app, &[1, 2]);
         app.repeat_last();
         assert!(app.tasks().iter().all(|t| t.done));
     }
 
     #[test]
+    fn single_task_repeat_honours_redo_and_track_updated() {
+        let mut app = build_app("a\nb\n");
+        app.store.set_track_updated(true);
+        app.toggle_project_on_current("work");
+        app.cursor = 1;
+        app.repeat_last();
+        let stamp = format!("updated:{}", app.today());
+        assert_eq!(app.tasks()[1].raw, format!("b +work {stamp}"));
+        app.undo();
+        assert_eq!(app.tasks()[1].raw, "b");
+        app.redo();
+        assert_eq!(app.tasks()[1].raw, format!("b +work {stamp}"));
+    }
+
+    #[test]
     fn undo_reverts_a_selection_repeat_in_one_step() {
         let mut app = build_app("a\nb\nc\n");
-        app.add_project_to_current("work");
-        app.mode = Mode::Visual;
-        app.selection.toggle(1);
-        app.selection.toggle(2);
+        app.toggle_project_on_current("work");
+        select(&mut app, &[1, 2]);
         app.repeat_last();
         app.undo();
         assert_eq!(raws(&app), ["a +work", "b", "c"]);

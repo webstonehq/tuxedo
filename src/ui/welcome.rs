@@ -3,6 +3,7 @@
 //! the bundled sample. Key handling lives in `handle_welcome` (main.rs);
 //! `q`/`Esc` quits without creating anything.
 
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -29,18 +30,22 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.dialog_title())
+                    .ink(theme.dialog_title())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" · welcome ", Style::default().fg(theme.dim)),
+            Span::styled(" · welcome ", Style::default().ink(theme.dim)),
         ]))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -51,7 +56,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::from(Span::styled(
         "  no todo.txt in this folder yet".to_string(),
-        Style::default().fg(theme.fg),
+        Style::default().ink(theme.fg),
     )));
     lines.push(Line::raw(""));
     for (k, label) in CHOICES {
@@ -60,14 +65,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled(
                 pad_key(k, 12),
                 Style::default()
-                    .fg(theme.context)
+                    .ink(theme.context)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(label.to_string(), Style::default().fg(theme.fg)),
+            Span::styled(label.to_string(), Style::default().ink(theme.fg)),
         ]));
     }
 
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg));
+    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg));
     frame.render_widget(para, inner);
 }
 

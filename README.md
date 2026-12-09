@@ -792,7 +792,7 @@ sort, or `none`, `priority`, `due`.
 group_by = "priority"
 ```
 
-### Post-commit hooks
+### Pre- and post-commit hooks
 
 Set `hook.after_mutation` to an absolute executable path. Tuxedo runs it
 directly, without a shell, after task files change: once per CLI command
@@ -826,6 +826,42 @@ A hook may rewrite `todo.txt` or `done.txt` (for example, a linter). Tuxedo
 loads the rewritten files right after the hook exits, without the "file
 changed on disk" reload, and undo history is kept: undo reverts your change
 together with the hook's rewrite of it.
+
+Set `hook.before_mutation` to an absolute executable path to check a change
+before it is written. It runs the same way (no shell, same directory, same
+environment, 5 second limit), with `TUXEDO_HOOK_EVENT` naming the pending
+event, before every mutation, including each task merged from the inbox.
+
+```toml
+hook.before_mutation = "/home/me/.config/tuxedo/hooks/guard"
+```
+
+or, as a `[hook]` table next to `after_mutation`:
+
+```toml
+[hook]
+before_mutation = "/home/me/.config/tuxedo/hooks/guard"
+after_mutation = "/home/me/.config/tuxedo/hooks/after"
+```
+
+Its stdin is the affected task lines as they are before the change, one per
+line: the lines being completed, deleted, edited or archived, the new line for
+a create, and the lines an undo or redo would change. Exit `0` lets the change
+proceed. Any other exit, a hook that cannot start, or one killed at the time
+limit vetoes it: nothing is written and no undo step is recorded; a vetoed
+undo or redo stays available to retry. The TUI shows `blocked by hook: `
+followed by the first line the hook wrote to stderr; a CLI command prints the
+same to stderr and exits with status `1`.
+Vetoed inbox captures are dropped. For example, to refuse deleting tasks
+tagged `lock:yes`:
+
+```sh
+#!/bin/sh
+if [ "$TUXEDO_HOOK_EVENT" = delete ] && grep -q 'lock:yes'; then
+  echo "task is locked" >&2
+  exit 1
+fi
+```
 
 Saved searches (created with `fs`) are written one per line as
 `filter.<name> = "<query>"`, where `<query>` is the `/`-search needle. They

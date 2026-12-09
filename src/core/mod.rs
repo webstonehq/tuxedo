@@ -172,6 +172,33 @@ impl Store {
         true
     }
 
+    /// Ask the `before_mutation` hook whether `event` may be written. `lines`
+    /// are the affected task lines as they are before the change (for a
+    /// create, the new lines); they are fed to the hook one per line. Must be
+    /// called before any in-memory change or undo snapshot, so a veto leaves
+    /// nothing to roll back.
+    pub(crate) fn pre_commit<'a>(
+        &self,
+        event: HookEvent,
+        lines: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), StoreError> {
+        let Some(script) = &self.hooks.before_mutation else {
+            return Ok(());
+        };
+        let Some(context) = hook_context(&self.file_path, self.archive.path()) else {
+            return Err(StoreError::Vetoed(format!(
+                "could not start {}",
+                script.display()
+            )));
+        };
+        let mut stdin = String::new();
+        for line in lines {
+            stdin.push_str(line);
+            stdin.push('\n');
+        }
+        hooks::run_before(event, script, &context, stdin).map_err(StoreError::Vetoed)
+    }
+
     /// Note a committed mutation for the next [`Store::run_pending_hook`].
     /// When several mutations commit before it runs, the hook receives the
     /// latest one's event.
@@ -238,6 +265,21 @@ mod hook_tests {
         let mut store = Store::open_sync(todo, body.into(), "2026-05-06".into());
         store.set_hooks(HookConfig {
             after_mutation: Some(script),
+            ..Default::default()
+        });
+        (store, dir)
+    }
+
+    /// Store over `body` with only a `before_mutation` hook.
+    fn store_with_guard(body: &str, script_body: &str) -> (Store, PathBuf) {
+        let dir = test_dir("guard");
+        let todo = dir.join("todo.txt");
+        std::fs::write(&todo, body).unwrap();
+        let script = write_test_script(&dir, script_body);
+        let mut store = Store::open_sync(todo, body.into(), "2026-05-06".into());
+        store.set_hooks(HookConfig {
+            before_mutation: Some(script),
+            ..Default::default()
         });
         (store, dir)
     }
@@ -313,6 +355,100 @@ mod hook_tests {
             std::fs::read_to_string(dir.join("events")).unwrap(),
             "complete\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vetoing_guard_blocks_create_delete_and_complete() {
+        let (mut store, dir) = store_with_guard(
+            "a lock:yes\nb\n",
+            "echo \"$TUXEDO_HOOK_EVENT\" >> \"$TUXEDO_ROOT/events\"\ncat >> \"$TUXEDO_ROOT/stdin\"\necho 'task is locked' >&2\nexit 1",
+        );
+        let todo = dir.join("todo.txt");
+        let vetoed = |e: &StoreError| matches!(e, StoreError::Vetoed(r) if r == "task is locked");
+
+        assert!(matches!(&store.add_finalized("c"), AddOutcome::Error(e) if vetoed(e)));
+        assert!(matches!(&store.delete(0), DeleteOutcome::Error(e) if vetoed(e)));
+        assert!(matches!(&store.toggle_complete(1), CompleteOutcome::Error(e) if vetoed(e)));
+        assert!(matches!(
+            &store.delete_many(&[0, 1]),
+            BulkDeleteOutcome::Error(e) if vetoed(e)
+        ));
+
+        assert_eq!(raws(&store), ["a lock:yes", "b"]);
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a lock:yes\nb\n");
+        assert!(
+            matches!(store.undo(), UndoOutcome::Nothing),
+            "no undo entry"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events")).unwrap(),
+            "create\ndelete\ncomplete\ndelete\n"
+        );
+        // Before-state lines; for create, the new line (finalize prefixes the
+        // creation date).
+        assert_eq!(
+            std::fs::read_to_string(dir.join("stdin")).unwrap(),
+            "2026-05-06 c\na lock:yes\nb\nb\na lock:yes\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_can_veto_by_tag_and_allow_the_rest() {
+        let (mut store, dir) = store_with_guard(
+            "a lock:yes\nb\n",
+            "if grep -q 'lock:yes'; then echo locked >&2; exit 1; fi",
+        );
+
+        assert!(matches!(
+            store.delete(0),
+            DeleteOutcome::Error(StoreError::Vetoed(_))
+        ));
+        assert!(matches!(store.delete(1), DeleteOutcome::Deleted { abs: 1 }));
+        assert_eq!(raws(&store), ["a lock:yes"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("todo.txt")).unwrap(),
+            "a lock:yes\n"
+        );
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a lock:yes", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_runs_for_redo_and_a_veto_keeps_the_redo_step() {
+        let (mut store, dir) = store_with_guard(
+            "a\nb\n",
+            "echo \"$TUXEDO_HOOK_EVENT\" >> \"$TUXEDO_ROOT/events\"\ncat > \"$TUXEDO_ROOT/stdin\"\nif [ -e \"$TUXEDO_ROOT/deny\" ]; then echo 'no redo' >&2; exit 1; fi",
+        );
+        let todo = dir.join("todo.txt");
+        assert!(matches!(store.delete(1), DeleteOutcome::Deleted { .. }));
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a", "b"]);
+
+        std::fs::write(dir.join("deny"), "").unwrap();
+        assert!(matches!(
+            store.redo(),
+            UndoOutcome::Error(StoreError::Vetoed(r)) if r == "no redo"
+        ));
+        // Nothing written, and both stacks are as they were.
+        assert_eq!(raws(&store), ["a", "b"]);
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a\nb\n");
+        assert_eq!(store.history.redo_len(), 1);
+        assert!(store.history.is_empty());
+        // The hook saw the redo and the line it would remove.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events")).unwrap(),
+            "delete\nundo\nredo\n"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("stdin")).unwrap(), "b\n");
+
+        // Once allowed, the kept step redoes normally.
+        std::fs::remove_file(dir.join("deny")).unwrap();
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a"]);
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

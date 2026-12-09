@@ -18,6 +18,8 @@ pub enum StoreError {
     Parse(ParseError),
     /// A `+project` / `@context` mutation was rejected.
     Tag(TagError),
+    /// The `before_mutation` hook vetoed the change; carries its reason.
+    Vetoed(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -27,6 +29,7 @@ impl std::fmt::Display for StoreError {
             StoreError::ArchiveIo(e) => write!(f, "done.txt: {e}"),
             StoreError::Parse(e) => write!(f, "{e}"),
             StoreError::Tag(e) => write!(f, "{e}"),
+            StoreError::Vetoed(reason) => write!(f, "blocked by hook: {reason}"),
         }
     }
 }

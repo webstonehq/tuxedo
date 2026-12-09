@@ -153,6 +153,22 @@ impl Store {
                 }
             }
         }
+        let event = match dir {
+            Direction::Undo => HookEvent::Undo,
+            Direction::Redo => HookEvent::Redo,
+        };
+        // The lines the replay removes or rewrites, as they are now.
+        let changed = self
+            .tasks
+            .iter()
+            .filter(|t| !tasks.iter().any(|s| s.raw == t.raw))
+            .map(|t| t.raw.as_str());
+        if let Err(e) = self.pre_commit(event, changed) {
+            // Vetoed: the step goes back where it came from, so neither the
+            // undo nor the redo stack changes.
+            self.history.source(dir).push_back(Step { tasks, done });
+            return UndoOutcome::Error(e);
+        }
         let current = std::mem::replace(&mut self.tasks, tasks);
         if let Err(e) = self.write_undo(done.as_ref(), &current) {
             let tasks = std::mem::replace(&mut self.tasks, current);
@@ -167,10 +183,7 @@ impl Store {
             }),
         };
         push_bounded(self.history.target(dir), inverse);
-        self.post_commit(match dir {
-            Direction::Undo => HookEvent::Undo,
-            Direction::Redo => HookEvent::Redo,
-        });
+        self.post_commit(event);
         UndoOutcome::Undone
     }
 

@@ -341,6 +341,9 @@ fn apply(c: &mut Config, k: &str, v: &str) {
 fn apply_entry(c: &mut Config, section: &str, name: &str, v: &str) {
     let name = name.trim();
     match section {
+        "hook" if name == "before_mutation" => {
+            c.hooks.before_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+        }
         "hook" if name == "after_mutation" => {
             c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
         }
@@ -381,6 +384,13 @@ fn serialize(c: &Config) -> String {
 /// doesn't know left alone. New keys are appended in a fixed order.
 fn write_into(c: &Config, doc: &mut DocumentMut) {
     let root = doc.as_table_mut();
+    let before_mutation = c.hooks.before_mutation.as_ref();
+    set_in(
+        root,
+        "hook",
+        "before_mutation",
+        before_mutation.map(|p| string(&p.to_string_lossy())),
+    );
     let after_mutation = c.hooks.after_mutation.as_ref();
     set_in(
         root,
@@ -651,6 +661,7 @@ mod tests {
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
+                before_mutation: Some("/opt/tuxedo/hooks/guard".into()),
                 after_mutation: Some("/opt/tuxedo/hooks/mutation".into()),
             },
             theme: Some("Nord".into()),
@@ -959,6 +970,7 @@ mod tests {
 
         let written = Config {
             hooks: HookConfig {
+                before_mutation: Some("/tmp/tuxedo-guard".into()),
                 after_mutation: Some("/tmp/tuxedo-all-hook".into()),
             },
             theme: Some("Dawn".into()),
@@ -1000,6 +1012,10 @@ mod tests {
             parse("hook.after_mutation = \"\"\n").hooks.after_mutation,
             None
         );
+        assert_eq!(
+            parse("hook.before_mutation = \"\"\n").hooks.before_mutation,
+            None
+        );
     }
 
     fn temp_config(label: &str) -> PathBuf {
@@ -1032,6 +1048,7 @@ future_option = { nested = [1, 2] }
 
 [hook]
 after_mutation = "/bin/hook"
+before_mutation = "/bin/guard"
 
 [filter]
 weekly = "report" # trailing comment
@@ -1063,6 +1080,7 @@ weekly = "report" # trailing comment
             )]
         );
         assert_eq!(c.hooks.after_mutation, Some(PathBuf::from("/bin/hook")));
+        assert_eq!(c.hooks.before_mutation, Some(PathBuf::from("/bin/guard")));
         assert_eq!(
             c.filters,
             vec![
@@ -1081,6 +1099,7 @@ weekly = "report" # trailing comment
             "filter.weekly = due:today +work",
             "link.github = https://github.com/o/r/issues/{}",
             "hook.after_mutation = /opt/tuxedo/hook",
+            "hook.before_mutation = /opt/tuxedo/guard",
         ] {
             assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
         }
@@ -1113,6 +1132,12 @@ weekly = "report" # trailing comment
                 .after_mutation,
             Some(PathBuf::from("/opt/tuxedo/hook"))
         );
+        assert_eq!(
+            parse("hook.before_mutation = /opt/tuxedo/guard\n")
+                .hooks
+                .before_mutation,
+            Some(PathBuf::from("/opt/tuxedo/guard"))
+        );
         // One bare value sends the whole file through the legacy reader;
         // its valid lines still load.
         let c = parse("show_left = false\ntheme = Muted Slate\n");
@@ -1134,6 +1159,7 @@ filter.weekly = due:today +work
 filter.my list = say \"hi\"
 link.github = https://github.com/o/r/issues/{}
 hook.after_mutation = /opt/tuxedo/hook
+hook.before_mutation = /opt/tuxedo/guard
 share_port = 18080
 search_parent_dirs = true
 color_mode = 256
@@ -1144,6 +1170,10 @@ color_mode = 256
         assert_eq!(loaded.filters.len(), 2);
         assert_eq!(loaded.search_parent_dirs, Some(true));
         assert_eq!(loaded.color_mode, Some(ColorMode::Ansi256));
+        assert_eq!(
+            loaded.hooks.before_mutation,
+            Some(PathBuf::from("/opt/tuxedo/guard"))
+        );
 
         loaded.save_to(&path).expect("save");
         let body = fs::read_to_string(&path).expect("read back");
@@ -1154,6 +1184,10 @@ color_mode = 256
         );
         assert!(body.contains("search_parent_dirs = true\n"), "{body}");
         assert!(body.contains("color_mode = \"256\"\n"), "{body}");
+        assert!(
+            body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
+            "{body}"
+        );
         assert_eq!(Config::load_from(&path), loaded);
 
         // Saving the migrated file again is a no-op.
@@ -1218,11 +1252,12 @@ nested = { a = 1 }
         let path = temp_config("remove");
         fs::write(
             &path,
-            "hook.after_mutation = \"/bin/h\"\nhook.later = 1\nlink.gh = \"https://h/{}\"\nmouse = false\ncolor_mode = \"256\"\nsearch_parent_dirs = true\n",
+            "hook.after_mutation = \"/bin/h\"\nhook.before_mutation = \"/bin/g\"\nhook.later = 1\nlink.gh = \"https://h/{}\"\nmouse = false\ncolor_mode = \"256\"\nsearch_parent_dirs = true\n",
         )
         .expect("write");
         let mut c = Config::load_from(&path);
         c.hooks.after_mutation = None;
+        c.hooks.before_mutation = None;
         c.link_templates.clear();
         c.mouse = None;
         c.color_mode = None;
@@ -1232,6 +1267,34 @@ nested = { a = 1 }
         assert_eq!(
             fs::read_to_string(&path).expect("read back"),
             "hook.later = 1\n"
+        );
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn before_mutation_hook_writes_into_a_hook_table() {
+        let path = temp_config("hook-table");
+        fs::write(
+            &path,
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\n",
+        )
+        .expect("write");
+        let mut c = Config::load_from(&path);
+        assert_eq!(c.hooks.after_mutation, Some(PathBuf::from("/bin/a")));
+        c.hooks.before_mutation = Some("/bin/g".into());
+        c.save_to(&path).expect("save");
+        // The new key joins the existing `[hook]` table.
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\nbefore_mutation = \"/bin/g\"\n"
+        );
+        assert_eq!(Config::load_from(&path), c);
+
+        c.hooks.before_mutation = None;
+        c.save_to(&path).expect("save again");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\n"
         );
         let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
     }

@@ -48,7 +48,7 @@ impl App {
             }
             CompleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             CompleteOutcome::OutOfRange => {}
-            CompleteOutcome::Error(e) => self.flash(format!("complete failed: {e}")),
+            CompleteOutcome::Error(e) => self.flash_store_error("complete failed", e),
         }
     }
 
@@ -66,7 +66,7 @@ impl App {
             PriorityOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             PriorityOutcome::OutOfRange => {}
             PriorityOutcome::TaskDone => self.flash("press x to reactivate first"),
-            PriorityOutcome::Error(e) => self.flash(format!("priority failed: {e}")),
+            PriorityOutcome::Error(e) => self.flash_store_error("priority failed", e),
         }
     }
 
@@ -162,7 +162,7 @@ impl App {
             }
             MoveOutcome::Unchanged | MoveOutcome::OutOfRange => {}
             MoveOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            MoveOutcome::Error(e) => self.flash(format!("reorder failed: {e}")),
+            MoveOutcome::Error(e) => self.flash_store_error("reorder failed", e),
         }
     }
 
@@ -176,7 +176,7 @@ impl App {
             }
             DeleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             DeleteOutcome::OutOfRange => {}
-            DeleteOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            DeleteOutcome::Error(e) => self.flash_store_error("write failed", e),
         }
     }
 
@@ -223,7 +223,7 @@ impl App {
                 AddOutcome::Invalid
             }
             CoreAdd::Error(e) => {
-                self.flash(format!("invalid: {e}"));
+                self.flash_store_error("invalid", e);
                 AddOutcome::Invalid
             }
         }
@@ -242,7 +242,7 @@ impl App {
             // Empty draft / vanished index: quiet no-op, as before.
             EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
             EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            EditOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            EditOutcome::Error(e) => self.flash_store_error("invalid", e),
         }
     }
 
@@ -259,7 +259,7 @@ impl App {
                 EditOutcome::Empty => self.flash("task text cannot be empty"),
                 EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
                 EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-                EditOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+                EditOutcome::Error(e) => self.flash_store_error("invalid", e),
             },
             Ok(None) => self.flash("no changes"),
             Err(e) => self.flash(format!("{e:#}")),
@@ -282,7 +282,7 @@ impl App {
             TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
             TagOutcome::InvalidName => self.flash("invalid project name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            TagOutcome::Error(e) => self.flash_store_error("invalid", e),
         }
     }
 
@@ -304,7 +304,7 @@ impl App {
                 self.after_mutation(abs);
             }
             EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            EditOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            EditOutcome::Error(e) => self.flash_store_error("write failed", e),
             EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
         }
     }
@@ -325,7 +325,7 @@ impl App {
             RenameOutcome::NothingToRename | RenameOutcome::Unchanged => {}
             RenameOutcome::InvalidName => self.flash("invalid project name"),
             RenameOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            RenameOutcome::Error(e) => self.flash(format!("rename failed: {e}")),
+            RenameOutcome::Error(e) => self.flash_store_error("rename failed", e),
         }
     }
 
@@ -344,7 +344,7 @@ impl App {
             RenameOutcome::NothingToRename | RenameOutcome::Unchanged => {}
             RenameOutcome::InvalidName => self.flash("invalid context name"),
             RenameOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            RenameOutcome::Error(e) => self.flash(format!("rename failed: {e}")),
+            RenameOutcome::Error(e) => self.flash_store_error("rename failed", e),
         }
     }
 
@@ -364,7 +364,7 @@ impl App {
             TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
             TagOutcome::InvalidName => self.flash("invalid context name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            TagOutcome::Error(e) => self.flash_store_error("invalid", e),
         }
     }
 
@@ -391,7 +391,7 @@ impl App {
                     return;
                 }
                 EditOutcome::Error(e) => {
-                    self.flash(format!("note link failed: {e}"));
+                    self.flash_store_error("note link failed", e);
                     return;
                 }
                 EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => return,
@@ -471,7 +471,7 @@ impl App {
                 self.recompute_visible();
                 self.flash("done.txt changed on disk — reloaded, undo history cleared");
             }
-            UndoOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            UndoOutcome::Error(e) => self.flash_store_error("write failed", e),
         }
     }
 
@@ -491,7 +491,7 @@ impl App {
             }
             ArchiveOutcome::Nothing => self.flash("nothing to archive"),
             ArchiveOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            ArchiveOutcome::Error(e) => self.flash(format!("archive failed: {e}")),
+            ArchiveOutcome::Error(e) => self.flash_store_error("archive failed", e),
         }
     }
 
@@ -511,7 +511,7 @@ impl App {
                 self.recompute_visible();
                 self.clamp_cursor();
             }
-            UnarchiveOutcome::Error(e) => self.flash(format!("unarchive failed: {e}")),
+            UnarchiveOutcome::Error(e) => self.flash_store_error("unarchive failed", e),
         }
     }
 
@@ -529,7 +529,7 @@ impl App {
                 self.recompute_visible();
                 self.clamp_cursor();
             }
-            ArchiveDeleteOutcome::Error(e) => self.flash(format!("delete failed: {e}")),
+            ArchiveDeleteOutcome::Error(e) => self.flash_store_error("delete failed", e),
         }
     }
 

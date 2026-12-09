@@ -331,6 +331,33 @@ impl KeyBindings {
         self.effective_keys(action).join(" / ")
     }
 
+    /// Second keys that complete a chord while `leader` is armed, as
+    /// `(key label, action)` in binding order. Each candidate is replayed
+    /// from the armed state through `resolve_action`, so chords shadowed by
+    /// a custom binding drop out and a rebound chord reports its new action.
+    pub fn chord_continuations(&self, leader: char) -> Vec<(String, Action)> {
+        let defaults = NORMAL_DEFAULTS
+            .iter()
+            .filter_map(|(text, action)| default_binding(*action, text));
+        let mut out: Vec<(String, Action)> = Vec::new();
+        for binding in defaults.chain(self.normal.iter().cloned()) {
+            let Some(second) = &binding.second else {
+                continue;
+            };
+            if binding.first.leader_char() != Some(leader) {
+                continue;
+            }
+            let mut chord = Chord::default();
+            chord.arm(leader);
+            let resolved = self.resolve_action(second.event(), &mut chord, &mut Count::default());
+            let key = second.label();
+            if resolved == Some(binding.action) && !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, binding.action));
+            }
+        }
+        out
+    }
+
     /// Reachable keys inside the recurrence overlay's separate namespace.
     pub fn effective_recurrence_keys(&self, action: RecAction) -> Vec<String> {
         let defaults = RECURRENCE_DEFAULTS
@@ -1143,6 +1170,74 @@ mod tests {
         assert_eq!(
             bindings.resolve_recurrence(key('n')),
             Some(RecAction::FocusNext)
+        );
+    }
+
+    fn owned(items: &[(&str, Action)]) -> Vec<(String, Action)> {
+        items
+            .iter()
+            .map(|(key, action)| (key.to_string(), *action))
+            .collect()
+    }
+
+    #[test]
+    fn builtin_f_prefix_lists_every_f_chord() {
+        let bindings = KeyBindings::default();
+        assert_eq!(
+            bindings.chord_continuations('f'),
+            owned(&[
+                ("p", Action::PickProject),
+                ("c", Action::PickContext),
+                ("f", Action::PickSavedFilter),
+                ("s", Action::SaveCurrentFilter),
+                ("g", Action::PickGrouping),
+            ])
+        );
+        assert_eq!(
+            bindings.chord_continuations('y'),
+            owned(&[("y", Action::CopyLine), ("b", Action::CopyBody)])
+        );
+        assert!(bindings.chord_continuations('q').is_empty());
+    }
+
+    #[test]
+    fn custom_prefix_lists_its_chords() {
+        let bindings = KeyBindings::parse(
+            r#"
+            [normal]
+            pick_project = "mp"
+            undo = ["mu", "m Ctrl-z"]
+            "#,
+        );
+        assert_eq!(
+            bindings.chord_continuations('m'),
+            owned(&[
+                ("p", Action::PickProject),
+                ("u", Action::Undo),
+                ("Ctrl-z", Action::Undo),
+            ])
+        );
+    }
+
+    #[test]
+    fn shadowed_chords_are_excluded_and_rebound_chords_relabelled() {
+        // A custom single `p` shadows `fp`; a custom `fc` replaces the
+        // built-in context picker, and its `f` re-arms the leader, which
+        // shadows `ff`.
+        let bindings = KeyBindings::parse(
+            r#"
+            [normal]
+            open_help = "p"
+            undo = "fc"
+            "#,
+        );
+        assert_eq!(
+            bindings.chord_continuations('f'),
+            owned(&[
+                ("s", Action::SaveCurrentFilter),
+                ("g", Action::PickGrouping),
+                ("c", Action::Undo),
+            ])
         );
     }
 }

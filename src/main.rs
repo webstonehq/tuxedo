@@ -1505,6 +1505,10 @@ fn apply_action(app: &mut App, action: Action) {
 
 fn handle_normal(app: &mut App, key: KeyEvent) {
     if let Some(action) = resolve_normal_key(app, key) {
+        // A resolved key either completed the pending chord or cancelled it
+        // (e.g. `f` then Esc), so the prefix and its key hints go away.
+        // `ArmF` re-arms `f` in `apply_action`.
+        app.chord.clear();
         apply_action(app, action);
         // A count applies only to the action it prefixes (e.g. `3x` must
         // not leave a pending 3 for a later `j`).
@@ -1991,6 +1995,17 @@ mod tests {
         assert_eq!(resolve(&mut app, key('y')), None);
         // 'b' after armed 'y' copies the body.
         assert_eq!(resolve(&mut app, key('b')), Some(Action::CopyBody));
+    }
+
+    #[test]
+    fn esc_cancels_a_pending_chord() {
+        let mut app = build_app();
+        handle_normal(&mut app, key('f'));
+        assert_eq!(app.chord.active(), Some('f'));
+        handle_normal(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.chord.active(), None);
+        // A cancelled leader no longer turns a later `p` into `fp`.
+        assert_eq!(resolve(&mut app, key('p')), Some(Action::CyclePriority));
     }
 
     #[test]

@@ -277,8 +277,21 @@ shown` footer, matching todo.txt-cli.
 - `--json` — emit machine-readable JSON instead of text. `list`-style commands
   print an array of task objects; mutating commands print a result object.
   No prompts or footers are written in this mode.
+- `-c`, `--color` / `-p`, `--plain` — force colored or plain listings (the
+  last one given wins).
 
 Global flags may appear before the subcommand (`tuxedo -f del 3`).
+
+**Colors:** when stdout is a terminal, `list`, `listall`, `listpri`,
+`listproj`, and `listcon` highlight their output like the TUI: lines take
+their priority's color, done tasks are dimmed, and `+projects`, `@contexts`,
+`key:value` metadata, and overdue / due-today `due:` dates stand out. Footers
+and the text itself are unchanged. Output is plain when piped, with `--json`,
+with `-p`, with `TODOTXT_PLAIN=1`, or when `NO_COLOR` is set; `TODOTXT_PLAIN=0`
+forces color like `-c`. todo.txt-cli's color variables override the defaults
+(`PRI_A`…`PRI_Z`, `PRI_X`, `COLOR_DONE`, `COLOR_PROJECT`, `COLOR_CONTEXT`,
+`COLOR_DATE`, `COLOR_NUMBER`, `COLOR_META`), written in its notation, e.g.
+`export PRI_A='\033[1;31m'`; an empty value turns that highlight off.
 
 **Differences from todo.txt-cli:** `do` marks a task complete but does **not**
 auto-archive it — completed tasks stay in the file until you run `archive` (or

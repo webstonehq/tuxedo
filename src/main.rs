@@ -1233,6 +1233,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::ToggleShowFuture
             | Action::ToggleShowBlocked
             | Action::Undo
+            | Action::Redo
             | Action::BeginPromptGithub => {
                 app.flash("read-only in archive");
                 return;
@@ -1348,6 +1349,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.draft_clear();
         }
         Action::Undo => app.undo(),
+        Action::Redo => app.redo(),
         Action::ToggleVisual => {
             app.mode = if app.mode == Mode::Visual {
                 Mode::Normal

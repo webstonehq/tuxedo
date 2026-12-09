@@ -34,6 +34,23 @@ impl DoneUndo {
 #[derive(Debug, Default, Clone)]
 pub struct History {
     stack: VecDeque<Step>,
+    /// Steps taken back by undo, newest last. Any new mutation clears it.
+    redo: VecDeque<Step>,
+}
+
+/// Which stack a step is taken from: undo replays `History::stack` and
+/// records the inverse on `redo`; redo does the opposite.
+#[derive(Debug, Clone, Copy)]
+enum Direction {
+    Undo,
+    Redo,
+}
+
+fn push_bounded(stack: &mut VecDeque<Step>, step: Step) {
+    if stack.len() >= UNDO_LIMIT {
+        stack.pop_front();
+    }
+    stack.push_back(step);
 }
 
 impl History {
@@ -41,11 +58,10 @@ impl History {
         self.push_step(Step { tasks, done: None });
     }
 
+    /// Record a new mutation; it invalidates anything that could be redone.
     fn push_step(&mut self, step: Step) {
-        if self.stack.len() >= UNDO_LIMIT {
-            self.stack.pop_front();
-        }
-        self.stack.push_back(step);
+        self.redo.clear();
+        push_bounded(&mut self.stack, step);
     }
 
     pub fn pop(&mut self) -> Option<Step> {
@@ -54,6 +70,25 @@ impl History {
 
     pub fn clear(&mut self) {
         self.stack.clear();
+        self.redo.clear();
+    }
+
+    fn source(&mut self, dir: Direction) -> &mut VecDeque<Step> {
+        match dir {
+            Direction::Undo => &mut self.stack,
+            Direction::Redo => &mut self.redo,
+        }
+    }
+
+    fn target(&mut self, dir: Direction) -> &mut VecDeque<Step> {
+        match dir {
+            Direction::Undo => &mut self.redo,
+            Direction::Redo => &mut self.stack,
+        }
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.redo.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -80,11 +115,24 @@ impl Store {
     }
 
     pub fn undo(&mut self) -> UndoOutcome {
+        self.replay(Direction::Undo)
+    }
+
+    /// Re-apply the step most recently taken back by [`Store::undo`].
+    /// Same reconcile and `done.txt` policy as undo.
+    pub fn redo(&mut self) -> UndoOutcome {
+        self.replay(Direction::Redo)
+    }
+
+    /// Pop a step from `dir`'s stack, restore it, and record its inverse
+    /// (the tasks it replaced, `done.txt` before/after swapped) on the
+    /// opposite stack.
+    fn replay(&mut self, dir: Direction) -> UndoOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
             other => return UndoOutcome::Aborted(other),
         }
-        let Some(Step { tasks, done }) = self.history.pop() else {
+        let Some(Step { tasks, done }) = self.history.source(dir).pop_back() else {
             return UndoOutcome::Nothing;
         };
         if let Some(d) = &done {
@@ -100,7 +148,7 @@ impl Store {
                     return UndoOutcome::DoneChanged;
                 }
                 Err(e) => {
-                    self.history.push_step(Step { tasks, done });
+                    self.history.source(dir).push_back(Step { tasks, done });
                     return UndoOutcome::Error(StoreError::ArchiveIo(e));
                 }
             }
@@ -108,10 +156,21 @@ impl Store {
         let current = std::mem::replace(&mut self.tasks, tasks);
         if let Err(e) = self.write_undo(done.as_ref(), &current) {
             let tasks = std::mem::replace(&mut self.tasks, current);
-            self.history.push_step(Step { tasks, done });
+            self.history.source(dir).push_back(Step { tasks, done });
             return UndoOutcome::Error(e);
         }
-        self.post_commit(HookEvent::Undo);
+        let inverse = Step {
+            tasks: current,
+            done: done.map(|d| DoneUndo {
+                before: d.after,
+                after: d.before,
+            }),
+        };
+        push_bounded(self.history.target(dir), inverse);
+        self.post_commit(match dir {
+            Direction::Undo => HookEvent::Undo,
+            Direction::Redo => HookEvent::Redo,
+        });
         UndoOutcome::Undone
     }
 
@@ -164,6 +223,42 @@ mod tests {
             store.push_history();
         }
         assert_eq!(store.history.len(), UNDO_LIMIT);
+    }
+
+    fn raws(store: &Store) -> Vec<&str> {
+        store.tasks().iter().map(|t| t.raw.as_str()).collect()
+    }
+
+    #[test]
+    fn redo_reapplies_undone_steps_in_order() {
+        let mut store = build_store("a\n");
+        store.add_line("b");
+        store.add_line("c");
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a"]);
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a", "2026-05-06 b"]);
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a", "2026-05-06 b", "2026-05-06 c"]);
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            "a\n2026-05-06 b\n2026-05-06 c\n"
+        );
+        assert!(matches!(store.redo(), UndoOutcome::Nothing));
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a", "2026-05-06 b"]);
+    }
+
+    #[test]
+    fn new_mutation_clears_redo() {
+        let mut store = build_store("a\n");
+        store.add_line("b");
+        store.undo();
+        assert_eq!(store.history.redo_len(), 1);
+        store.add_line("c");
+        assert!(matches!(store.redo(), UndoOutcome::Nothing));
+        assert_eq!(raws(&store), ["a", "2026-05-06 c"]);
     }
 
     #[test]

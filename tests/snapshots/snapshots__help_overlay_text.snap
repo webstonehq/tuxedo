@@ -21,7 +21,7 @@ expression: buffer_to_text(&buf)
      │    c                 add/remove context        D                 cycle density         │     
      │    + / #             add project / issue       L                 toggle line numbers   │     
      │    yy / yb           copy line / body                                                  │     
-     │    u                 undo                    SYSTEM                                    │     
+     │    u / Ctrl-r        undo / redo             SYSTEM                                    │     
      │                                                :, Ctrl-p         command palette       │     
      │  RECURRENCE (rec:)                             s                 share capture QR      │     
      │    j, Tab / k        next / prev field         Ctrl-o            open URL / link: tag  │     

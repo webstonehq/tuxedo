@@ -14,6 +14,7 @@ pub enum HookEvent {
     Delete,
     Uncomplete,
     Undo,
+    Redo,
     Unarchive,
 }
 
@@ -27,6 +28,7 @@ impl HookEvent {
             Self::Delete => "delete",
             Self::Uncomplete => "uncomplete",
             Self::Undo => "undo",
+            Self::Redo => "redo",
             Self::Unarchive => "unarchive",
         }
     }

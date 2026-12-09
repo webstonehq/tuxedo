@@ -77,6 +77,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::Undo,
     },
     PaletteEntry {
+        label: "redo",
+        action: Action::Redo,
+    },
+    PaletteEntry {
         label: "cursor down",
         action: Action::CursorDown,
     },
@@ -511,6 +515,7 @@ mod tests {
             Action::OpenSettings,
             Action::OpenCommandPalette,
             Action::Undo,
+            Action::Redo,
             Action::ToggleVisual,
             Action::ToggleSelected,
             Action::GoList,

@@ -165,6 +165,7 @@ impl KeyBindings {
                 KeyCode::Char('u') => Some(Action::HalfPageUp),
                 KeyCode::Char('p') => Some(Action::OpenCommandPalette),
                 KeyCode::Char('o') => Some(Action::OpenLink),
+                KeyCode::Char('r') => Some(Action::Redo),
                 _ => None,
             };
         }
@@ -414,6 +415,7 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     (":", Action::OpenCommandPalette),
     ("Ctrl-p", Action::OpenCommandPalette),
     ("u", Action::Undo),
+    ("Ctrl-r", Action::Redo),
     ("v", Action::ToggleVisual),
     ("Space", Action::ToggleSelected),
     ("l", Action::GoList),

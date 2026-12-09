@@ -1233,6 +1233,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::ToggleShowFuture
             | Action::ToggleShowBlocked
             | Action::Undo
+            | Action::RepeatLast
             | Action::BeginPromptGithub => {
                 app.flash("read-only in archive");
                 return;
@@ -1348,6 +1349,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.draft_clear();
         }
         Action::Undo => app.undo(),
+        Action::RepeatLast => app.repeat_last(),
         Action::ToggleVisual => {
             app.mode = if app.mode == Mode::Visual {
                 Mode::Normal
@@ -1860,6 +1862,30 @@ mod tests {
         handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Normal);
         assert_eq!(app.cur_task().map(|t| t.raw.as_str()), Some("a github:17"));
+    }
+
+    #[test]
+    fn dot_repeats_project_prompt_on_next_task() {
+        let mut app = build_app();
+        assert_eq!(resolve(&mut app, key('.')), Some(Action::RepeatLast));
+        handle_key(&mut app, key('+'));
+        for c in "work".chars() {
+            handle_key(&mut app, key(c));
+        }
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('.'));
+        assert_eq!(task_lines(&app), ["a +work", "b +work", "c"]);
+        assert_eq!(app.flash_active(), Some("+work"));
+    }
+
+    #[test]
+    fn dot_is_read_only_in_archive() {
+        let mut app = build_app();
+        handle_key(&mut app, key('x'));
+        handle_key(&mut app, key('a'));
+        handle_key(&mut app, key('.'));
+        assert_eq!(app.flash_active(), Some("read-only in archive"));
     }
 
     #[test]

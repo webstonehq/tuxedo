@@ -1,12 +1,12 @@
 use super::Store;
 use super::outcome::{
-    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, CompleteOutcome, DeleteOutcome,
-    EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
+    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, BulkEditOutcome, CompleteOutcome,
+    DeleteOutcome, EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
 };
 use crate::core::outcome::RenameOutcome;
 use crate::hooks::HookEvent;
 use crate::recurrence::{self, RecSpec};
-use crate::todo::{self, TagError};
+use crate::todo::{self, TagError, Task};
 
 impl Store {
     pub fn toggle_complete(&mut self, abs: usize) -> CompleteOutcome {
@@ -498,6 +498,48 @@ impl Store {
         match self.persist_with_hook(HookEvent::Delete) {
             Ok(()) => BulkDeleteOutcome::Done { deleted },
             Err(e) => BulkDeleteOutcome::Error(e),
+        }
+    }
+
+    /// Apply `edit` to each task in `indices` and persist once, as a single
+    /// undo step. `edit` returns `Ok(true)` when it changed the task; when
+    /// no task changed nothing is written. Out-of-range indices are skipped.
+    pub fn edit_many(
+        &mut self,
+        indices: &[usize],
+        mut edit: impl FnMut(&mut Task) -> Result<bool, TagError>,
+    ) -> BulkEditOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return BulkEditOutcome::Aborted(other),
+        }
+        let previous = self.tasks.clone();
+        let mut changed = 0;
+        for &abs in indices {
+            let Some(task) = self.tasks.get_mut(abs) else {
+                continue;
+            };
+            match edit(task) {
+                Ok(true) => changed += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    self.tasks = previous;
+                    return BulkEditOutcome::Error(StoreError::Tag(e));
+                }
+            }
+        }
+        if changed == 0 {
+            return BulkEditOutcome::Unchanged;
+        }
+        match self.persist_with_hook(HookEvent::Update) {
+            Ok(()) => {
+                self.history.push(previous);
+                BulkEditOutcome::Done { changed }
+            }
+            Err(e) => {
+                self.tasks = previous;
+                BulkEditOutcome::Error(e)
+            }
         }
     }
 }

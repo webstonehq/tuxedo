@@ -4,6 +4,7 @@
 //! All task logic (recurrence, persistence, reconciliation) lives in the store.
 
 use super::App;
+use super::repeat::{Repeatable, TaskEdit};
 use super::types::{AddOutcome, Mode, Sort, View};
 use crate::core::AddOutcome as CoreAdd;
 use crate::core::{
@@ -27,15 +28,18 @@ impl App {
     pub fn toggle_complete(&mut self, abs: usize) {
         match self.store.toggle_complete(abs) {
             CompleteOutcome::Completed { abs } => {
+                self.record_change(Repeatable::ToggleComplete);
                 self.flash("completed");
                 self.after_mutation(abs);
             }
             CompleteOutcome::CompletedSpawned { next, .. } => {
+                self.record_change(Repeatable::ToggleComplete);
                 self.selection.insert_index(next);
                 self.flash("completed +next");
                 self.after_mutation(next);
             }
             CompleteOutcome::Uncompleted { abs } => {
+                self.record_change(Repeatable::ToggleComplete);
                 self.flash("uncompleted");
                 self.after_mutation(abs);
             }
@@ -55,7 +59,10 @@ impl App {
         };
         let next = todo::next_in_cycle(current, &self.prefs.priority_presets);
         match self.store.set_priority_at(abs, next) {
-            PriorityOutcome::Changed { abs, .. } => self.after_mutation(abs),
+            PriorityOutcome::Changed { abs, .. } => {
+                self.record_change(Repeatable::Edit(TaskEdit::CyclePriority));
+                self.after_mutation(abs);
+            }
             PriorityOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             PriorityOutcome::OutOfRange => {}
             PriorityOutcome::Error(e) => self.flash(format!("priority failed: {e}")),
@@ -161,6 +168,7 @@ impl App {
     pub fn delete(&mut self, abs: usize) {
         match self.store.delete(abs) {
             DeleteOutcome::Deleted { .. } => {
+                self.record_change(Repeatable::Delete);
                 self.selection.remove_indices(&[abs]);
                 self.flash("deleted");
                 self.recompute_visible();
@@ -264,10 +272,16 @@ impl App {
         };
         match self.store.add_project(abs, name) {
             TagOutcome::Added { abs, name } => {
+                self.record_change(Repeatable::Edit(TaskEdit::AddProject(name.clone())));
                 self.flash(format!("+{name}"));
                 self.after_mutation(abs);
             }
-            TagOutcome::Removed { .. } | TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
+            // Already present: still the change the user asked for, so `.`
+            // replays it on the next task.
+            TagOutcome::Unchanged => self.record_change(Repeatable::Edit(TaskEdit::AddProject(
+                name.trim().to_string(),
+            ))),
+            TagOutcome::Removed { .. } | TagOutcome::OutOfRange => {}
             TagOutcome::InvalidName => self.flash("invalid project name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
@@ -288,6 +302,7 @@ impl App {
         let tag = format!("{}:{n}", link::GITHUB_KEY);
         match self.store.append_at(abs, &tag) {
             EditOutcome::Saved { abs } => {
+                self.record_change(Repeatable::Edit(TaskEdit::Github(n.to_string())));
                 self.flash(tag);
                 self.after_mutation(abs);
             }
@@ -339,10 +354,12 @@ impl App {
         };
         match self.store.toggle_context(abs, name) {
             TagOutcome::Added { abs, name } => {
+                self.record_change(Repeatable::Edit(TaskEdit::AddContext(name.clone())));
                 self.flash(format!("@{name}"));
                 self.after_mutation(abs);
             }
             TagOutcome::Removed { abs, name } => {
+                self.record_change(Repeatable::Edit(TaskEdit::RemoveContext(name.clone())));
                 self.flash(format!("removed @{name}"));
                 self.after_mutation(abs);
             }

@@ -324,6 +324,7 @@ begin_prompt_github  = "#"
 copy_line            = "yy"
 copy_body            = "yb"
 undo                 = "u"
+repeat_last          = "."
 begin_prompt_project = "+"
 
 # Filtering, sort, view
@@ -425,11 +426,19 @@ chord here is ignored rather than bound to a key that could never fire.
 | `yy` | copy current line to clipboard |
 | `yb` | copy current body only (no priority, dates, projects, contexts, `key:value`) |
 | `u` | undo (50 levels) |
+| `.` | repeat the last change on the current task, or on every selected task in visual mode |
 
 Movement preserves the active sort: priority mode requires matching priority
 and due date, due mode requires matching due date and priority, and file mode
 allows unrestricted movement. Visual selections move in one undoable operation and
 must be fully visible within one sort tie.
+
+`.` repeats, vim-style, the last of these changes: adding a project (`+`),
+adding or removing a context (`c` — the repeat adds or removes, it never
+toggles back), adding a GitHub issue (`#`), stepping the priority (`p`),
+toggling complete (`x`) and deleting (`dd`). Each `.` is one undo step, even
+across a visual selection. Edits and reschedules (`e`, `i`, `r`, `E`) are not
+repeated.
 
 ### Edit dialog
 
@@ -470,7 +479,7 @@ The modal keys below apply in Normal mode:
 | `fg` | pick the list grouping: follow sort (default), none, priority, due date |
 | `za` | collapse / expand the group the cursor is in |
 | `v` | enter visual / multi-select; `space` toggles a row |
-| `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
+| `x` / `dd` / `.` (in visual) | bulk-complete / bulk-delete / repeat the last change on the selection |
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
 | `l` | list (default) view |
 | `a` | toggle archive view |

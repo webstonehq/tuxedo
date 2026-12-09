@@ -1,4 +1,5 @@
 use super::App;
+use super::repeat::Repeatable;
 use super::types::Mode;
 use crate::core::{BulkCompleteOutcome, BulkDeleteOutcome};
 
@@ -13,6 +14,7 @@ impl App {
         let indices: Vec<usize> = self.selection.iter().collect();
         match self.store.complete_many(&indices) {
             BulkCompleteOutcome::Done { completed, spawned } => {
+                self.record_change(Repeatable::ToggleComplete);
                 self.selection.clear();
                 self.mode = Mode::Normal;
                 self.flash(if spawned > 0 {
@@ -41,6 +43,7 @@ impl App {
         let indices: Vec<usize> = self.selection.iter().collect();
         match self.store.delete_many(&indices) {
             BulkDeleteOutcome::Done { deleted } => {
+                self.record_change(Repeatable::Delete);
                 self.selection.clear();
                 self.mode = Mode::Normal;
                 self.flash(format!("deleted {deleted}"));

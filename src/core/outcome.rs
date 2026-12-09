@@ -158,6 +158,18 @@ pub enum BulkDeleteOutcome {
     Error(StoreError),
 }
 
+/// Result of [`Store::edit_many`](crate::core::Store::edit_many).
+#[derive(Debug)]
+pub enum BulkEditOutcome {
+    Done {
+        changed: usize,
+    },
+    /// The edit left every task as it was; nothing was written.
+    Unchanged,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
 #[derive(Debug)]
 pub enum ArchiveOutcome {
     Archived { count: usize },

@@ -1,3 +1,4 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -93,7 +94,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let hint: &str = match app.mode {
         Mode::Insert => match app.draft.input_mode() {
             DialogInputMode::Normal => {
-                "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel"
+                "h/l navigate · w/b/e word · 0/$ line · i/a/I/A insert · Enter save · Esc cancel"
             }
             DialogInputMode::Insert => "Enter save · Esc normal",
         },
@@ -103,10 +104,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         }
         Mode::Help => "? close help",
         Mode::Settings => "Esc back",
-        Mode::PromptProject => "type +project name · Enter save · Esc cancel",
+        Mode::PromptProject => "type +project name · Enter toggle · Esc cancel",
         Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
-        Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear",
-        Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear",
+        Mode::PickProject => {
+            "j/k or ↑↓ cycle projects · space add more · r rename · Enter keep · Esc clear"
+        }
+        Mode::PickContext => {
+            "j/k or ↑↓ cycle contexts · space add more · r rename · Enter keep · Esc clear"
+        }
         Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
         Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
         Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
@@ -148,45 +153,45 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let chip = Paragraph::new(Span::styled(
         chip_text,
         Style::default()
-            .bg(chip_bg)
-            .fg(theme.mode_fg)
+            .bg(chip_bg.color)
+            .ink(theme.mode_fg)
             .add_modifier(Modifier::BOLD),
     ))
-    .style(Style::default().bg(theme.statusbar));
+    .style(Style::default().bg(theme.statusbar.color));
     frame.render_widget(chip, chip_area);
 
     let mid_line = Line::from(vec![
         Span::raw("  "),
-        Span::styled(hint, Style::default().fg(theme.status_fg)),
+        Span::styled(hint, Style::default().ink(theme.status_fg)),
     ])
-    .style(Style::default().bg(theme.statusbar));
+    .style(Style::default().bg(theme.statusbar.color));
     frame.render_widget(
-        Paragraph::new(mid_line).style(Style::default().bg(theme.statusbar)),
+        Paragraph::new(mid_line).style(Style::default().bg(theme.statusbar.color)),
         mid_area,
     );
 
     let right_line = if let Some(suffix) = update_suffix {
         Line::from(vec![
-            Span::styled(right_text, Style::default().fg(theme.dim)),
+            Span::styled(right_text, Style::default().ink(theme.dim)),
             Span::styled(
                 suffix,
                 Style::default()
-                    .fg(theme.accent)
+                    .ink(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" ", Style::default().fg(theme.dim)),
+            Span::styled(" ", Style::default().ink(theme.dim)),
         ])
-        .style(Style::default().bg(theme.statusbar))
+        .style(Style::default().bg(theme.statusbar.color))
     } else {
         Line::from(Span::styled(
             format!("{right_text} "),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ))
-        .style(Style::default().bg(theme.statusbar))
+        .style(Style::default().bg(theme.statusbar.color))
     };
     frame.render_widget(
         Paragraph::new(right_line)
-            .style(Style::default().bg(theme.statusbar))
+            .style(Style::default().bg(theme.statusbar.color))
             .right_aligned(),
         right_area,
     );
@@ -287,7 +292,7 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             "/",
             Style::default()
-                .fg(theme.accent)
+                .ink(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -295,13 +300,13 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
     spans.extend(draft_cursor_spans(
         app.draft.text(),
         app.draft.cursor(),
-        theme.fg,
-        theme.bg,
+        theme.fg.color,
+        theme.bg.color,
     ));
-    spans.push(Span::styled(suggestion, Style::default().fg(theme.dim)));
-    let line = Line::from(spans).style(Style::default().bg(theme.bg));
+    spans.push(Span::styled(suggestion, Style::default().ink(theme.dim)));
+    let line = Line::from(spans).style(Style::default().bg(theme.bg.color));
     frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme.bg)),
+        Paragraph::new(line).style(Style::default().bg(theme.bg.color)),
         area,
     );
 }

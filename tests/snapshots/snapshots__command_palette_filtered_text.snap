@@ -5,8 +5,8 @@ expression: buffer_to_text(&buf)
  FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  15 tas DETAIL                           
                                                                                                     
  PROJECTS                  (2)  PRIORITY A  ────────────────────── priority  (A)                    
-   +work             4      1 ▸ (A) Finish Q2 board deck +work @la created   2026-05-01             
-   +health           3      2   (A) Call dentist to reschedule cle due       2026-05-06  today      
+   +work             4      1 ▸ (A) Finish Q2 board deck +work @l… created   2026-05-01             
+   +health           3      2   (A) Call dentist to reschedule cl… due       2026-05-06  today      
    +finance          2     (3)  PRIORITY B  ────────────────────── projects  +work                  
    +home            ┌ tuxedo · command ────────────────────────────────────────┐ptop                
    +learning        │ > arch█  4 matches                                       │                    

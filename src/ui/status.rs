@@ -1,3 +1,4 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -5,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::action::Action;
-use crate::app::{App, DialogInputMode, Mode, View};
+use crate::app::{App, DialogInputMode, Mode, View, palette};
 use crate::ui::dialog::draft_cursor_spans;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -43,38 +44,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(f) = app.flash_active() {
         mode_label = format!("{mode_label} · {f}").into();
     }
-
-    let hint_text;
-    let hint: &str = match app.mode {
-        Mode::Insert => match app.draft.input_mode() {
-            DialogInputMode::Normal => {
-                "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel"
-            }
-            DialogInputMode::Insert => "Enter save · Esc normal",
-        },
-        Mode::Visual => {
-            hint_text = visual_hint(app);
-            &hint_text
-        }
-        Mode::Help => "? close help",
-        Mode::Settings => "Esc back",
-        Mode::PromptProject => "type +project name · Enter save · Esc cancel",
-        Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
-        Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear",
-        Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear",
-        Mode::PickDueDate => "j/k ±1 day · J/K next/prev date with tasks · Enter keep · Esc clear",
-        Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
-        Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
-        Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
-        Mode::PickGrouping => "j/k or ↑↓ choose · Enter apply · Esc cancel",
-        Mode::Share => "scan the QR · any key dismisses",
-        Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
-        Mode::PromptGithub => "issue number (123 or #123) · Enter save · Esc cancel",
-        _ => {
-            hint_text = normal_hint(app);
-            &hint_text
-        }
-    };
 
     let mut right_parts = Vec::new();
     if matches!(app.view, View::Archive) {
@@ -122,6 +91,50 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let right_w = right_text.chars().count() as u16 + update_w + 1;
     let middle_w = area.width.saturating_sub(chip_w).saturating_sub(right_w);
 
+    let hint_text;
+    let hint: &str = match app.mode {
+        Mode::Insert => match app.draft.input_mode() {
+            DialogInputMode::Normal => {
+                "h/l navigate · w/b/e word · 0/$ line · i/a/I/A insert · Enter save · Esc cancel"
+            }
+            DialogInputMode::Insert => "Enter save · Esc normal",
+        },
+        Mode::Visual => {
+            hint_text = visual_hint(app);
+            &hint_text
+        }
+        Mode::Help => "? close help",
+        Mode::Settings => "Esc back",
+        Mode::PromptProject => "type +project name · Enter toggle · Esc cancel",
+        Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
+        Mode::PickProject => {
+            "j/k or ↑↓ cycle projects · space add more · r rename · Enter keep · Esc clear"
+        }
+        Mode::PickContext => {
+            "j/k or ↑↓ cycle contexts · space add more · r rename · Enter keep · Esc clear"
+        }
+        Mode::PickDueDate => "j/k ±1 day · J/K next/prev date with tasks · Enter keep · Esc clear",
+        Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
+        Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
+        Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
+        Mode::PickGrouping => "j/k or ↑↓ choose · Enter apply · Esc cancel",
+        Mode::Share => "scan the QR · any key dismisses",
+        Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
+        Mode::PromptGithub => "issue number (123 or #123) · Enter save · Esc cancel",
+        _ => {
+            // While a task-list chord leader is armed, list what can follow
+            // it in place of the usual hints. The leading "  " pad eats two
+            // columns of the middle area.
+            let pending = (app.mode == Mode::Normal)
+                .then(|| app.chord.active())
+                .flatten()
+                .map(|leader| chord_hint(app, leader, usize::from(middle_w).saturating_sub(2)))
+                .filter(|hint| !hint.is_empty());
+            hint_text = pending.unwrap_or_else(|| normal_hint(app));
+            &hint_text
+        }
+    };
+
     let [chip_area, mid_area, right_area] = Layout::horizontal([
         Constraint::Length(chip_w),
         Constraint::Length(middle_w),
@@ -142,45 +155,45 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let chip = Paragraph::new(Span::styled(
         chip_text,
         Style::default()
-            .bg(chip_bg)
-            .fg(theme.mode_fg)
+            .bg(chip_bg.color)
+            .ink(theme.mode_fg)
             .add_modifier(Modifier::BOLD),
     ))
-    .style(Style::default().bg(theme.statusbar));
+    .style(Style::default().bg(theme.statusbar.color));
     frame.render_widget(chip, chip_area);
 
     let mid_line = Line::from(vec![
         Span::raw("  "),
-        Span::styled(hint, Style::default().fg(theme.status_fg)),
+        Span::styled(hint, Style::default().ink(theme.status_fg)),
     ])
-    .style(Style::default().bg(theme.statusbar));
+    .style(Style::default().bg(theme.statusbar.color));
     frame.render_widget(
-        Paragraph::new(mid_line).style(Style::default().bg(theme.statusbar)),
+        Paragraph::new(mid_line).style(Style::default().bg(theme.statusbar.color)),
         mid_area,
     );
 
     let right_line = if let Some(suffix) = update_suffix {
         Line::from(vec![
-            Span::styled(right_text, Style::default().fg(theme.dim)),
+            Span::styled(right_text, Style::default().ink(theme.dim)),
             Span::styled(
                 suffix,
                 Style::default()
-                    .fg(theme.accent)
+                    .ink(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" ", Style::default().fg(theme.dim)),
+            Span::styled(" ", Style::default().ink(theme.dim)),
         ])
-        .style(Style::default().bg(theme.statusbar))
+        .style(Style::default().bg(theme.statusbar.color))
     } else {
         Line::from(Span::styled(
             format!("{right_text} "),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ))
-        .style(Style::default().bg(theme.statusbar))
+        .style(Style::default().bg(theme.statusbar.color))
     };
     frame.render_widget(
         Paragraph::new(right_line)
-            .style(Style::default().bg(theme.statusbar))
+            .style(Style::default().bg(theme.statusbar.color))
             .right_aligned(),
         right_area,
     );
@@ -196,6 +209,44 @@ fn action_hints(app: &App, actions: &[(Action, &str)]) -> Vec<String> {
             Some(format!("{key} {label}"))
         })
         .collect()
+}
+
+/// `key label` for every second key that completes the armed `leader`,
+/// fitted to `width` columns.
+fn chord_hint(app: &App, leader: char, width: usize) -> String {
+    let parts: Vec<String> = app
+        .keybinds
+        .chord_continuations(leader)
+        .into_iter()
+        .map(|(key, action)| match palette::label(action) {
+            Some(label) => format!("{key} {label}"),
+            None => key,
+        })
+        .collect();
+    fit_parts(&parts, width)
+}
+
+/// Join `parts` with ` · `, dropping whole parts that would overflow `width`
+/// and marking the cut with `…` rather than clipping mid-word.
+fn fit_parts(parts: &[String], width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for (i, part) in parts.iter().enumerate() {
+        let sep = if i == 0 { 0 } else { 3 };
+        let next = used + sep + part.chars().count();
+        // Leave room for the " …" marker while more parts follow.
+        let reserve = if i + 1 < parts.len() { 2 } else { 0 };
+        if next + reserve > width {
+            out.push_str(if i == 0 { "…" } else { " …" });
+            break;
+        }
+        if i > 0 {
+            out.push_str(" · ");
+        }
+        out.push_str(part);
+        used = next;
+    }
+    out
 }
 
 fn normal_hint(app: &App) -> String {
@@ -243,7 +294,7 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             "/",
             Style::default()
-                .fg(theme.accent)
+                .ink(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -251,13 +302,13 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
     spans.extend(draft_cursor_spans(
         app.draft.text(),
         app.draft.cursor(),
-        theme.fg,
-        theme.bg,
+        theme.fg.color,
+        theme.bg.color,
     ));
-    spans.push(Span::styled(suggestion, Style::default().fg(theme.dim)));
-    let line = Line::from(spans).style(Style::default().bg(theme.bg));
+    spans.push(Span::styled(suggestion, Style::default().ink(theme.dim)));
+    let line = Line::from(spans).style(Style::default().bg(theme.bg.color));
     frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme.bg)),
+        Paragraph::new(line).style(Style::default().bg(theme.bg.color)),
         area,
     );
 }

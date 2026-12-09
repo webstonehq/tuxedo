@@ -80,16 +80,16 @@ impl App {
         }
     }
 
-    /// Indices of list-view tasks passing `filter` plus the view toggles
-    /// (done / future / blocked), unsorted. Shared with the `fd` picker so
-    /// its `J`/`K` jumps land only on dates that would show tasks.
+    /// Indices of list-view tasks passing `user_filter` plus the view
+    /// toggles (done / future / blocked), unsorted. Shared with the `fd`
+    /// picker so its `J`/`K` jumps land only on dates that would show tasks.
     pub(super) fn list_matches(&self, user_filter: &Filter, blocked: &[bool]) -> Vec<usize> {
         let tasks = self.store.tasks();
         let today = self.store.today();
         // Resolved once, not per task — a `due:` term can drive a
         // business-day walk in `threshold::shift`.
         let needle = (!user_filter.search.is_empty())
-            .then(|| filter::resolve_needle(&user_filter.search, today));
+            .then(|| filter::resolve_needle(&user_filter.search, today, self.prefs.search_mode));
 
         (0..tasks.len())
             .filter(|&i| {
@@ -423,6 +423,23 @@ mod tests {
         assert_eq!(groups[1], GroupKey::ListPriority(Some('A')));
         assert_eq!(groups[2], GroupKey::ListPriority(Some('B')));
         assert_eq!(groups[3], GroupKey::ListPriority(None));
+    }
+
+    #[test]
+    fn sort_priority_keeps_z_apart_from_unprioritized() {
+        let raw = "x\n(Z) z1\ny\n(Z) z2\n";
+        for group_by in [GroupBy::None, GroupBy::Priority] {
+            let mut app = build_app(raw);
+            app.prefs.sort = Sort::Priority;
+            app.prefs.group_by = group_by;
+            app.recompute_visible();
+            let order: Vec<&str> = app
+                .visible_indices()
+                .iter()
+                .map(|&i| app.tasks()[i].raw.as_str())
+                .collect();
+            assert_eq!(order, ["(Z) z1", "(Z) z2", "x", "y"], "{group_by:?}");
+        }
     }
 
     #[test]

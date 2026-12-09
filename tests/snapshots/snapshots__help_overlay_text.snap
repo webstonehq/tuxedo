@@ -7,17 +7,18 @@ expression: buffer_to_text(&buf)
  PROJ│  NAVIGATION                                  VIEW                                      │     
    +w│    j, ↓ / k, ↑       next / previous task      /                 fuzzy search          │     
    +h│    gg / G            first / last task         fp / fc           filter project/context│     
-   +f│    Ctrl-d / Ctrl-u   page down / up            ff / fs           saved filter pick/save│     
-   +h│                                                S                 cycle sort            │     
-   +l│  EDITING                                       fg / za           group by / fold group │     
-   +p│    n                 new task                  v                 visual / multi-select │     
-   +t│    e / i             edit (normal / insert)    l                 list view             │     
-     │    r                 reschedule task           a                 archive view          │rd   
- CONT│    x                 toggle complete           A                 archive completed     │     
-   @e│    dd                delete task               H                 show done in list     │     
-   @h│    p                 cycle priority A→B→C→·    F                 show future in list   │     
-   @l│    J / K             move task down / up       [ / ]             toggle filter / detail│     
-   @p│    c                 add/remove context        T                 theme picker          │     
+   +f│    5j / 5k / 5G      count: move 5 / to #5     ff / fs           saved filter pick/save│     
+   +h│    Ctrl-d / Ctrl-u   page down / up            S                 cycle sort            │     
+   +l│                                                fg / za           group by / fold group │     
+   +p│  EDITING                                       v                 visual / multi-select │     
+   +t│    n                 new task                  l                 list view             │     
+     │    e / i             edit (normal / insert)    a                 archive view          │rd   
+ CONT│    r                 reschedule task           A                 archive completed     │     
+   @e│    x                 toggle complete           H                 show done in list     │     
+   @h│    dd                delete task               F                 show future in list   │     
+   @l│    p                 cycle priority A→B→C→·    B                 show blocked in list  │     
+   @p│    J / K             move task down / up       [ / ]             toggle filter / detail│     
+     │    c                 add/remove context        T                 theme picker          │     
      │    +                 add project               D                 cycle density         │     
      │    yy / yb           copy line / body          L                 toggle line numbers   │     
      │    u                 undo                                                              │     
@@ -30,7 +31,6 @@ expression: buffer_to_text(&buf)
      │  FORMAT                                                                                │     
      │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     
      │    YYYY-MM-DD        creation / done date      rec:Nu            recur (u in d/w/m/y/b)│     
-     │    +project          project tag(s)            rec:+Nu           strict: anchor on due:│     
      └────────────────────────────────────────────────────────────────────────────────────────┘     
                                                                                                     
  HELP   ? close help                                         15 open · 2026-05-06 · tuxedo 2026.8.1

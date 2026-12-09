@@ -7,6 +7,7 @@ mod json;
 use anyhow::{Context, Result};
 
 use crate::app::Filter;
+use crate::config::Config;
 use crate::core::filter as corefilter;
 use crate::core::{
     AddOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, PriorityOutcome, Store,
@@ -40,9 +41,9 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
 
 /// Every recognized subcommand and alias.
 const SUBCOMMANDS: &[&str] = &[
-    "add", "a", "append", "app", "prepend", "prep", "replace", "pri", "p", "depri", "dp", "done",
-    "do", "complete", "del", "rm", "archive", "list", "ls", "listall", "lsa", "listpri", "lsp",
-    "listproj", "lsprj", "listcon", "lsc",
+    "add", "a", "append", "app", "prepend", "prep", "replace", "edit", "e", "pri", "p", "depri",
+    "dp", "done", "do", "complete", "del", "rm", "archive", "list", "ls", "listall", "lsa",
+    "listpri", "lsp", "listproj", "lsprj", "listcon", "lsc",
 ];
 
 /// Locate the subcommand: the first non-global token, if it is a known
@@ -93,11 +94,14 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut store = Store::open_sync_with_done(path, done, body, today);
+    if is_mutating_command(&cmd) {
+        store.set_hooks(Config::load().hooks);
+    }
 
     let json = args.json;
     let force = args.force;
     let pos = &args.free;
-    let code = match cmd.as_str() {
+    let mut code = match cmd.as_str() {
         "add" | "a" => cmd_add(&mut store, pos, json),
         "append" | "app" => cmd_text_op(&mut store, pos, json, TextOp::Append),
         "prepend" | "prep" => cmd_text_op(&mut store, pos, json, TextOp::Prepend),
@@ -112,12 +116,45 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         "listpri" | "lsp" => cmd_listpri(&store, pos, json),
         "listproj" | "lsprj" => cmd_listtags(&store, json, TagKind::Project),
         "listcon" | "lsc" => cmd_listtags(&store, json, TagKind::Context),
+        "edit" | "e" => cmd_edit(&mut store, pos, json),
         other => {
             eprintln!("tuxedo: unknown command: {other}");
             2
         }
     };
+    // One hook run for the whole command, after every mutation committed.
+    if let Some(run) = store.run_pending_hook()
+        && run.report.failed()
+    {
+        eprintln!("tuxedo: {}", run.report.diagnostic());
+        if code == 0 {
+            code = 1;
+        }
+    }
     Ok(Some(code))
+}
+
+fn is_mutating_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "add"
+            | "a"
+            | "append"
+            | "app"
+            | "prepend"
+            | "prep"
+            | "replace"
+            | "pri"
+            | "p"
+            | "depri"
+            | "dp"
+            | "done"
+            | "do"
+            | "complete"
+            | "del"
+            | "rm"
+            | "archive"
+    )
 }
 
 // ----- helpers -----------------------------------------------------------
@@ -251,6 +288,45 @@ fn cmd_text_op(store: &mut Store, pos: &[String], json: bool, op: TextOp) -> i32
         EditOutcome::TermNotFound => err("term not found"),
         EditOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
         EditOutcome::Error(e) => store_error(json, name, e),
+    }
+}
+
+fn cmd_edit(store: &mut Store, pos: &[String], json: bool) -> i32 {
+    if pos.is_empty() {
+        return usage("edit N");
+    }
+    let len = store.tasks().len();
+    let abs = match parse_index(&pos[0], len) {
+        Ok(i) => i,
+        Err(e) => return err(e),
+    };
+    let Some(editor) = crate::editor::editor_from_env() else {
+        return err(crate::editor::NO_EDITOR);
+    };
+    let old_raw = store.tasks()[abs].raw.clone();
+    let new_raw = match crate::editor::edit_task_line(&editor, &old_raw) {
+        Ok(Some(line)) => line,
+        Ok(None) => return 0,
+        Err(e) => return err(format!("{e:#}")),
+    };
+    match store.edit_line(abs, &new_raw) {
+        EditOutcome::Saved { abs } => {
+            let n = abs + 1;
+            let t = &store.tasks()[abs];
+            if json {
+                json_task("edit", n, t);
+            } else {
+                println!("{n} {old_raw}");
+                println!("TODO: Edited task to:");
+                println!("{n} {}", t.raw);
+            }
+            0
+        }
+        EditOutcome::Empty => err("task text cannot be empty"),
+        EditOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
+        EditOutcome::TermNotFound => err("term not found"),
+        EditOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
+        EditOutcome::Error(e) => store_error(json, "edit", e),
     }
 }
 
@@ -776,5 +852,19 @@ mod tests {
         assert_eq!(f.project.as_deref(), Some("work"));
         assert_eq!(f.context.as_deref(), Some("home"));
         assert_eq!(f.search, "pay rent");
+    }
+
+    #[test]
+    fn edit_subcommand_recognized() {
+        let args: Vec<String> = ["edit".into(), "1".into()].into();
+        let idx = find_subcommand(&args);
+        assert_eq!(idx, Some(0));
+    }
+
+    #[test]
+    fn e_alias_recognized() {
+        let args: Vec<String> = ["e".into(), "1".into()].into();
+        let idx = find_subcommand(&args);
+        assert_eq!(idx, Some(0));
     }
 }

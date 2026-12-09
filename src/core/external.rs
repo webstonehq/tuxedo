@@ -1,5 +1,6 @@
 use super::Store;
 use super::outcome::{DrainReport, Reconcile};
+use crate::hooks::HookEvent;
 use crate::{inbox, todo};
 
 impl Store {
@@ -25,13 +26,22 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(_) => return Reconcile::ReadError,
         };
-        if on_disk == self.last_disk {
+        if !self.adopt_todo_body(on_disk) {
             return Reconcile::Unchanged;
+        }
+        self.history.clear();
+        Reconcile::Reloaded
+    }
+
+    /// Make `on_disk` the live tasks and the reconcile baseline. Returns
+    /// `false` (and changes nothing) when it already is the baseline.
+    pub(crate) fn adopt_todo_body(&mut self, on_disk: String) -> bool {
+        if on_disk == self.last_disk {
+            return false;
         }
         self.tasks = todo::parse_file(&on_disk);
         self.last_disk = on_disk;
-        self.history.clear();
-        Reconcile::Reloaded
+        true
     }
 
     /// Merge any sibling `inbox.txt` (or recovered staging file from a previous
@@ -124,6 +134,7 @@ impl Store {
         match todo::write_atomic(&self.file_path, &body) {
             Ok(()) => {
                 self.last_disk = body;
+                self.post_commit(HookEvent::Create);
             }
             Err(e) => {
                 // Roll back the in-memory append; leave staging for retry.
@@ -155,6 +166,7 @@ mod tests {
     use super::*;
     use crate::core::Store;
     use crate::core::test_support::{build_store, test_path};
+    use crate::hooks::{HookConfig, HookEvent};
 
     #[test]
     fn external_edit_reloads_and_aborts_mutation() {
@@ -255,6 +267,21 @@ mod tests {
         assert!(on_disk.contains("Call mom"));
         assert!(!dir.join("inbox.txt").exists());
         assert!(!dir.join("inbox.txt.tuxedo-staging").exists());
+    }
+
+    #[test]
+    fn drain_emits_one_create_hook_for_a_batch() {
+        let (mut store, dir, _) = build_store_with_dir("existing\n");
+        store.set_hooks(HookConfig {
+            after_mutation: Some("/definitely/not/a/tuxedo-hook".into()),
+        });
+        std::fs::write(dir.join("inbox.txt"), "one\ntwo\n").unwrap();
+
+        assert_eq!(store.drain_inbox().merged, 2);
+        let report = store.run_pending_hook().expect("hook run").report;
+        assert_eq!(report.event, HookEvent::Create);
+        assert!(store.run_pending_hook().is_none(), "hook runs once");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

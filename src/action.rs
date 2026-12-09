@@ -53,6 +53,7 @@ pub enum Action {
     ToggleLineNum,
     ToggleShowDone,
     ToggleShowFuture,
+    ToggleShowBlocked,
     CopyLine,
     CopyBody,
     OpenNote,
@@ -65,6 +66,8 @@ pub enum Action {
     /// Open the theme picker dialog (j/k to preview, Enter to accept).
     OpenThemePicker,
     ChangeWeekStart,
+    /// Edit the current task with $EDITOR (or a fallback editor).
+    LaunchEditor,
 }
 
 impl Action {
@@ -114,6 +117,7 @@ impl Action {
             "toggle_line_num" | "toggle_line_numbers" => Some(Self::ToggleLineNum),
             "toggle_show_done" => Some(Self::ToggleShowDone),
             "toggle_show_future" => Some(Self::ToggleShowFuture),
+            "toggle_show_blocked" => Some(Self::ToggleShowBlocked),
             "copy_line" => Some(Self::CopyLine),
             "copy_body" => Some(Self::CopyBody),
             "open_note" | "note" => Some(Self::OpenNote),
@@ -122,6 +126,7 @@ impl Action {
             "open_share" | "share" => Some(Self::OpenShare),
             "open_theme_picker" | "theme_picker" => Some(Self::OpenThemePicker),
             "change_week_start" => Some(Self::ChangeWeekStart),
+            "launch_editor" => Some(Self::LaunchEditor),
             _ => None,
         }
     }

@@ -67,6 +67,16 @@ const REC_IMPLIED: &[(&str, RecAction)] = &[
     ("_", RecAction::ValuePrev),
 ];
 
+/// The count row, e.g. `5j / 5k / 5G`, from the first key of each motion.
+fn count_keys(app: &App) -> String {
+    [Action::CursorDown, Action::CursorUp, Action::CursorBottom]
+        .into_iter()
+        .filter_map(|action| app.keybinds.effective_keys(action).into_iter().next())
+        .map(|key| format!("5{key}"))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 fn rec_keys(app: &App, actions: &[RecAction]) -> String {
     actions
         .iter()
@@ -95,6 +105,7 @@ fn navigation(app: &App) -> Section {
                 keys(app, &[CursorTop, CursorBottom]),
                 "first / last task".into(),
             ),
+            (count_keys(app), "count: move 5 / to #5".into()),
             (
                 keys(app, &[HalfPageDown, HalfPageUp]),
                 "page down / up".into(),
@@ -180,6 +191,10 @@ fn view(app: &App) -> Section {
             (keys(app, &[ArchiveCompleted]), "archive completed".into()),
             (keys(app, &[ToggleShowDone]), "show done in list".into()),
             (keys(app, &[ToggleShowFuture]), "show future in list".into()),
+            (
+                keys(app, &[ToggleShowBlocked]),
+                "show blocked in list".into(),
+            ),
             (
                 keys(app, &[ToggleLeftPane, ToggleRightPane]),
                 "toggle filter / detail".into(),

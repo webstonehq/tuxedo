@@ -424,6 +424,8 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptProject => ("+", " ADD PROJECT "),
         Mode::PromptContext => ("@", " TOGGLE CONTEXT "),
         Mode::PromptSaveFilter => ("✦", " SAVE FILTER AS "),
+        Mode::PromptRenameProject => ("✦", " RENAME PROJECT "),
+        Mode::PromptRenameContext => ("✦", " RENAME CONTEXT "),
         _ => return,
     };
     let block = Block::default()
@@ -791,7 +793,7 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     lines.push(header);
     // Weekday row. Each label occupies a 4-char column ("  X ") so it lines up
     // with the day numbers below, which render as ` {:>2} `.
-    let dow_header = if app.week_start == WeekStart::Sunday {
+    let dow_header = if app.prefs.week_start == WeekStart::Sunday {
         Span::styled(
             "  S   M   T   W   T   F   S ",
             Style::default().fg(theme.dim),
@@ -805,7 +807,7 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     let dow = Line::from(vec![Span::raw("  "), dow_header]).style(Style::default().bg(theme.panel));
     lines.push(dow);
     // Up to 6 week rows; `calendar_cells` stops before any all-blank trailing row.
-    for row in calendar_cells(first_of_month, app.week_start) {
+    for row in calendar_cells(first_of_month, app.prefs.week_start) {
         let mut spans: Vec<Span> = vec![Span::raw("  ")];
         for cell in row {
             match cell {
@@ -876,7 +878,9 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
         return;
     };
     let popup_w: u16 = 60;
-    let popup_h: u16 = 9;
+    // 8 content lines + 2 border rows. Was 9, which clipped the footer hint
+    // off the bottom so the key legend never actually rendered.
+    let popup_h: u16 = 10;
     let area = anchor_below_dialog(dlg, screen, popup_w, popup_h);
     frame.render_widget(Clear, area);
     let block = Block::default()
@@ -1039,15 +1043,15 @@ fn rec_footer<'a>(theme: &Theme) -> Line<'a> {
     Line::from(vec![
         Span::raw("  "),
         Span::styled(
-            "hjkl",
+            "jk",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" move · ", Style::default().fg(theme.dim)),
+        Span::styled(" field · ", Style::default().fg(theme.dim)),
         Span::styled(
-            "+/-",
+            "hl/+-",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" adjust · ", Style::default().fg(theme.dim)),
+        Span::styled(" change · ", Style::default().fg(theme.dim)),
         Span::styled(
             "Enter",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),

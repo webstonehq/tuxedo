@@ -493,7 +493,9 @@ must be fully visible within one sort tie.
 The edit dialog uses vim-style modal editing. Press `i` to edit the current task
 starting in **Insert mode** — start typing immediately. Press `e` to start in
 **Normal mode** so you can navigate before changing anything. The add prompt
-(`n`) also opens directly in Insert mode.
+(`n`) also opens directly in Insert mode. Long tasks soft-wrap onto extra rows
+so the whole line stays visible; past six rows the input scrolls to follow the
+cursor.
 
 The modal keys below apply in Normal mode:
 
@@ -501,6 +503,9 @@ The modal keys below apply in Normal mode:
 | --- | --- |
 | `h` / `←` | move cursor left |
 | `l` / `→` | move cursor right |
+| `0` / `Home` | jump to start of line |
+| `^` | jump to first non-blank character |
+| `$` / `End` | jump to end of line |
 | `w` | jump to start of next word |
 | `b` | jump to start of previous word |
 | `e` | jump to end of current word |
@@ -508,6 +513,7 @@ The modal keys below apply in Normal mode:
 | `dw` | delete to start of next word |
 | `cw` | delete to start of next word and enter Insert mode |
 | `i` | enter Insert mode before cursor |
+| `I` | enter Insert mode at start of line |
 | `a` | enter Insert mode after cursor |
 | `A` | enter Insert mode at end of line |
 | `Esc` (in Insert) | return to Normal mode |
@@ -521,7 +527,7 @@ palette) — these editing keys work too:
 | Key | Action |
 | --- | --- |
 | `Ctrl-←` / `Ctrl-→` (or `Alt-←` / `Alt-→`, `Alt-b` / `Alt-f`) | jump to previous / next word |
-| `↑` / `↓` | jump to start / end of the line (only when no popup such as autocomplete, the `/` menu, or a picker is open — then they move through its entries) |
+| `↑` / `↓` | jump to start / end of the line (only when no popup such as autocomplete, the `/` menu, or a picker is open — then they move through its entries). In the add/edit dialog, where long tasks wrap over several rows, they first move to the previous / next row, keeping the column; on the first / last row they jump to the start / end of the line |
 | `Home` / `End`, `Ctrl-a` / `Ctrl-e` | jump to start / end of the line |
 | `Ctrl-w`, `Alt-Backspace` | delete the previous word |
 | `Alt-d` | delete the next word |

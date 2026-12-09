@@ -48,7 +48,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let hint: &str = match app.mode {
         Mode::Insert => match app.draft.input_mode() {
             DialogInputMode::Normal => {
-                "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel"
+                "h/l navigate · w/b/e word · 0/$ line · i/a/I/A insert · Enter save · Esc cancel"
             }
             DialogInputMode::Insert => "Enter save · Esc normal",
         },

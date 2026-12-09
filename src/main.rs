@@ -790,6 +790,9 @@ fn handle_insert_normal(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('h') | KeyCode::Left => app.draft_left(),
         KeyCode::Char('l') | KeyCode::Right => app.draft_right(),
+        KeyCode::Char('0') | KeyCode::Home => app.draft_home(),
+        KeyCode::Char('^') => app.draft_first_non_blank(),
+        KeyCode::Char('$') | KeyCode::End => app.draft_end(),
         KeyCode::Char('w') if app.chord.consume('d') => app.draft_delete_word_forward(),
         KeyCode::Char('w') if app.chord.consume('c') => {
             app.draft_delete_word_forward();
@@ -802,6 +805,10 @@ fn handle_insert_normal(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') => app.chord.arm('c'),
         KeyCode::Char('x') => app.draft_delete_forward(),
         KeyCode::Char('i') => app.draft.set_input_mode(DialogInputMode::Insert),
+        KeyCode::Char('I') => {
+            app.draft_first_non_blank();
+            app.draft.set_input_mode(DialogInputMode::Insert);
+        }
         KeyCode::Char('a') => {
             app.draft_right();
             app.draft.set_input_mode(DialogInputMode::Insert);
@@ -884,6 +891,9 @@ fn handle_insert(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
             app.draft.set_input_mode(DialogInputMode::Normal);
+        }
+        KeyCode::Up | KeyCode::Down if key.modifiers.is_empty() => {
+            app.draft_row_step(key.code == KeyCode::Down);
         }
         KeyCode::Enter => {
             let outcome = if app.selection.editing().is_some() {
@@ -2932,6 +2942,76 @@ mod tests {
         assert_eq!(app.draft.text(), "a");
     }
 
+    /// Edit dialog seeded with `text` in Normal mode, cursor at the end.
+    fn dialog_normal(text: &str) -> App {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        app.draft_set(text.into());
+        app
+    }
+
+    fn code(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn dialog_normal_zero_and_home_jump_to_line_start() {
+        for k in [key('0'), code(KeyCode::Home)] {
+            let mut app = dialog_normal("  buy milk +home");
+            handle_insert(&mut app, k);
+            assert_eq!(app.draft.cursor(), 0, "{k:?}");
+            assert_eq!(app.draft.input_mode(), DialogInputMode::Normal);
+        }
+    }
+
+    #[test]
+    fn dialog_normal_caret_jumps_to_first_non_blank() {
+        let mut app = dialog_normal("  buy milk +home");
+        handle_insert(&mut app, key('^'));
+        assert_eq!(app.draft.cursor(), 2);
+    }
+
+    #[test]
+    fn dialog_normal_dollar_and_end_jump_to_line_end() {
+        // Terminals report `$` with or without SHIFT; both must jump.
+        let shifted = KeyEvent::new(KeyCode::Char('$'), KeyModifiers::SHIFT);
+        for k in [key('$'), shifted, code(KeyCode::End)] {
+            let mut app = dialog_normal("buy milk +home");
+            app.draft_home();
+            handle_insert(&mut app, k);
+            assert_eq!(app.draft.cursor(), app.draft.text().len(), "{k:?}");
+            assert_eq!(app.draft.text(), "buy milk +home", "{k:?} must not edit");
+        }
+    }
+
+    #[test]
+    fn dialog_normal_capital_i_inserts_at_line_start() {
+        let mut app = dialog_normal("  buy milk");
+        handle_insert(&mut app, key('I'));
+        assert_eq!(app.draft.input_mode(), DialogInputMode::Insert);
+        handle_insert(&mut app, key('x'));
+        assert_eq!(app.draft.text(), "  xbuy milk");
+    }
+
+    #[test]
+    fn dialog_insert_home_end_and_ctrl_a_e_jump_without_typing() {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        app.draft_set_insert("buy milk".into());
+        let len = app.draft.text().len();
+        for (k, want) in [
+            (code(KeyCode::Home), 0),
+            (code(KeyCode::End), len),
+            (ctrl('a'), 0),
+            (ctrl('e'), len),
+        ] {
+            handle_insert(&mut app, k);
+            assert_eq!(app.draft.cursor(), want, "{k:?}");
+        }
+        assert_eq!(app.draft.text(), "buy milk");
+        assert_eq!(app.draft.input_mode(), DialogInputMode::Insert);
+    }
+
     #[test]
     fn ctrl_u_clears_to_start_in_search_mode() {
         // Ctrl+U in the search box wipes back to the start and re-runs the
@@ -2987,6 +3067,39 @@ mod tests {
         handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(app.draft.cursor(), "buy milk".len());
         assert_eq!(app.draft.text(), "buy milk");
+    }
+
+    #[test]
+    fn up_down_move_between_wrapped_rows_then_to_line_ends() {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        // Width 10 wraps "aaaa bbbb cccc dd" into "aaaa bbbb " / "cccc dd".
+        app.draft_set_insert("aaaa bbbb cccc dd".into());
+        app.dialog_input_w.set(10);
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        // From the end of row 2 (column 7), up keeps column 7 on row 1.
+        assert_eq!(app.draft.cursor(), 7);
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), 0, "first row: jump to line start");
+        handle_insert(&mut app, kev(KeyCode::Right, KeyModifiers::NONE));
+        handle_insert(&mut app, kev(KeyCode::Right, KeyModifiers::NONE));
+        handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            app.draft.cursor(),
+            "aaaa bbbb cc".len(),
+            "column 2 on row 2"
+        );
+        handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            app.draft.cursor(),
+            "aaaa bbbb cccc dd".len(),
+            "last row: line end"
+        );
+        // A short target row clamps to its last cell, not into the next row.
+        app.draft_set_insert("aaaa bb cccccccc".into());
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), "aaaa bb".len());
+        assert_eq!(app.draft.text(), "aaaa bb cccccccc");
     }
 
     #[test]

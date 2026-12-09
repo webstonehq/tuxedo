@@ -1,8 +1,12 @@
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
     App, BuilderField, CalendarTarget, DraftOverlay, Mode, REC_UNIT_ORDER, SlashEntry, SlashKind,
@@ -166,44 +170,117 @@ fn is_kv_key(k: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Syntax-highlighted draft with cursor inversion. Walks `classify_draft`
-/// and emits one styled span per segment, splitting whichever segment
-/// contains the cursor so its glyph stays readable with swapped fg/bg.
-pub(crate) fn highlighted_draft_spans<'a>(
+/// Width of the fixed `  › ` prompt left of the add/edit dialog's input.
+const PREFIX_W: u16 = 4;
+/// Dialog rows that aren't input: borders, padding, preview, format hint.
+const CHROME_H: u16 = 7;
+/// Most rows the wrapped input grows to before it scrolls vertically.
+const MAX_INPUT_ROWS: u16 = 6;
+
+/// Height of the add/edit dialog when it is `dlg_w` columns wide: the fixed
+/// chrome plus one row per wrapped input line, capped at `MAX_INPUT_ROWS`.
+pub fn height(app: &App, dlg_w: u16) -> u16 {
+    let rows = wrap_rows(app.draft.text(), input_width(dlg_w)).len() as u16;
+    CHROME_H + rows.clamp(1, MAX_INPUT_ROWS)
+}
+
+/// Columns available to the draft text inside a dialog `dlg_w` wide.
+fn input_width(dlg_w: u16) -> usize {
+    usize::from(dlg_w.saturating_sub(2 + PREFIX_W))
+}
+
+/// Soft-wrap `text` into rows no wider than `width` display columns, returned
+/// as contiguous byte ranges covering the whole text. Rows break after the
+/// last space that fits (the space stays on the upper row); a word wider than
+/// the row is split mid-word. Widths are measured per grapheme, as ratatui
+/// draws them, so wide (CJK) glyphs take two columns. One cell is reserved
+/// after the text for the end-of-line cursor block, which wraps onto an empty
+/// trailing row when the last row is full — so the dialog never changes
+/// height just because the cursor moved.
+pub(crate) fn wrap_rows(text: &str, width: usize) -> Vec<Range<usize>> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    let mut row_w = 0;
+    // Byte offset just past the row's last space; `start` when there is none.
+    let mut brk = 0;
+    for (i, g) in text.grapheme_indices(true) {
+        let w = g.width();
+        while row_w + w > width && i > start {
+            let next = if brk > start { brk } else { i };
+            rows.push(start..next);
+            start = next;
+            brk = start;
+            row_w = text[start..i].width();
+        }
+        row_w += w;
+        if g == " " {
+            brk = i + g.len();
+        }
+    }
+    if row_w + 1 > width {
+        rows.push(start..text.len());
+        start = text.len();
+    }
+    rows.push(start..text.len());
+    rows
+}
+
+/// Index of the wrapped row holding byte offset `cursor`. A cursor on a row
+/// boundary belongs to the row it starts.
+pub(crate) fn cursor_row(rows: &[Range<usize>], cursor: usize) -> usize {
+    rows.iter().rposition(|r| r.start <= cursor).unwrap_or(0)
+}
+
+/// Syntax-highlighted draft with cursor inversion, one `Line` per wrapped
+/// row. Walks `classify_draft` and emits one styled span per segment slice
+/// on each row, splitting whichever slice contains the cursor so its glyph
+/// stays readable with swapped fg/bg. A cursor past the last char draws a
+/// block glyph at the end of the last row.
+pub(crate) fn highlighted_draft_lines<'a>(
     draft: &'a str,
     cursor: usize,
     theme: &Theme,
-) -> Vec<Span<'a>> {
+    rows: &[Range<usize>],
+) -> Vec<Line<'a>> {
     let segments = classify_draft(draft);
     let cursor = cursor.min(draft.len());
-    let mut out: Vec<Span<'a>> = Vec::new();
-
-    for (range, kind) in segments {
-        let style = segment_style(kind, theme);
-        if cursor >= range.start && cursor < range.end {
-            let before = &draft[range.start..cursor];
-            let next = next_boundary(draft, cursor);
-            let cursor_char = &draft[cursor..next];
-            let after = &draft[next..range.end];
-            if !before.is_empty() {
-                out.push(Span::styled(before, style));
+    let last = rows.len().saturating_sub(1);
+    rows.iter()
+        .enumerate()
+        .map(|(n, row)| {
+            let mut spans: Vec<Span<'a>> = Vec::new();
+            for (range, kind) in &segments {
+                let start = range.start.max(row.start);
+                let end = range.end.min(row.end);
+                if start >= end {
+                    continue;
+                }
+                let style = segment_style(*kind, theme);
+                if cursor >= start && cursor < end {
+                    let before = &draft[start..cursor];
+                    let next = next_boundary(draft, cursor);
+                    let cursor_char = &draft[cursor..next];
+                    let after = &draft[next..end];
+                    if !before.is_empty() {
+                        spans.push(Span::styled(before, style));
+                    }
+                    // Invert: glyph fg = panel bg, glyph bg = segment colour.
+                    let fg = style.fg.unwrap_or(theme.fg.color);
+                    let inv = Style::default().ink(theme.panel).bg(fg);
+                    spans.push(Span::styled(cursor_char, inv));
+                    if !after.is_empty() {
+                        spans.push(Span::styled(after, style));
+                    }
+                } else {
+                    spans.push(Span::styled(&draft[start..end], style));
+                }
             }
-            // Invert: glyph fg = panel bg, glyph bg = segment colour.
-            let fg = style.fg.unwrap_or(theme.fg.color);
-            let inv = Style::default().ink(theme.panel).bg(fg);
-            out.push(Span::styled(cursor_char, inv));
-            if !after.is_empty() {
-                out.push(Span::styled(after, style));
+            if n == last && cursor == draft.len() {
+                spans.push(Span::styled("█", Style::default().ink(theme.fg)));
             }
-        } else {
-            out.push(Span::styled(&draft[range.start..range.end], style));
-        }
-    }
-
-    if cursor == draft.len() {
-        out.push(Span::styled("█", Style::default().ink(theme.fg)));
-    }
-    out
+            Line::from(spans).style(Style::default().bg(theme.panel.color))
+        })
+        .collect()
 }
 
 fn segment_style(kind: SegmentKind, theme: &Theme) -> Style {
@@ -291,9 +368,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let input_h = area.height.saturating_sub(CHROME_H).max(1);
     let [_p1, input_area, preview_area, _p2, hint_area, _p3] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(input_h),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -301,12 +379,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(inner);
 
-    // Split the input row into a fixed prefix ("  › ") and a scrollable
-    // content area. Without this, long drafts get clipped at the dialog's
-    // right edge — including the cursor itself, so the user can't see what
-    // they're typing. The prefix never scrolls; the content paragraph offsets
-    // horizontally to keep the cursor onscreen.
-    const PREFIX_W: u16 = 4;
+    // Split the input rows into a fixed prefix ("  › ") and a content area
+    // the draft soft-wraps into, so a long task stays fully visible. The
+    // prefix sits on the first visible row; past `MAX_INPUT_ROWS` the content
+    // scrolls vertically to keep the cursor's row onscreen.
     let [prefix_area, content_area] =
         Layout::horizontal([Constraint::Length(PREFIX_W), Constraint::Min(0)]).areas(input_area);
 
@@ -325,27 +401,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         prefix_area,
     );
 
-    let content_line = Line::from(highlighted_draft_spans(
-        app.draft.text(),
-        app.draft.cursor(),
-        theme,
-    ))
-    .style(Style::default().bg(theme.panel.color));
-    let cursor = app.draft.cursor().min(app.draft.text().len());
-    let cursor_col = app.draft.text()[..cursor].chars().count();
-    let avail = content_area.width as usize;
-    // Pin the cursor to the rightmost visible column whenever it would
-    // otherwise overflow. Stateless: when the cursor moves left of the
-    // viewport, scroll naturally drops back to 0.
-    let scroll_x = if avail == 0 {
-        0
-    } else {
-        cursor_col.saturating_sub(avail.saturating_sub(1)) as u16
-    };
+    app.dialog_input_w.set(content_area.width);
+    let text = app.draft.text();
+    let rows = wrap_rows(text, usize::from(content_area.width));
+    // Stateless scroll: pin the cursor's row to the bottom visible row when
+    // it would otherwise overflow; otherwise show from the top.
+    let scroll_y = cursor_row(&rows, app.draft.cursor())
+        .saturating_sub(usize::from(content_area.height.saturating_sub(1)))
+        as u16;
+    let content = highlighted_draft_lines(text, app.draft.cursor(), theme, &rows);
     frame.render_widget(
-        Paragraph::new(content_line)
+        Paragraph::new(content)
             .style(Style::default().bg(theme.panel.color))
-            .scroll((0, scroll_x)),
+            .scroll((scroll_y, 0)),
         content_area,
     );
 
@@ -1407,6 +1475,109 @@ mod tests {
         app
     }
 
+    /// Render just the add/edit dialog into a `w`-wide rect at the origin,
+    /// sized the way `ui::draw` sizes it.
+    fn render_dialog(app: &App, w: u16) -> Buffer {
+        let h = super::height(app, w);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| super::render(f, ratatui::layout::Rect::new(0, 0, w, h), app))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Content cells start after the left border and the `  › ` prefix; the
+    /// first input row sits under the top border and one padding row.
+    const CONTENT_X: u16 = 1 + super::PREFIX_W;
+    const INPUT_Y: u16 = 2;
+
+    #[test]
+    fn wrap_rows_breaks_after_the_last_space_that_fits() {
+        assert_eq!(super::wrap_rows("aaaa bbbb cccc", 10), vec![0..10, 10..14]);
+    }
+
+    #[test]
+    fn wrap_rows_splits_a_word_wider_than_the_row() {
+        assert_eq!(super::wrap_rows("abcdefghij", 4), vec![0..4, 4..8, 8..10]);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)] // one-row results, not ranges to expand
+    fn wrap_rows_reserves_a_cell_for_the_end_cursor() {
+        // A full last row pushes the end-of-line cursor block onto its own row.
+        assert_eq!(super::wrap_rows("abcd", 4), vec![0..4, 4..4]);
+        assert_eq!(super::wrap_rows("abc", 4), vec![0..3]);
+        assert_eq!(super::wrap_rows("", 4), vec![0..0]);
+    }
+
+    #[test]
+    fn wrap_rows_counts_wide_glyphs_as_two_columns() {
+        // 漢字 fills 4 of 5 columns; the third wide glyph can't fit in one.
+        assert_eq!(super::wrap_rows("漢字漢", 5), vec![0..6, 6..9]);
+    }
+
+    #[test]
+    fn cursor_row_on_a_boundary_belongs_to_the_row_it_starts() {
+        let rows = super::wrap_rows("aaaa bbbb cccc", 10);
+        assert_eq!(super::cursor_row(&rows, 9), 0);
+        assert_eq!(super::cursor_row(&rows, 10), 1);
+        assert_eq!(super::cursor_row(&rows, 14), 1);
+        let full = super::wrap_rows("abcd", 4);
+        assert_eq!(super::cursor_row(&full, 4), 1);
+    }
+
+    #[test]
+    fn dialog_grows_with_wrapped_rows_up_to_the_cap() {
+        let short = build_insert_app("", "buy milk");
+        assert_eq!(super::height(&short, 40), 8);
+        // 20-wide dialog → 14 content columns; 3 full rows + end-cursor row.
+        let three = build_insert_app("", &"x".repeat(42));
+        assert_eq!(super::height(&three, 20), super::CHROME_H + 4);
+        let huge = build_insert_app("", &"x".repeat(500));
+        assert_eq!(
+            super::height(&huge, 20),
+            super::CHROME_H + super::MAX_INPUT_ROWS
+        );
+    }
+
+    #[test]
+    fn cursor_renders_on_its_wrapped_row_and_display_column() {
+        // 20-wide dialog → 14 content columns. Row 0 is "aaaa bbbb ", row 1
+        // "漢字漢字 cc"; the wide glyphs push `c` to display column 9.
+        let mut app = build_insert_app("", "aaaa bbbb 漢字漢字 cc");
+        let c = app.draft.text().find('c').unwrap();
+        app.draft.force_cursor(c);
+        let buf = render_dialog(&app, 20);
+        let theme = app.theme();
+        let row1 = INPUT_Y + 1;
+        assert_eq!(buf[(CONTENT_X, INPUT_Y)].symbol(), "a");
+        assert_eq!(buf[(CONTENT_X, row1)].symbol(), "漢");
+        let cell = &buf[(CONTENT_X + 9, row1)];
+        assert_eq!(cell.symbol(), "c");
+        assert_eq!(cell.bg, theme.fg.color, "cursor glyph is drawn inverted");
+        assert_eq!(cell.fg, theme.panel.color);
+    }
+
+    #[test]
+    fn long_input_scrolls_to_keep_the_cursor_row_visible() {
+        // 8 full rows of 14 + an end-cursor row = 9 rows, capped at 6 visible.
+        let mut app = build_insert_app("", &"x".repeat(14 * 8));
+        let bottom = INPUT_Y + super::MAX_INPUT_ROWS - 1;
+        let fg = app.theme().fg.color;
+
+        // Cursor at the end: the block sits on the bottom visible row.
+        let buf = render_dialog(&app, 20);
+        assert_eq!(buf[(CONTENT_X, bottom)].symbol(), "█");
+
+        // Cursor at the start: no scroll, the inverted glyph is top-left.
+        app.draft_home();
+        let buf = render_dialog(&app, 20);
+        let cell = &buf[(CONTENT_X, INPUT_Y)];
+        assert_eq!(cell.symbol(), "x");
+        assert_eq!(cell.bg, fg);
+        assert_eq!(buf[(CONTENT_X, bottom)].symbol(), "x");
+    }
+
     #[test]
     fn calendar_cells_sunday_start_places_days_without_off_by_one() {
         use crate::app::WeekStart;
@@ -1563,33 +1734,6 @@ mod tests {
             out.push('\n');
         }
         out
-    }
-
-    #[test]
-    fn input_row_scrolls_to_keep_cursor_visible_for_long_draft() {
-        // A draft longer than the dialog's content area must scroll
-        // horizontally so the tail (where the cursor sits) stays visible —
-        // otherwise the user can't see what they're typing past the right
-        // edge.
-        let tail = "ZZSCROLLTAIL";
-        let draft = format!("{}{}", "x".repeat(80), tail);
-        let app = build_insert_app("plain\n", &draft);
-        let backend = TestBackend::new(80, 30);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
-        let buf = terminal.backend().buffer();
-        // Dialog is 8 rows tall, centered in a 30-row area; input lives on
-        // the second inner row (top border + 1 row padding + input).
-        let dlg_y = (30u16 - 8) / 2;
-        let input_y = dlg_y + 2;
-        let mut row = String::new();
-        for x in 0..80 {
-            row.push_str(buf[(x, input_y)].symbol());
-        }
-        assert!(
-            row.contains(tail),
-            "input row should scroll so the cursor end ({tail}) stays visible:\n{row}"
-        );
     }
 
     #[test]

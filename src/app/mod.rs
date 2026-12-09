@@ -205,6 +205,9 @@ pub struct App {
     /// First visible row of the help overlay; see [`App::help_scroll`].
     /// A `Cell` because the renderer clamps it to the content height.
     help_scroll: Cell<u16>,
+    /// Width of the add/edit dialog's wrapped input at the last render, so
+    /// `↑`/`↓` move between the rows on screen. 0 before the first render.
+    pub dialog_input_w: Cell<u16>,
     /// Handle to the in-TUI capture server. `None` until the first time
     /// the user presses `s` (or invokes "show capture QR" from the
     /// palette). Once bound, the entry stays for the rest of the
@@ -302,6 +305,7 @@ impl App {
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
             help_scroll: Cell::new(0),
+            dialog_input_w: Cell::new(0),
             share: None,
             notes_dir: note_dir,
             pending_editor_path: None,

@@ -183,10 +183,10 @@ fn view(app: &App) -> Section {
                 keys(app, &[PickSavedFilter, SaveCurrentFilter]),
                 "saved filter pick/save".into(),
             ),
-            (keys(app, &[CycleSort]), "cycle sort".into()),
+            // One row keeps the height-bound overlay from growing.
             (
-                keys(app, &[PickGrouping, ToggleGroup]),
-                "group by / fold group".into(),
+                keys(app, &[CycleSort, PickGrouping, ToggleGroup]),
+                "sort / group by / fold".into(),
             ),
             (keys(app, &[ToggleVisual]), "visual / multi-select".into()),
             (keys(app, &[GoList]), "list view".into()),

@@ -164,7 +164,6 @@ fn build_lines<'a>(
     (rows, tokens)
 }
 
-
 #[allow(clippy::too_many_arguments)]
 fn token_line<'a>(
     tokens: &mut TokenIndex,

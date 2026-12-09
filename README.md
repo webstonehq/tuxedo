@@ -674,6 +674,23 @@ complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
 
+### Mouse
+
+In Normal and Visual mode, clicking a task row moves the cursor to it, the
+scroll wheel moves the cursor like `j`/`k`, and clicking a project/context in
+the sidebar or a `+project`/`@context` in the detail pane toggles that filter.
+
+While tuxedo captures the mouse, plain clicks no longer open hyperlinks or
+start a text selection. Hold Shift (Shift-click / Shift-drag) to get your
+terminal's native behaviour back — on macOS Terminal and iTerm2 that's
+Option (⌥) instead. To turn mouse capture off entirely:
+
+```toml
+mouse = false
+```
+
+The setting is config-only and hot-reloads like every other field.
+
 ### Hiding `key:value` tags
 
 Some `key:value` extensions are for machines, not eyes — e.g. a `uid:` you

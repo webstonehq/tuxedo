@@ -46,6 +46,9 @@ pub struct Prefs {
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
     /// `Config::recurrence_builder`.
     pub recurrence_builder: bool,
+    /// Whether the TUI captures the mouse. Config-only (no in-app toggle);
+    /// see `Config::mouse`.
+    pub mouse: bool,
 }
 
 impl Prefs {
@@ -71,6 +74,7 @@ impl Prefs {
             hidden_keys: cfg.hidden_keys,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
+            mouse: cfg.mouse.unwrap_or(true),
         }
     }
 

@@ -126,19 +126,24 @@ fn main() -> Result<()> {
             let _ = ratatui::try_restore();
         })
         .context("initializing terminal")?;
+    // Installed after try_init so it runs before ratatui's own restore hook.
     let default_panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::execute!(io::stdout(), event::DisableMouseCapture);
+        set_mouse_capture(false);
         default_panic_hook(info);
     }));
-    let _ = crossterm::execute!(io::stdout(), event::EnableMouseCapture);
+    if app_state.prefs.mouse {
+        set_mouse_capture(true);
+    }
     // Give the window/tab a consistent `tuxedo <path>` title across terminals
     // and operating systems, shortening long paths to fit a fixed budget.
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let title = ui::title::terminal_title(&path, home.as_deref(), ui::title::DEFAULT_BUDGET);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title));
     let result = run(terminal, &mut app_state, &keybinds, config_rx);
-    let _ = crossterm::execute!(io::stdout(), event::DisableMouseCapture);
+    if app_state.prefs.mouse {
+        set_mouse_capture(false);
+    }
     ratatui::restore();
     // Clear the title on exit so the shell retitles on its next prompt rather
     // than leaving `tuxedo …` behind.
@@ -206,6 +211,9 @@ fn run(
     config_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<()> {
     let mut dirty = true;
+    // Tracks the terminal's capture state so a hot-reloaded `mouse = …`
+    // takes effect without a restart.
+    let mut mouse_captured = app.prefs.mouse;
     while !app.should_quit {
         // Pick up midnight rollover so threshold-hidden tasks reveal
         // themselves without requiring an app restart.
@@ -227,6 +235,10 @@ fn run(
         // and apply the new prefs. On parse failure the old config stays
         // intact and a warning is flashed.
         if poll_config_reload(app, &config_rx) {
+            if app.prefs.mouse != mouse_captured {
+                mouse_captured = app.prefs.mouse;
+                set_mouse_capture(mouse_captured);
+            }
             dirty = true;
         }
         if dirty {
@@ -253,13 +265,14 @@ fn run(
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key, keybinds);
                     if let Some(path) = app.take_pending_editor_path()
-                        && let Err(e) =
-                            with_editor(&mut terminal, |ed| tuxedo::editor::run_editor(ed, &path))?
+                        && let Err(e) = with_editor(&mut terminal, mouse_captured, |ed| {
+                            tuxedo::editor::run_editor(ed, &path)
+                        })?
                     {
                         app.flash(format!("{e:#}"));
                     }
                     if let Some((idx, raw)) = app.take_pending_editor_task() {
-                        let result = with_editor(&mut terminal, |ed| {
+                        let result = with_editor(&mut terminal, mouse_captured, |ed| {
                             tuxedo::editor::edit_task_line(ed, &raw)
                         })?;
                         app.finish_editor_edit(idx, result);
@@ -271,10 +284,9 @@ fn run(
                 Event::Resize(_, _) => {
                     dirty = true;
                 }
-                Event::Mouse(mouse) => {
-                    handle_mouse(app, mouse);
-                    dirty = true;
-                }
+                // Any-motion reporting floods us with Moved/Drag events;
+                // only redraw when the event actually changed something.
+                Event::Mouse(mouse) => dirty |= handle_mouse(app, mouse),
                 _ => {}
             }
         } else if !app.check_external_changes() {
@@ -333,14 +345,20 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
 /// Resolve `$VISUAL` / `$EDITOR`, suspend the TUI, run `f` with the editor
 /// command, then restore the TUI. The outer `Result` is a terminal failure
 /// (fatal); the inner one is the editor outcome, which callers flash. When no
-/// editor is configured the TUI is never suspended.
+/// editor is configured the TUI is never suspended. Mouse capture (when
+/// `mouse` is on) is dropped while the editor owns the terminal, or its
+/// clicks would arrive as raw escape codes.
 fn with_editor<T>(
     terminal: &mut DefaultTerminal,
+    mouse: bool,
     f: impl FnOnce(&str) -> Result<T>,
 ) -> Result<Result<T>> {
     let Some(editor) = tuxedo::editor::editor_from_env() else {
         return Ok(Err(anyhow::anyhow!(tuxedo::editor::NO_EDITOR)));
     };
+    if mouse {
+        set_mouse_capture(false);
+    }
     ratatui::restore();
     let result = f(&editor);
     ratatui::crossterm::terminal::enable_raw_mode()?;
@@ -348,8 +366,21 @@ fn with_editor<T>(
         io::stdout(),
         ratatui::crossterm::terminal::EnterAlternateScreen
     )?;
+    if mouse {
+        set_mouse_capture(true);
+    }
     terminal.clear()?;
     Ok(result)
+}
+
+/// Turn terminal mouse reporting on or off. Best effort: a terminal that
+/// rejects the sequence just keeps its native mouse behaviour.
+fn set_mouse_capture(on: bool) {
+    let _ = if on {
+        crossterm::execute!(io::stdout(), event::EnableMouseCapture)
+    } else {
+        crossterm::execute!(io::stdout(), event::DisableMouseCapture)
+    };
 }
 
 fn next_timeout(app: &App) -> Duration {
@@ -401,10 +432,12 @@ fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
 /// token in the detail pane toggles that filter, and the scroll wheel
 /// moves the cursor up/down like `j`/`k`.
 /// Ignored outside Normal/Visual.
-fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+/// Returns `true` when the event changed state (and so needs a redraw).
+fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
     if !matches!(app.mode, Mode::Normal | Mode::Visual) {
-        return;
+        return false;
     }
+    let before = app.cursor;
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
             if let Some(target) = app
@@ -412,15 +445,19 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 .or_else(|| app.detail_target_at(mouse.column, mouse.row))
             {
                 app.toggle_filter_target(target);
-            } else if let Some(i) = app.row_at(mouse.column, mouse.row) {
+                app.clamp_cursor();
+                return true;
+            }
+            if let Some(i) = app.row_at(mouse.column, mouse.row) {
                 app.cursor = i;
             }
         }
         MouseEventKind::ScrollDown => app.cursor = app.cursor.saturating_add(1),
         MouseEventKind::ScrollUp => app.cursor = app.cursor.saturating_sub(1),
-        _ => {}
+        _ => return false,
     }
     app.clamp_cursor();
+    app.cursor != before
 }
 
 /// First-run welcome prompt. `c` creates `./todo.txt` (the App's current
@@ -2553,13 +2590,11 @@ mod tests {
     }
 
     fn build_app_with_raw(raw: &str) -> App {
-        let path = std::env::temp_dir().join(format!(
-            "tuxedo-bindings-{}-{:?}.txt",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let path = mktempcfg("mouse-bindings");
         let _ = std::fs::write(&path, raw);
-        App::new(path, raw.into(), "2026-05-07".into(), Config::default())
+        let mut app = App::new(path, raw.into(), "2026-05-07".into(), Config::default());
+        app.config_path = Some(mktempcfg("mouse-config"));
+        app
     }
 
     fn build_app_for_filters_mouse() -> App {
@@ -2708,6 +2743,37 @@ mod tests {
             app.filter().project,
             None,
             "clicking where the sidebar used to be, after it was hidden, must not apply a stale filter"
+        );
+    }
+
+    #[test]
+    fn mouse_motion_does_not_request_a_redraw() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+        for kind in [
+            MouseEventKind::Moved,
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            assert!(!handle_mouse(&mut app, mouse(kind, 3, 4)), "{kind:?}");
+        }
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn mouse_redraws_only_when_the_cursor_moves() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+        let click = mouse(MouseEventKind::Down(MouseButton::Left), 3, 4);
+        assert!(handle_mouse(&mut app, click));
+        assert!(
+            !handle_mouse(&mut app, click),
+            "re-clicking the current row"
+        );
+        app.cursor = 0;
+        assert!(
+            !handle_mouse(&mut app, mouse(MouseEventKind::ScrollUp, 3, 4)),
+            "scrolling up at the top"
         );
     }
 

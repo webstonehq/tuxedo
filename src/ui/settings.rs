@@ -4,7 +4,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::action::Action;
 use crate::app::App;
 use crate::ui::header;
 
@@ -28,7 +27,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             // title: None,
             // file: "settings",
             count: app.tasks().len(),
-            hidden: 0,
             sort: app.sort_label(),
             filter: None,
         },
@@ -48,109 +46,49 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "(unavailable)".into());
 
-    let keys = |action| {
-        let label = app.keybinds.keys_label(action);
-        if label.is_empty() {
-            "palette".to_string()
-        } else {
-            label
-        }
-    };
-    let mut theme_keys = app.keybinds.effective_keys(Action::OpenThemePicker);
-    theme_keys.extend(app.keybinds.effective_keys(Action::CycleTheme));
-    let theme_keys = if theme_keys.is_empty() {
-        "palette".to_string()
-    } else {
-        theme_keys.join(", ")
-    };
-
     let items: &[(&str, Option<String>)] = &[
         ("FILES", None),
         ("  todo file", Some(app.file_path.display().to_string())),
         ("  config file", Some(config_path)),
         ("", Some("".into())),
         ("DISPLAY", None),
-        (
-            "  theme",
-            Some(format!("{} ▾  ({} to cycle)", theme.name, theme_keys)),
-        ),
-        (
-            "  density",
-            Some(format!(
-                "{} ▾  ({} to cycle)",
-                density,
-                keys(Action::CycleDensity)
-            )),
-        ),
+        ("  theme", Some(format!("{} ▾  (T to cycle)", theme.name))),
+        ("  density", Some(format!("{} ▾  (D to cycle)", density))),
         (
             "  line numbers",
-            Some(format!(
-                "{}  ({} to toggle)",
-                on(app.prefs.layout.line_num),
-                keys(Action::ToggleLineNum)
-            )),
+            Some(format!("{}  (L to toggle)", on(app.prefs.layout.line_num))),
         ),
         ("  task count", Some(on(app.prefs.layout.task_count).into())),
         ("  status bar", Some(on(app.prefs.layout.status_bar).into())),
         (
             "  filter sidebar",
-            Some(format!(
-                "{}  ({} to toggle)",
-                on(app.prefs.layout.left),
-                keys(Action::ToggleLeftPane)
-            )),
+            Some(format!("{}  ([ to toggle)", on(app.prefs.layout.left))),
         ),
         (
             "  detail sidebar",
-            Some(format!(
-                "{}  ({} to toggle)",
-                on(app.prefs.layout.right),
-                keys(Action::ToggleRightPane)
-            )),
+            Some(format!("{}  (] to toggle)", on(app.prefs.layout.right))),
         ),
         (
             "  show done in list",
-            Some(format!(
-                "{}  ({} to toggle)",
-                on(app.prefs.show_done),
-                keys(Action::ToggleShowDone)
-            )),
+            Some(format!("{}  (H to toggle)", on(app.prefs.show_done))),
         ),
         (
             "  show future in list",
-            Some(format!(
-                "{}  ({} to toggle)",
-                on(app.prefs.show_future),
-                keys(Action::ToggleShowFuture)
-            )),
+            Some(format!("{}  (F to toggle)", on(app.prefs.show_future))),
         ),
         ("", Some("".into())),
         ("BEHAVIOR", None),
         (
             "  default sort",
-            Some(format!(
-                "{} ({} to cycle)",
-                app.sort_label(),
-                keys(Action::CycleSort)
-            )),
+            Some(format!("{} (S to cycle)", app.sort_label())),
         ),
         (
-            "  grouping",
-            Some(format!(
-                "{} ({} to choose)",
-                app.prefs.group_by.label(),
-                app.keybinds.keys_label(crate::action::Action::PickGrouping)
-            )),
+            "  group by",
+            Some(format!("{} (fg to choose)", app.prefs.group_by.label())),
         ),
         ("", Some("".into())),
         ("KEYBINDINGS", None),
-        (
-            "  ",
-            Some(format!(
-                "press {} for the full list",
-                keys(Action::OpenHelp)
-            )),
-        ),
+        ("  ", Some("press ? for the full list".into())),
     ];
 
     for (k, v) in items {

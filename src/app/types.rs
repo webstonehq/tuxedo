@@ -43,6 +43,7 @@ pub enum Mode {
     /// Theme picker dialog — j/k to preview themes, Enter to accept,
     /// Esc to revert.
     PickTheme,
+    /// Grouping picker (`fg`) — j/k to move, Enter to apply, Esc to cancel.
     PickGrouping,
     /// First-run welcome prompt, shown when `tuxedo` is launched with no
     /// target and no `./todo.txt` exists. `c` creates `./todo.txt`, `s`
@@ -102,7 +103,10 @@ impl FromStr for Sort {
     }
 }
 
-/// Persistent grouping choice, independent of the member sort.
+/// How the list view groups tasks under section headers, independent of the
+/// sort that orders tasks inside each group. `Auto` follows the sort, which
+/// is the long-standing behavior: priority sort groups by priority, due sort
+/// by due bucket, file order has no groups.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum GroupBy {
     #[default]
@@ -115,6 +119,7 @@ pub enum GroupBy {
 impl GroupBy {
     pub const ALL: [Self; 4] = [Self::Auto, Self::None, Self::Priority, Self::Due];
 
+    /// The grouping actually applied under `sort`.
     pub fn effective(self, sort: Sort) -> Self {
         match (self, sort) {
             (Self::Auto, Sort::Priority) => Self::Priority,
@@ -126,10 +131,10 @@ impl GroupBy {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Follow sort",
-            Self::None => "None",
-            Self::Priority => "Priority",
-            Self::Due => "Due date",
+            Self::Auto => "follow sort",
+            Self::None => "none",
+            Self::Priority => "priority",
+            Self::Due => "due date",
         }
     }
 }

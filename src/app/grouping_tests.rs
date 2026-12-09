@@ -1,536 +1,259 @@
-//! Grouping is a projection over matching tasks; it must never change storage.
+//! Grouping (`group_by`, DONE group), `za` folding, header visibility while
+//! scrolling (#177) and selection remapping after storage shifts.
+#![allow(clippy::unwrap_used)]
+
 use super::test_support::build_app;
 use super::*;
+use ratatui::{Terminal, backend::TestBackend};
 
-#[test]
-fn grouping_sort_matrix_preserves_members_order_and_storage() {
-    let raw = "(Z) z due:2026-05-06\n(A) a due:2026-05-25\nplain\n(A) tie due:2026-05-25\nx 2026-05-01 (A) done due:2026-05-04\n";
-    for group_by in GroupBy::ALL {
-        for sort in [Sort::Priority, Sort::Due, Sort::File] {
-            let mut app = build_app(raw);
-            app.prefs.group_by = group_by;
-            app.prefs.sort = sort;
-            app.prefs.show_done = true;
-            app.recompute_visible();
-            let effective = group_by.effective(sort);
-            assert_eq!(app.visible_indices().len(), 5);
-            let unique: std::collections::HashSet<_> = app.visible_indices().iter().collect();
-            assert_eq!(unique.len(), 5);
-            let mut expected = vec![0, 1, 2, 3, 4];
-            crate::core::filter::sort_by_prefs(&mut expected, app.tasks(), sort);
-            if effective != GroupBy::None {
-                assert_eq!(app.visible_indices().last(), Some(&4));
-                assert_eq!(app.visible_groups().last(), Some(&GroupKey::Done));
-                for row in app.display_rows() {
-                    if let DisplayRow::Header { key, count } = row {
-                        let members: Vec<_> = app
-                            .visible_indices()
-                            .iter()
-                            .zip(app.visible_groups())
-                            .filter(|(_, g)| *g == key)
-                            .map(|(i, _)| *i)
-                            .collect();
-                        let sorted: Vec<_> = expected
-                            .iter()
-                            .filter(|i| members.contains(i))
-                            .copied()
-                            .collect();
-                        assert_eq!(members, sorted);
-                        assert_eq!(*count, members.len());
-                    }
-                }
-                if effective == GroupBy::Priority {
-                    assert_eq!(app.visible_indices(), &[1, 3, 0, 2, 4]);
-                } else {
-                    assert_eq!(app.visible_indices(), &[0, 1, 3, 2, 4]);
-                }
-            } else {
-                assert_eq!(app.visible_indices(), expected);
-                assert!(
-                    app.display_rows()
-                        .iter()
-                        .all(|r| matches!(r, DisplayRow::Task(_)))
-                );
-            }
-            assert_eq!(
-                std::fs::read_to_string(&app.file_path).expect("fixture IO"),
-                raw
-            );
-            assert!(app.store.history.is_empty());
-        }
-    }
-}
-
-#[test]
-fn grouped_filters_counts_and_header_identity() {
-    let mut app = build_app(
-        "(A) match +work @desk\n(Z) match +work @desk\nmatch +work @desk\nx 2026-05-01 (A) match +work @desk\n(A) match +work @desk t:2030-01-01\n(A) other +home\n",
-    );
-    app.prefs.group_by = GroupBy::Priority;
-    app.set_project_filter(Some("work".into()));
-    app.set_context_filter(Some("desk".into()));
-    app.set_search("match".into());
-    assert_eq!(app.visible_indices(), &[0, 1, 2]);
-    app.prefs.show_done = true;
-    app.prefs.show_future = true;
-    app.recompute_visible();
-    assert_eq!(app.visible_indices(), &[0, 4, 1, 2, 3]);
-    let header = app
-        .display_rows()
+fn raws(app: &App) -> Vec<&str> {
+    app.visible_indices()
         .iter()
-        .position(|r| matches!(r, DisplayRow::Header { .. }))
-        .expect("group header");
-    app.cursor = header;
-    assert_eq!(app.cur_abs(), None);
-    assert!(app.cur_task().is_none());
-    let before = std::fs::read(&app.file_path).expect("fixture IO");
-    app.add_project_to_current("accident");
-    app.toggle_context_on_current("accident");
-    app.move_tasks(true);
-    app.create_or_open_note_for_current();
-    assert_eq!(std::fs::read(&app.file_path).expect("fixture IO"), before);
-    assert!(app.store.history.is_empty());
-    assert_eq!(app.flash_active(), Some("group header — choose a task"));
+        .map(|&i| app.tasks()[i].raw.as_str())
+        .collect()
 }
 
-#[test]
-fn grouping_persists_independently_and_hot_reloads() {
-    let mut app = build_app("a\n");
-    for group_by in GroupBy::ALL {
-        app.prefs.group_by = group_by;
-        app.prefs.sort = Sort::File;
-        app.save_prefs();
-        let cfg = Config::load_from(app.config_path.as_ref().expect("isolated config path"));
-        assert_eq!(cfg.group_by, Some(group_by));
-        assert_eq!(cfg.sort, Some(Sort::File));
-        app.reload_config(cfg);
-        assert_eq!(app.prefs.group_by, group_by);
-        assert_eq!(app.prefs.sort, Sort::File);
-    }
-    for content in ["sort = due\n", "sort = due\ngroup_by = unknown\n"] {
-        std::fs::write(
-            app.config_path.as_ref().expect("isolated config path"),
-            content,
-        )
-        .expect("fixture IO");
-        app.reload_config(Config::load_from(
-            app.config_path.as_ref().expect("isolated config path"),
-        ));
-        assert_eq!(app.prefs.group_by, GroupBy::Auto);
-        assert!(matches!(
-            app.display_rows()[0],
-            DisplayRow::Header {
-                key: GroupKey::ListDue(_),
-                ..
-            }
-        ));
-    }
-}
-
-#[test]
-fn explicit_due_group_order_uses_effective_week_start() {
-    let mut app = build_app(
-        "no due\nlater due:2026-05-25\nnext due:2026-05-10\nthis due:2026-05-09\ntoday due:2026-05-06\nover due:2026-05-04\nx 2026-05-01 retained due:2026-05-04\n",
-    );
-    app.prefs.group_by = GroupBy::Due;
-    app.prefs.sort = Sort::File;
-    app.prefs.show_done = true;
-    app.prefs.week_start = WeekStart::Sunday;
-    app.recompute_visible();
-    assert_eq!(app.visible_indices(), &[5, 4, 3, 2, 1, 0, 6]);
-    let headers: Vec<_> = app
-        .display_rows()
-        .iter()
-        .filter_map(|r| match r {
-            DisplayRow::Header { key, .. } => Some(key.clone()),
-            _ => None,
+fn render(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+    let buf = terminal.backend().buffer();
+    (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn press_za(app: &mut App) {
+    app.toggle_group();
+}
+
+#[test]
+fn done_tasks_form_a_trailing_group_only_when_grouped() {
+    let raw = "x 2026-05-01 (A) shipped\n(B) later\n(A) first\nplain\n";
+    let mut app = build_app(raw);
+    app.prefs.show_done = true;
+    app.recompute_visible();
     assert_eq!(
-        headers,
+        raws(&app),
         [
-            GroupKey::ListDue(ListDueBucket::Overdue),
-            GroupKey::ListDue(ListDueBucket::Today),
-            GroupKey::ListDue(ListDueBucket::ThisWeek),
-            GroupKey::ListDue(ListDueBucket::NextWeek),
-            GroupKey::ListDue(ListDueBucket::Later),
-            GroupKey::ListDue(ListDueBucket::NoDue),
-            GroupKey::Done
+            "(A) first",
+            "(B) later",
+            "plain",
+            "x 2026-05-01 (A) shipped"
         ]
     );
-    app.reload_config(Config {
-        sort: Some(Sort::File),
-        group_by: Some(GroupBy::Due),
-        week_start: Some(WeekStart::Monday),
-        show_done: Some(true),
-        ..Config::default()
-    });
-    assert_eq!(
-        app.visible_groups()[3],
-        GroupKey::ListDue(ListDueBucket::ThisWeek)
-    );
-    assert_eq!(
-        app.display_rows()
-            .iter()
-            .filter(|r| matches!(r, DisplayRow::Header { .. }))
-            .count(),
-        6
-    );
-}
+    assert_eq!(app.visible_groups().last(), Some(&GroupKey::Done));
 
-#[test]
-fn grouped_file_movement_respects_headers_groups_and_history() {
-    let raw = "(A) first\n(B) other\n(A) second\n";
-    let mut app = build_app(raw);
-    app.prefs.group_by = GroupBy::Priority;
+    // Ungrouped (file order) keeps done tasks where they are.
     app.prefs.sort = Sort::File;
     app.recompute_visible();
-    app.follow_cursor(0);
-    app.move_tasks(true);
-    assert_eq!(app.tasks()[0].raw, "(A) second");
-    assert_eq!(app.tasks()[1].raw, "(B) other");
-    assert_eq!(app.cur_abs(), Some(2));
-    let before = std::fs::read(&app.file_path).expect("fixture");
-    app.move_tasks(true);
-    assert_eq!(std::fs::read(&app.file_path).expect("fixture"), before);
-    assert_eq!(app.store.history.len(), 1);
-    app.undo();
-    assert_eq!(
-        std::fs::read_to_string(&app.file_path).expect("fixture"),
-        raw
-    );
-    app.selection.toggle(0);
-    app.selection.toggle(1);
-    app.mode = Mode::Visual;
-    app.move_tasks(true);
-    assert_eq!(app.flash_active(), Some("selection spans sort groups"));
-    assert!(app.store.history.is_empty());
-}
-
-fn focus_header(app: &mut App, key: GroupKey) {
-    app.cursor = app
-        .display_rows()
-        .iter()
-        .position(|r| matches!(r, DisplayRow::Header { key: k, .. } if *k == key))
-        .expect("header");
+    assert_eq!(app.visible_indices(), [0, 1, 2, 3]);
+    assert!(app.visible_groups().iter().all(|g| *g == GroupKey::None));
 }
 
 #[test]
-fn collapse_prunes_only_its_members_and_next_bulk_matches_count() {
-    let raw = "(A) first\n(B) other\n(A) second\n";
+fn group_by_regroups_without_changing_member_order() {
+    let raw = "(B) b-late due:2026-05-20\n(A) a-late due:2026-05-21\n(B) b-soon due:2026-05-07\n(A) a-soon due:2026-05-08\n";
     let mut app = build_app(raw);
+    app.prefs.sort = Sort::Due;
     app.prefs.group_by = GroupBy::Priority;
     app.recompute_visible();
-    for i in 0..3 {
-        app.selection.toggle(i);
-    }
-    app.mode = Mode::Visual;
-    focus_header(&mut app, GroupKey::ListPriority(Some('A')));
-    app.toggle_group();
-    assert!(app.focused_header().is_some());
-    assert_eq!(app.cur_abs(), None);
-    assert_eq!(app.navigable_indices().collect::<Vec<_>>(), [1]);
-    assert_eq!(app.visible_indices().len(), 3);
-    assert_eq!(app.hidden_by_collapse(), 2);
-    assert_eq!(app.selection.len(), 1);
-    assert!(app.selection.is_selected(1));
-    assert_eq!(app.flash_active(), Some("cleared 2 hidden selected tasks"));
+    // Grouped by priority, ordered by due date inside each group.
     assert_eq!(
-        std::fs::read_to_string(&app.file_path).expect("fixture"),
-        raw
+        raws(&app),
+        [
+            "(A) a-soon due:2026-05-08",
+            "(A) a-late due:2026-05-21",
+            "(B) b-soon due:2026-05-07",
+            "(B) b-late due:2026-05-20",
+        ]
     );
-    assert!(app.store.history.is_empty());
-    app.toggle_group();
-    assert_eq!(app.selection.len(), 1, "expansion never restores selection");
-    app.toggle_group();
-    app.complete_selected();
-    assert!(app.tasks()[1].done);
-    assert!(!app.tasks()[0].done && !app.tasks()[2].done);
-    app.undo();
-    assert_eq!(
-        std::fs::read_to_string(&app.file_path).expect("fixture"),
-        raw
-    );
-    assert!(app.group_collapsed(&GroupKey::ListPriority(Some('A'))));
+    app.prefs.group_by = GroupBy::None;
+    app.recompute_visible();
+    assert!(app.visible_groups().iter().all(|g| *g == GroupKey::None));
+    // Storage is untouched by grouping.
+    assert_eq!(app.tasks()[0].raw, "(B) b-late due:2026-05-20");
 }
 
 #[test]
-fn all_collapsed_headers_remain_and_mode_changes_expand() {
-    let mut app = build_app("(A) a\n(B) b\nplain\n");
-    app.prefs.group_by = GroupBy::Priority;
-    app.recompute_visible();
-    for key in [
-        GroupKey::ListPriority(Some('A')),
-        GroupKey::ListPriority(Some('B')),
-        GroupKey::ListPriority(None),
-    ] {
-        focus_header(&mut app, key);
-        app.toggle_group();
-    }
-    assert_eq!(app.display_rows().len(), 3);
-    assert_eq!(app.hidden_by_collapse(), 3);
-    assert_eq!(app.navigable_indices().count(), 0);
-    app.cycle_sort();
-    assert_eq!(
-        app.hidden_by_collapse(),
-        3,
-        "explicit grouping retains collapse across sort"
-    );
-    app.set_view(View::Archive);
-    assert!(app.display_rows().is_empty());
-    app.set_view(View::List);
-    assert_eq!(app.hidden_by_collapse(), 3);
-    app.toggle_group();
-    assert_eq!(app.hidden_by_collapse(), 2);
-    app.prefs.group_by = GroupBy::Auto;
-    app.recompute_visible();
-    assert_eq!(app.hidden_by_collapse(), 0);
-    focus_header(&mut app, GroupKey::ListDue(ListDueBucket::NoDue));
-    app.toggle_group();
-    app.cycle_sort(); // due -> file changes effective grouping
-    assert_eq!(app.hidden_by_collapse(), 0);
-    assert!(
-        app.display_rows()
-            .iter()
-            .all(|r| matches!(r, DisplayRow::Task(_)))
-    );
-}
-
-#[test]
-fn grouping_picker_cancel_preserves_every_view_state_and_commit_persists() {
-    let mut app = build_app("(A) a\n(B) b\n");
-    focus_header(&mut app, GroupKey::ListPriority(Some('A')));
-    app.toggle_group();
-    app.selection.toggle(1);
-    app.mode = Mode::Visual;
-    let rows = app.display_rows().to_vec();
-    let cursor = app.cursor;
+fn grouping_picker_applies_persists_and_cancels() {
+    let mut app = build_app("(A) a\nb\n");
     app.enter_pick_grouping();
-    app.pick_grouping_step(true);
+    assert_eq!(app.mode, Mode::PickGrouping);
+    app.pick_grouping_step(true); // auto -> none
     app.pick_grouping_cancel();
-    assert_eq!(app.mode, Mode::Visual);
     assert_eq!(app.prefs.group_by, GroupBy::Auto);
-    assert_eq!(app.display_rows(), rows);
-    assert_eq!(app.cursor, cursor);
-    assert!(app.selection.is_selected(1));
-    assert!(app.group_collapsed(&GroupKey::ListPriority(Some('A'))));
+    assert_eq!(app.mode, Mode::Normal);
+
     app.enter_pick_grouping();
-    app.pick_grouping_step(true);
+    app.pick_grouping_step(false); // auto -> due (wraps)
     app.pick_grouping_accept();
-    assert_eq!(app.prefs.group_by, GroupBy::None);
-    assert_eq!(app.hidden_by_collapse(), 0);
-    assert!(app.selection.is_selected(1));
-    let cfg = Config::load_from(app.config_path.as_ref().expect("config path"));
-    assert_eq!(cfg.group_by, Some(GroupBy::None));
-    assert_eq!(cfg.sort, Some(Sort::Priority));
-    assert!(app.store.history.is_empty());
+    assert_eq!(app.prefs.group_by, GroupBy::Due);
+    let saved = crate::config::Config::load_from(app.config_path.as_ref().unwrap());
+    assert_eq!(saved.group_by, Some(GroupBy::Due));
 }
 
 #[test]
-fn selected_task_entering_collapsed_group_is_pruned_and_header_followed() {
-    let mut app = build_app("(A) a\nplain\n");
-    focus_header(&mut app, GroupKey::ListPriority(Some('A')));
-    app.toggle_group();
-    app.follow_cursor(1);
-    app.selection.toggle(1);
-    app.cycle_priority(1); // none -> A
-    assert!(app.selection.is_empty());
-    assert_eq!(app.flash_active(), Some("cleared 1 hidden selected task"));
-    assert_eq!(
-        app.focused_header(),
-        Some(&GroupKey::ListPriority(Some('A')))
-    );
-    app.undo();
-    assert_eq!(app.navigable_indices().collect::<Vec<_>>(), [1]);
-    assert!(app.selection.is_empty());
-    // Existing external-reload contract clears selections rather than trying
-    // to infer identity from changed line positions; feedback includes count.
-    app.selection.toggle(1);
-    std::fs::write(&app.file_path, "(A) a\n(A) external\n").expect("fixture");
-    assert!(!app.check_external_changes());
-    assert_eq!(app.hidden_by_collapse(), 2);
-    assert!(app.selection.is_empty());
-    assert!(app.flash_active().expect("notice").contains("cleared 1"));
+fn za_folds_the_cursor_group_into_one_row_and_unfolds_it() {
+    let mut app = build_app("(A) a1\n(A) a2\n(B) b1\n");
+    assert_eq!(app.rows().len(), 3);
+    app.cursor = 1; // on a2
+    press_za(&mut app);
+    let folded = Row::Folded(GroupKey::ListPriority(Some('A')));
+    assert_eq!(app.rows(), [folded.clone(), Row::Task(2)]);
+    assert_eq!(app.cursor, 0, "cursor parks on the folded row");
+    assert_eq!(app.cur_abs(), None);
+    // Counts still include folded tasks.
+    assert_eq!(app.visible_indices().len(), 3);
+
+    // j/k step over the fold as a single row.
+    app.cursor = 1;
+    assert_eq!(app.cur_abs(), Some(2));
+
+    app.cursor = 0;
+    press_za(&mut app);
+    assert_eq!(app.rows(), [Row::Task(0), Row::Task(1), Row::Task(2)]);
+    assert_eq!(app.cur_abs(), Some(0), "unfolding lands on the first task");
 }
 
 #[test]
-fn collapsed_tasks_cannot_be_bulk_targets_even_with_invalid_explicit_selection() {
-    for delete in [false, true] {
-        let raw = "(A) hidden\n(B) visible\n";
-        let mut app = build_app(raw);
-        focus_header(&mut app, GroupKey::ListPriority(Some('A')));
-        app.toggle_group();
-        app.selection.toggle(0); // deliberately inject invalid stale selection
-        if delete {
-            app.delete_selected();
-        } else {
-            app.complete_selected();
-        }
-        assert_eq!(
-            std::fs::read_to_string(&app.file_path).expect("fixture"),
-            raw
-        );
-        assert_eq!(app.flash_active(), Some("selection includes hidden tasks"));
-        app.mode = Mode::Visual;
-        app.move_tasks(true);
-        assert_eq!(
-            std::fs::read_to_string(&app.file_path).expect("fixture"),
-            raw
-        );
-        assert!(app.store.history.is_empty());
-    }
+fn folded_group_renders_marker_only_on_that_header() {
+    let mut app = build_app("(A) a1\n(A) a2\n(B) b1\n");
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    let text = render(&app, 100, 12);
+    assert!(!text.contains("[+]") && !text.contains("[-]"), "{text}");
+
+    press_za(&mut app);
+    let text = render(&app, 100, 12);
+    let marked: Vec<&str> = text.lines().filter(|l| l.contains("[+]")).collect();
+    assert_eq!(marked.len(), 1, "{text}");
+    assert!(marked[0].contains("PRIORITY A") && marked[0].contains("2 hidden"));
+    assert!(!text.contains("a1") && !text.contains("a2"));
+    assert!(text.contains("b1"));
 }
 
 #[test]
-fn selection_follows_task_identity_after_delete_recurring_insert_and_archive() {
-    // Selection may persist after leaving Visual mode; subsequent writes must
-    // remap identities before recompute can prune collapsed memberships.
-    let mut app = build_app("(A) first\n(B) selected\n(C) last\n");
-    app.selection.toggle(1);
-    app.delete(0);
-    assert!(app.selection.is_selected(0));
-    assert!(!app.selection.is_selected(1));
+fn za_on_an_ungrouped_list_changes_nothing() {
+    let mut app = build_app("a\nb\n");
+    app.prefs.sort = Sort::File;
+    app.recompute_visible();
+    press_za(&mut app);
+    assert_eq!(app.rows(), [Row::Task(0), Row::Task(1)]);
+    assert!(app.flash_active().is_some());
+}
+
+#[test]
+fn folding_deselects_the_tasks_it_hides() {
+    let mut app = build_app("(A) a1\n(A) a2\n(B) b1\n");
     app.mode = Mode::Visual;
-    app.delete_selected();
-    assert_eq!(app.tasks()[0].raw, "(C) last");
+    app.selection.toggle(0);
+    app.selection.toggle(2);
+    app.cursor = 0;
+    press_za(&mut app);
+    assert!(!app.selection.is_selected(0));
+    assert!(app.selection.is_selected(2));
+}
 
-    let mut app = build_app("(A) recurring rec:1d\n(B) selected\n(C) last\n");
+#[test]
+fn changing_the_grouping_drops_folds() {
+    let mut app = build_app("(A) a due:2026-05-07\n(B) b\n");
+    press_za(&mut app);
+    assert!(matches!(app.rows()[0], Row::Folded(_)));
+    app.cycle_sort(); // priority -> due: different groups
+    assert!(app.rows().iter().all(|r| matches!(r, Row::Task(_))));
+}
+
+#[test]
+fn moving_a_task_never_crosses_into_another_group() {
+    // Sorted by file order but grouped by priority: the two tasks are
+    // neighbours on screen yet in different groups.
+    let mut app = build_app("(A) a\n(B) b\n");
+    app.prefs.sort = Sort::File;
+    app.prefs.group_by = GroupBy::Priority;
+    app.recompute_visible();
+    app.cursor = 0;
+    app.move_tasks(true);
+    assert_eq!(app.tasks()[0].raw, "(A) a");
+}
+
+/// Walk the cursor from the bottom row up to `target`, rendering each step
+/// like the event loop does so the scroll offset carries over.
+fn walk_up_to(app: &mut App, target: usize) -> String {
+    app.cursor = app.rows().len() - 1;
+    let mut text = render(app, 80, 10);
+    while app.cursor > target {
+        app.cursor -= 1;
+        text = render(app, 80, 10);
+    }
+    text
+}
+
+#[test]
+fn moving_up_to_a_groups_first_task_keeps_its_header_visible() {
+    let mut raw = String::from(
+        "(A) a-only
+",
+    );
+    raw.extend((0..20).map(|i| format!("(B) b{i}\n")));
+    let mut app = build_app(&raw);
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    app.prefs.density = Density::Compact;
+    app.recompute_visible();
+    let text = walk_up_to(&mut app, 1); // first B task
+    assert!(text.contains("b0"), "{text}");
+    assert!(text.contains("PRIORITY B"), "{text}");
+}
+
+#[test]
+fn archive_moving_up_to_a_dates_first_task_keeps_its_header_visible() {
+    let mut app = build_app("a\n");
+    let mut done = String::from("x 2026-05-02 2026-04-01 newest\n");
+    done.extend((0..20).map(|i| format!("x 2026-05-01 2026-04-01 older{i}\n")));
+    let path = app.archive().path().to_path_buf();
+    app.store.archive =
+        crate::app::Archive::for_test(crate::todo::parse_file(&done), String::new(), path);
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    app.prefs.density = Density::Compact;
+    app.set_view(View::Archive);
+    let first = app
+        .visible_indices()
+        .iter()
+        .position(|&i| app.archive().tasks()[i].raw.ends_with("older0"))
+        .unwrap();
+    let text = walk_up_to(&mut app, first);
+    assert!(text.contains("older0"), "{text}");
+    assert!(text.contains("2026-05-01"), "{text}");
+}
+
+#[test]
+fn selection_follows_tasks_after_delete_archive_and_recurrence() {
+    // Delete an earlier task: later selections shift down with their task.
+    let mut app = build_app("a\nb\nc\n");
+    app.selection.toggle(2);
+    app.delete(0);
+    assert!(app.selection.is_selected(1));
+    assert_eq!(app.tasks()[1].raw, "c");
+
+    // Archive removes done lines before the selected one.
+    let mut app = build_app("x 2026-05-01 done\nkeep\nselected\n");
+    app.selection.toggle(2);
+    app.archive_completed();
+    assert_eq!(app.tasks()[1].raw, "selected");
+    assert!(app.selection.is_selected(1));
+    assert_eq!(app.selection.len(), 1);
+
+    // A recurring task's successor is inserted after it.
+    let mut app = build_app("water plants rec:1w\nselected\n");
     app.selection.toggle(1);
     app.toggle_complete(0);
+    assert_eq!(app.tasks()[2].raw, "selected");
     assert!(app.selection.is_selected(2));
-    assert_eq!(app.tasks()[2].raw, "(B) selected");
-    app.mode = Mode::Visual;
-    app.delete_selected();
-    assert!(app.tasks().iter().any(|t| t.raw == "(C) last"));
-    assert!(!app.tasks().iter().any(|t| t.raw == "(B) selected"));
-
-    let mut app = build_app("x 2026-05-01 done\n(B) selected\n(C) last\n");
-    app.selection.toggle(1);
-    app.archive_completed();
-    assert!(app.selection.is_selected(0));
-    assert_eq!(app.tasks()[0].raw, "(B) selected");
-    app.mode = Mode::Visual;
-    app.delete_selected();
-    assert_eq!(app.tasks()[0].raw, "(C) last");
-}
-
-#[test]
-fn bulk_mutations_keep_unselected_surviving_focus_and_next_action() {
-    for complete in [false, true] {
-        let raw = if complete {
-            "(A) Alpha rec:1d\n(A) Beta\n(A) Gamma\n(A) Delta\n"
-        } else {
-            "(A) Alpha\n(A) Beta\n(A) Gamma\n(A) Delta\n"
-        };
-        let mut app = build_app(raw);
-        app.selection.toggle(0);
-        app.follow_cursor(2);
-        app.mode = Mode::Visual;
-        if complete {
-            app.complete_selected();
-        } else {
-            app.delete_selected();
-        }
-        assert_eq!(app.cur_task().expect("focused survivor").raw, "(A) Gamma");
-        assert_eq!(app.cur_abs(), Some(if complete { 3 } else { 1 }));
-        assert!(app.selection.is_empty());
-        assert_eq!(app.mode, Mode::Normal);
-        assert_eq!(app.store.history.len(), 1);
-        let after_bulk = std::fs::read(&app.file_path).expect("fixture");
-        app.delete(app.cur_abs().expect("focused task index"));
-        assert!(!app.tasks().iter().any(|task| task.raw == "(A) Gamma"));
-        assert!(app.tasks().iter().any(|task| task.raw == "(A) Beta"));
-        assert!(app.tasks().iter().any(|task| task.raw == "(A) Delta"));
-        assert_eq!(app.store.history.len(), 2);
-        app.undo();
-        assert_eq!(std::fs::read(&app.file_path).expect("fixture"), after_bulk);
-        app.undo();
-        assert_eq!(
-            std::fs::read_to_string(&app.file_path).expect("fixture"),
-            raw
-        );
-        assert!(app.store.history.is_empty());
-    }
-}
-
-#[test]
-fn bulk_focus_remapping_distinguishes_duplicates_and_actual_spawns() {
-    // Only Alpha spawns: the other selected row has an invalid recurrence.
-    // The two duplicate rows are byte-identical, so raw-text matching cannot
-    // identify the focused second occurrence after positions shift.
-    let raw = "(A) Alpha rec:1d\n(A) duplicate\n(A) no successor rec:invalid\n(A) duplicate\n(B) collapsed\n";
-    for complete in [false, true] {
-        let mut app = build_app(raw);
-        focus_header(&mut app, GroupKey::ListPriority(Some('B')));
-        app.toggle_group();
-        app.selection.toggle(0);
-        app.selection.toggle(2);
-        app.follow_cursor(3);
-        app.mode = Mode::Visual;
-        if complete {
-            app.complete_selected();
-        } else {
-            app.delete_selected();
-        }
-        let focused = if complete { 4 } else { 1 };
-        let first_duplicate = if complete { 2 } else { 0 };
-        assert_eq!(app.cur_abs(), Some(focused));
-        assert_eq!(app.tasks()[focused].raw, app.tasks()[first_duplicate].raw);
-        assert!(app.group_collapsed(&GroupKey::ListPriority(Some('B'))));
-        assert_eq!(app.hidden_by_collapse(), 1);
-        assert!(app.selection.is_empty());
-        assert_eq!(app.store.history.len(), 1);
-        app.cycle_priority(app.cur_abs().expect("second duplicate"));
-        assert_eq!(app.tasks()[first_duplicate].priority, Some('A'));
-        assert_eq!(app.tasks()[focused].priority, Some('B'));
-        assert_eq!(
-            app.focused_header(),
-            Some(&GroupKey::ListPriority(Some('B')))
-        );
-        assert_eq!(app.hidden_by_collapse(), 2);
-        assert_eq!(app.store.history.len(), 2);
-        app.undo();
-        app.undo();
-        assert_eq!(
-            std::fs::read_to_string(&app.file_path).expect("fixture"),
-            raw
-        );
-        assert!(app.store.history.is_empty());
-    }
-}
-
-#[test]
-fn bulk_focus_preserves_collapsed_header_and_removed_task_falls_back_nearby() {
-    for complete in [false, true] {
-        let mut app = build_app("(A) Alpha rec:1d\n(A) Beta\n(B) hidden\n");
-        focus_header(&mut app, GroupKey::ListPriority(Some('B')));
-        app.toggle_group();
-        app.selection.toggle(0);
-        app.mode = Mode::Visual;
-        if complete {
-            app.complete_selected();
-        } else {
-            app.delete_selected();
-        }
-        assert_eq!(
-            app.focused_header(),
-            Some(&GroupKey::ListPriority(Some('B')))
-        );
-        assert_eq!(app.cur_abs(), None);
-        assert!(app.group_collapsed(&GroupKey::ListPriority(Some('B'))));
-    }
-    let mut app = build_app("(A) Alpha\n(A) Beta\n(A) Gamma\n(A) Delta\n");
-    app.follow_cursor(2);
-    app.selection.toggle(2);
-    app.delete_selected();
-    assert_eq!(app.cur_task().expect("nearby fallback").raw, "(A) Delta");
-    assert!(app.cursor < app.display_rows().len());
-    // A completed focused task may be filtered out; use a valid nearby row.
-    app.follow_cursor(0);
-    app.selection.toggle(0);
-    app.complete_selected();
-    assert_eq!(
-        app.cur_task().expect("filtered focus fallback").raw,
-        "(A) Beta"
-    );
+    assert_eq!(app.selection.len(), 1);
 }

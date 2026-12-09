@@ -40,7 +40,9 @@ pub enum Action {
     /// `fs` — name the active `/`-search and persist it.
     SaveCurrentFilter,
     CycleSort,
+    /// `fg` — open the grouping picker.
     PickGrouping,
+    /// `za` — collapse or expand the group the cursor is in.
     ToggleGroup,
     BeginPromptProject,
     BeginPromptContext,

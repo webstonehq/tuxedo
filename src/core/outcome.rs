@@ -144,13 +144,7 @@ pub enum RenameOutcome {
 
 #[derive(Debug)]
 pub enum BulkCompleteOutcome {
-    Done {
-        completed: usize,
-        spawned: usize,
-        /// Original task indices after which successors were inserted.
-        /// These are storage positions before any of the insertions.
-        inserted_after: Vec<usize>,
-    },
+    Done { completed: usize, spawned: usize },
     NothingToComplete,
     Aborted(Reconcile),
     Error(StoreError),

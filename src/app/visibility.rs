@@ -2,161 +2,77 @@ use super::App;
 use super::types::{GroupBy, Mode, View};
 use crate::core::filter::{self, ListDueBucket};
 
-/// Stable presentation identity, independent of member order and row offset.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// One entry per visible task, parallel to `visible_cache`. Renderers detect
+/// group transitions by comparing successive entries; when the list is not
+/// grouped every row is `None` so the renderer skips headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupKey {
     None,
     ArchiveDate(String),
     /// `Some('A'..='Z')` for a graded priority, `None` for unprioritized.
     ListPriority(Option<char>),
     ListDue(ListDueBucket),
+    /// Completed tasks (shown with `H`) in a grouped list, kept at the bottom.
     Done,
 }
 
-/// Focusable rows carry task identity only for real tasks. Archive headers
-/// retain their existing nonfocusable rendering and are not represented here.
+impl GroupKey {
+    /// Group order in a grouped list. Members keep the active sort's order
+    /// inside their group; unprioritized sorts after the graded priorities
+    /// and DONE always comes last.
+    fn rank(&self) -> (u8, u32) {
+        match self {
+            GroupKey::ListPriority(Some(c)) => (0, u32::from(*c)),
+            GroupKey::ListPriority(None) => (1, 0),
+            GroupKey::ListDue(bucket) => (0, *bucket as u32),
+            GroupKey::Done => (2, 0),
+            GroupKey::None | GroupKey::ArchiveDate(_) => (0, 0),
+        }
+    }
+}
+
+/// A cursor stop. Tasks are rows; a collapsed group is a single folded row
+/// standing in for all of its tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DisplayRow {
-    Header { key: GroupKey, count: usize },
+pub enum Row {
     Task(usize),
+    Folded(GroupKey),
 }
 
 impl App {
-    /// Matching task members currently reachable by list navigation.
-    pub fn navigable_indices(&self) -> impl Iterator<Item = usize> + '_ {
-        self.display_rows.iter().filter_map(|row| match row {
-            DisplayRow::Task(abs) => Some(*abs),
-            _ => None,
-        })
-    }
-
-    pub fn hidden_by_collapse(&self) -> usize {
-        self.visible_cache
-            .len()
-            .saturating_sub(self.navigable_indices().count())
-    }
-
-    pub fn group_collapsed(&self, key: &GroupKey) -> bool {
-        self.view == View::List && self.collapsed_groups.contains(key)
-    }
-
-    pub fn toggle_group(&mut self) {
-        let Some(key) = self.focused_header().cloned() else {
-            self.flash("choose a group header to collapse or expand");
-            return;
-        };
-        if !self.collapsed_groups.remove(&key) {
-            self.collapsed_groups.insert(key);
-        }
-        self.recompute_visible();
-    }
-
-    pub fn enter_pick_grouping(&mut self) {
-        self.grouping_pick_idx = GroupBy::ALL
-            .iter()
-            .position(|g| *g == self.prefs.group_by)
-            .unwrap_or(0);
-        self.grouping_pick_prior = self.mode;
-        self.mode = Mode::PickGrouping;
-    }
-
-    pub fn pick_grouping_step(&mut self, forward: bool) {
-        self.grouping_pick_idx =
-            (self.grouping_pick_idx + if forward { 1 } else { 3 }) % GroupBy::ALL.len();
-    }
-
-    pub fn pick_grouping_accept(&mut self) {
-        self.prefs.group_by = GroupBy::ALL[self.grouping_pick_idx];
-        self.mode = self.grouping_pick_prior;
-        self.recompute_visible();
-        self.save_prefs();
-    }
-
-    pub fn pick_grouping_cancel(&mut self) {
-        self.mode = self.grouping_pick_prior;
-    }
-
-    pub fn display_rows(&self) -> &[DisplayRow] {
-        &self.display_rows
-    }
-
-    pub fn focused_header(&self) -> Option<&GroupKey> {
-        match self.display_rows.get(self.cursor) {
-            Some(DisplayRow::Header { key, .. }) => Some(key),
-            _ => None,
-        }
-    }
-
-    pub fn task_action_on_header(&mut self) -> bool {
-        if self.focused_header().is_some() {
-            self.flash("group header — choose a task");
-            true
-        } else {
-            false
-        }
-    }
-
     /// Indices into the active view's task source after filter + sort, in
     /// display order. The source is `archive().tasks()` in Archive view,
     /// `tasks()` otherwise. Reads the cache populated by `recompute_visible`.
+    /// Includes tasks inside collapsed groups; see `rows` for cursor stops.
     pub fn visible_indices(&self) -> &[usize] {
         &self.visible_cache
     }
 
-    /// Group key per matching task, parallel to `visible_indices()`.
+    /// Group key per task, parallel to `visible_indices()`.
     pub fn visible_groups(&self) -> &[GroupKey] {
         &self.visible_groups
+    }
+
+    /// Cursor stops in display order; `cursor` indexes this.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// Whether `key` is folded in the list view.
+    pub fn is_collapsed(&self, key: &GroupKey) -> bool {
+        self.view == View::List && self.collapsed.contains(key)
     }
 
     /// Recompute the cached visible-index list and parallel group keys. Call
     /// after any mutation that affects filter/sort/view/tasks/archive.
     pub fn recompute_visible(&mut self) {
-        let focused = self.display_rows.get(self.cursor).cloned();
         match self.view {
             View::List => self.rebuild_list_cache(),
             View::Archive => self.rebuild_archive_cache(),
         }
-        if let Some(pos) = self
-            .display_rows
-            .iter()
-            .position(|row| match (row, &focused) {
-                (DisplayRow::Task(a), Some(DisplayRow::Task(b))) => a == b,
-                (DisplayRow::Header { key: a, .. }, Some(DisplayRow::Header { key: b, .. })) => {
-                    a == b
-                }
-                _ => false,
-            })
-        {
-            self.cursor = pos;
-        }
-        self.clamp_cursor();
-        if self.view == View::List {
-            let reachable: std::collections::HashSet<_> = self.navigable_indices().collect();
-            // Keep the existing filter-hidden selection contract: bulk actions
-            // reject it. Collapse clears only matching members it hides.
-            let hidden: std::collections::HashSet<_> = self
-                .visible_cache
-                .iter()
-                .copied()
-                .filter(|i| !reachable.contains(i))
-                .collect();
-            let cleared = self.selection.retain(|i| !hidden.contains(&i));
-            if cleared > 0 {
-                self.flash(format!(
-                    "cleared {cleared} hidden selected task{}",
-                    if cleared == 1 { "" } else { "s" }
-                ));
-            }
-        }
     }
 
     fn rebuild_list_cache(&mut self) {
-        let effective = self.prefs.group_by.effective(self.prefs.sort);
-        let grouping_state = (self.prefs.group_by, effective);
-        if self.grouping_state != grouping_state {
-            self.collapsed_groups.clear();
-            self.grouping_state = grouping_state;
-        }
         let tasks = self.store.tasks();
         let today = self.store.today();
         // Resolved once, not per task — a `due:` term can drive a
@@ -180,49 +96,35 @@ impl App {
         filter::sort_by_prefs(&mut idxs, tasks, self.prefs.sort);
 
         let grouping = self.prefs.group_by.effective(self.prefs.sort);
-        let key = |i: usize| {
-            if grouping == GroupBy::None {
-                GroupKey::None
-            } else if tasks[i].done {
-                GroupKey::Done
-            } else {
-                match grouping {
-                    GroupBy::Priority => GroupKey::ListPriority(tasks[i].priority),
-                    GroupBy::Due => {
-                        GroupKey::ListDue(filter::due_bucket(&tasks[i], today, &self.prefs.week_start))
-                    }
-                    _ => GroupKey::None,
-                }
-            }
+        if grouping != self.collapsed_under {
+            self.collapsed.clear();
+            self.collapsed_under = grouping;
+        }
+        let week_start = &self.prefs.week_start;
+        let key = |i: usize| match grouping {
+            GroupBy::None | GroupBy::Auto => GroupKey::None,
+            _ if tasks[i].done => GroupKey::Done,
+            GroupBy::Priority => GroupKey::ListPriority(tasks[i].priority),
+            GroupBy::Due => GroupKey::ListDue(filter::due_bucket(&tasks[i], today, week_start)),
         };
-        // Stable grouping preserves the chosen sort and its existing ties.
-        // Option<char> orders None first, so rank unprioritized explicitly last.
-        idxs.sort_by_key(|&i| match key(i) {
-            GroupKey::ListPriority(Some(c)) => (0, c as u32),
-            GroupKey::ListPriority(None) => (1, 0),
-            GroupKey::ListDue(b) => (0, b as u32),
-            GroupKey::Done => (2, 0),
-            _ => (0, 0),
-        });
-        self.visible_groups = idxs.iter().map(|&i| key(i)).collect();
-        self.visible_cache = idxs;
-        self.display_rows.clear();
-        for (pos, &abs) in self.visible_cache.iter().enumerate() {
-            let group = &self.visible_groups[pos];
-            if *group != GroupKey::None && (pos == 0 || self.visible_groups[pos - 1] != *group) {
-                let count = self.visible_groups[pos..]
-                    .iter()
-                    .take_while(|g| *g == group)
-                    .count();
-                self.display_rows.push(DisplayRow::Header {
-                    key: group.clone(),
-                    count,
-                });
-            }
-            if !self.collapsed_groups.contains(group) {
-                self.display_rows.push(DisplayRow::Task(abs));
+        let mut keyed: Vec<(usize, GroupKey)> = idxs.iter().map(|&i| (i, key(i))).collect();
+        if grouping != GroupBy::None {
+            // Stable: the sort's order (and its ties) survives inside each
+            // group, which matters when grouping differs from the sort.
+            keyed.sort_by_key(|(_, g)| g.rank());
+        }
+        let (idxs, groups): (Vec<usize>, Vec<GroupKey>) = keyed.into_iter().unzip();
+
+        self.rows.clear();
+        for (pos, (&abs, group)) in idxs.iter().zip(&groups).enumerate() {
+            if !self.collapsed.contains(group) {
+                self.rows.push(Row::Task(abs));
+            } else if pos == 0 || groups[pos - 1] != *group {
+                self.rows.push(Row::Folded(group.clone()));
             }
         }
+        self.visible_groups = groups;
+        self.visible_cache = idxs;
     }
 
     fn rebuild_archive_cache(&mut self) {
@@ -245,20 +147,20 @@ impl App {
                 GroupKey::ArchiveDate(date)
             })
             .collect();
-        self.display_rows = idxs.iter().copied().map(DisplayRow::Task).collect();
+        self.rows = idxs.iter().map(|&i| Row::Task(i)).collect();
         self.visible_cache = idxs;
         self.visible_groups = groups;
     }
 
     pub fn cur_abs(&self) -> Option<usize> {
-        match self.display_rows.get(self.cursor) {
-            Some(DisplayRow::Task(abs)) => Some(*abs),
+        match self.rows.get(self.cursor) {
+            Some(Row::Task(abs)) => Some(*abs),
             _ => None,
         }
     }
 
     pub fn clamp_cursor(&mut self) {
-        let len = self.display_rows.len();
+        let len = self.rows.len();
         if len == 0 {
             self.cursor = 0;
         } else if self.cursor >= len {
@@ -266,21 +168,128 @@ impl App {
         }
     }
 
-    /// Move the cursor to wherever `abs` lives in the current visible list.
-    /// Falls back to clamping if `abs` was filtered out.
+    /// Move the cursor to wherever `abs` lives in the current rows: its own
+    /// row, or its group's folded row when that group is collapsed. Falls
+    /// back to clamping if `abs` was filtered out.
     pub(super) fn follow_cursor(&mut self, abs: usize) {
+        let folded = || {
+            let pos = self.visible_cache.iter().position(|&i| i == abs)?;
+            let group = &self.visible_groups[pos];
+            self.rows
+                .iter()
+                .position(|row| matches!(row, Row::Folded(g) if g == group))
+        };
         if let Some(pos) = self
-            .display_rows
+            .rows
             .iter()
-            .position(|row| *row == DisplayRow::Task(abs))
+            .position(|row| *row == Row::Task(abs))
+            .or_else(folded)
         {
             self.cursor = pos;
-        } else if let Some(group_pos) = self.visible_cache.iter().position(|i| *i == abs)
-            && let Some(header_pos) = self.display_rows.iter().position(|row| matches!(row, DisplayRow::Header { key, .. } if *key == self.visible_groups[group_pos])) {
-            self.cursor = header_pos;
         } else {
             self.clamp_cursor();
         }
+    }
+
+    /// The group the cursor is in: the task's group, or the folded group.
+    fn cursor_group(&self) -> Option<&GroupKey> {
+        match self.rows.get(self.cursor)? {
+            Row::Folded(group) => Some(group),
+            Row::Task(abs) => {
+                let pos = self.visible_cache.iter().position(|i| i == abs)?;
+                Some(&self.visible_groups[pos])
+            }
+        }
+    }
+
+    /// `za`: collapse the cursor's group to a single folded row, or expand
+    /// the folded group under the cursor. Collapsing parks the cursor on the
+    /// folded row and drops the hidden tasks from a visual selection, so bulk
+    /// actions never touch tasks you can't see; expanding moves the cursor to
+    /// the group's first task.
+    pub fn toggle_group(&mut self) {
+        let Some(group) = self.cursor_group().cloned() else {
+            return;
+        };
+        if group == GroupKey::None {
+            self.flash("list isn't grouped");
+            return;
+        }
+        if let Some(i) = self.collapsed.iter().position(|g| *g == group) {
+            self.collapsed.swap_remove(i);
+            self.recompute_visible();
+            if let Some(pos) = self.visible_groups.iter().position(|g| *g == group) {
+                let first = self.visible_cache[pos];
+                self.follow_cursor(first);
+            }
+            return;
+        }
+        let hidden: Vec<usize> = self
+            .visible_cache
+            .iter()
+            .zip(&self.visible_groups)
+            .filter(|(_, g)| **g == group)
+            .map(|(&abs, _)| abs)
+            .collect();
+        let deselected = self.selection.deselect(&hidden);
+        self.collapsed.push(group.clone());
+        self.recompute_visible();
+        if let Some(pos) = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Folded(g) if *g == group))
+        {
+            self.cursor = pos;
+        }
+        if deselected > 0 {
+            self.flash(format!(
+                "deselected {deselected} hidden task{}",
+                if deselected == 1 { "" } else { "s" }
+            ));
+        }
+    }
+
+    /// `fg`: open the grouping picker on the current choice. Returns to
+    /// `self.mode` (Normal or Settings) when it closes.
+    pub fn enter_pick_grouping(&mut self) {
+        self.grouping_pick_idx = GroupBy::ALL
+            .iter()
+            .position(|g| *g == self.prefs.group_by)
+            .unwrap_or(0);
+        self.grouping_pick_prior = self.mode;
+        self.mode = Mode::PickGrouping;
+    }
+
+    pub fn pick_grouping_step(&mut self, forward: bool) {
+        let n = GroupBy::ALL.len();
+        self.grouping_pick_idx = if forward {
+            (self.grouping_pick_idx + 1) % n
+        } else {
+            (self.grouping_pick_idx + n - 1) % n
+        };
+    }
+
+    /// Apply and persist the highlighted grouping, keeping the cursor on
+    /// the same task.
+    pub fn pick_grouping_accept(&mut self) {
+        self.mode = self.grouping_pick_prior;
+        let choice = GroupBy::ALL[self.grouping_pick_idx];
+        if choice == self.prefs.group_by {
+            return;
+        }
+        let focus = self.cur_abs();
+        self.prefs.group_by = choice;
+        self.recompute_visible();
+        match focus {
+            Some(abs) => self.follow_cursor(abs),
+            None => self.clamp_cursor(),
+        }
+        self.flash(format!("group by: {}", choice.label()));
+        self.save_prefs();
+    }
+
+    pub fn pick_grouping_cancel(&mut self) {
+        self.mode = self.grouping_pick_prior;
     }
 }
 

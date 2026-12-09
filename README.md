@@ -323,12 +323,14 @@ begin_prompt_project = "+"
 
 # Filtering, sort, view
 begin_search        = "/"
-arm_f               = "f"        # leader for the fp / fc / ff / fs chords
+arm_f               = "f"        # leader for the fp / fc / ff / fs / fg chords
 pick_project        = "fp"
 pick_context        = "fc"
 pick_saved_filter   = "ff"
 save_current_filter = "fs"
 cycle_sort          = "S"
+pick_grouping       = "fg"
+toggle_group        = "za"
 toggle_visual       = "v"
 toggle_selected     = "space"
 go_list             = "l"
@@ -455,6 +457,8 @@ The modal keys below apply in Normal mode:
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
 | `S` | cycle sort: priority → due → file order |
+| `fg` | pick the list grouping: follow sort (default), none, priority, due date |
+| `za` | collapse / expand the group the cursor is in |
 | `v` | enter visual / multi-select; `space` toggles a row |
 | `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
@@ -464,6 +468,16 @@ The modal keys below apply in Normal mode:
 | `H` | toggle showing done tasks in the main list |
 | `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
 | `O` | create the current task's note if needed, then open it |
+
+By default the list groups by the active sort: priority sort under
+`PRIORITY A`, `PRIORITY B`, … headers, due sort under due-date buckets, file
+order ungrouped. `fg` picks a grouping independent of the sort (tasks keep the
+sort's order inside each group) and saves it as `group_by` in `config.toml`.
+In a grouped list, done tasks shown with `H` gather in a `DONE` group at the
+bottom. `za` folds the cursor's group into a single `[+] N hidden` row, like
+a vim fold; the cursor can rest on that row, and `za` there unfolds it. A
+fold drops its hidden tasks from a visual selection, and changing the grouping
+unfolds everything.
 
 While a `+project` or `@context` filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
@@ -489,9 +503,9 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | `,` | settings overlay |
 | `q` | quit |
 
-Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`) show
-a `g…` / `d…` / `y…` / `f…` indicator in the status-bar mode chip while the
-leader is armed; the window is 600 ms.
+Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`, `fg`,
+`za`) show a `g…` / `d…` / `y…` / `f…` / `z…` indicator in the status-bar mode
+chip while the leader is armed; the window is 600 ms.
 
 Copy uses the OSC 52 terminal escape, so it works locally and over SSH on
 any terminal that supports it (kitty, alacritty, wezterm, iTerm2, foot,
@@ -638,6 +652,13 @@ Two additional keys, `share_token` and `share_port`, are written by the
 as a secret — anyone who has the value and LAN reach can append to your
 inbox. Delete the key from `config.toml` to rotate it on the next `s`
 press.
+
+`group_by` sets the list grouping (also chosen with `fg`): `auto` follows the
+sort, or `none`, `priority`, `due`.
+
+```toml
+group_by = "priority"
+```
 
 Saved searches (created with `fs`) are written one per line as
 `filter.<name> = <query>`, where `<query>` is the `/`-search needle. They

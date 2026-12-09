@@ -170,6 +170,10 @@ fn view(app: &App) -> Section {
                 "saved filter pick/save".into(),
             ),
             (keys(app, &[CycleSort]), "cycle sort".into()),
+            (
+                keys(app, &[PickGrouping, ToggleGroup]),
+                "group by / fold group".into(),
+            ),
             (keys(app, &[ToggleVisual]), "visual / multi-select".into()),
             (keys(app, &[GoList]), "list view".into()),
             (keys(app, &[ToggleArchiveView]), "archive view".into()),

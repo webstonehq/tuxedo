@@ -19,6 +19,7 @@ pub struct Config {
     pub theme: Option<String>,
     pub density: Option<Density>,
     pub sort: Option<Sort>,
+    /// List grouping (`auto`, `none`, `priority`, `due`); `auto` follows sort.
     pub group_by: Option<GroupBy>,
     pub show_left: Option<bool>,
     pub show_right: Option<bool>,
@@ -221,11 +222,11 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.density {
         let _ = writeln!(out, "density = {}", quote(&v.to_string()));
     }
-    if let Some(v) = c.group_by {
-        let _ = writeln!(out, "group_by = {v}");
-    }
     if let Some(v) = c.sort {
         let _ = writeln!(out, "sort = {}", quote(&v.to_string()));
+    }
+    if let Some(v) = c.group_by {
+        let _ = writeln!(out, "group_by = {}", quote(&v.to_string()));
     }
     if let Some(v) = c.show_left {
         let _ = writeln!(out, "show_left = {v}");
@@ -600,7 +601,7 @@ mod tests {
             theme: Some("Dawn".into()),
             density: Some(Density::Compact),
             sort: Some(Sort::File),
-            group_by: None,
+            group_by: Some(GroupBy::None),
             show_left: Some(false),
             show_right: Some(false),
             show_line_num: Some(true),

@@ -29,14 +29,33 @@ impl Selection {
         }
     }
 
-    pub fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) -> usize {
-        let before = self.selected.len();
-        self.selected.retain(|i| keep(*i));
-        before - self.selected.len()
-    }
-
     pub fn clear(&mut self) {
         self.selected.clear();
+    }
+
+    /// Drop `indices` from the multi-select set; returns how many were
+    /// selected.
+    pub fn deselect(&mut self, indices: &[usize]) -> usize {
+        indices.iter().filter(|i| self.selected.remove(i)).count()
+    }
+
+    /// Keep selection and edit target on the same tasks after storage
+    /// removed the lines at `removed` (delete, archive): removed tasks drop
+    /// out and later indices shift down.
+    pub fn remove_indices(&mut self, removed: &[usize]) {
+        let remap = |i: usize| {
+            (!removed.contains(&i)).then(|| i - removed.iter().filter(|&&r| r < i).count())
+        };
+        self.selected = self.selected.iter().filter_map(|&i| remap(i)).collect();
+        self.editing = self.editing.and_then(remap);
+    }
+
+    /// Keep selection and edit target on the same tasks after storage
+    /// inserted a line at `at` (a recurring task's successor).
+    pub fn insert_index(&mut self, at: usize) {
+        let shift = |i: usize| if i >= at { i + 1 } else { i };
+        self.selected = self.selected.iter().map(|&i| shift(i)).collect();
+        self.editing = self.editing.map(shift);
     }
 
     pub fn remap_swaps(&mut self, swaps: &[(usize, usize)]) {
@@ -50,25 +69,6 @@ impl Selection {
                 self.selected.insert(a);
             }
         }
-    }
-
-    /// Preserve task identity when storage removes lines or inserts a
-    /// recurring successor. Display positions never enter these mappings.
-    pub fn remove_indices(&mut self, removed: &[usize]) {
-        let remap = |i: usize| {
-            (!removed.contains(&i)).then(|| i - removed.iter().filter(|&&r| r < i).count())
-        };
-        self.selected = self.selected.iter().filter_map(|&i| remap(i)).collect();
-        self.editing = self.editing.and_then(remap);
-    }
-
-    pub fn insert_index(&mut self, at: usize) {
-        self.selected = self
-            .selected
-            .iter()
-            .map(|&i| if i >= at { i + 1 } else { i })
-            .collect();
-        self.editing = self.editing.map(|i| if i >= at { i + 1 } else { i });
     }
 
     pub fn editing(&self) -> Option<usize> {

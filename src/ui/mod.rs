@@ -11,7 +11,7 @@ pub mod detail;
 pub mod dialog;
 pub mod empty;
 pub mod filters;
-mod grouping_picker;
+pub mod grouping_picker;
 pub mod header;
 pub mod help;
 pub mod hyperlinks;
@@ -165,7 +165,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             share::render(frame, r, app);
         }
         Mode::PickGrouping => {
-            let r = centered_in(body_area, 48, 8);
+            let r = centered_in(area, grouping_picker::WIDTH, grouping_picker::HEIGHT);
             frame.render_widget(Clear, r);
             grouping_picker::render(frame, r, app);
         }
@@ -218,11 +218,15 @@ pub(crate) fn density_blank_lines(d: crate::app::Density) -> usize {
 /// Compute the new vertical scroll offset for a paragraph-backed list so the
 /// cursor row stays inside the viewport. `prev` is the previous frame's offset,
 /// `cursor_line` is the line index of the cursor (or `None` if there's no
-/// cursor row in the current build, e.g. when the list is empty). `height` is
+/// cursor row in the current build, e.g. when the list is empty). `header_line`
+/// is the group header directly above the cursor when the cursor is on its
+/// group's first task: it is kept in view as well whenever the viewport fits
+/// both, so moving up to a group never scrolls its header away. `height` is
 /// the viewport height in rows; `total` is the total line count.
 pub(crate) fn keep_cursor_visible(
     prev: u16,
     cursor_line: Option<usize>,
+    header_line: Option<usize>,
     height: u16,
     total: usize,
 ) -> u16 {
@@ -232,11 +236,17 @@ pub(crate) fn keep_cursor_visible(
     }
     let max_offset = total.saturating_sub(h);
     let prev = usize::from(prev).min(max_offset);
-    let new = match cursor_line {
+    let mut new = match cursor_line {
         Some(cl) if cl < prev => cl,
         Some(cl) if cl >= prev + h => cl + 1 - h,
         _ => prev,
     };
+    if let (Some(hl), Some(cl)) = (header_line, cursor_line)
+        && hl < new
+        && cl - hl < h
+    {
+        new = hl;
+    }
     new.min(max_offset).min(usize::from(u16::MAX)) as u16
 }
 
@@ -246,37 +256,47 @@ mod tests {
 
     #[test]
     fn no_scroll_when_content_fits() {
-        assert_eq!(keep_cursor_visible(0, Some(5), 10, 8), 0);
-        assert_eq!(keep_cursor_visible(0, Some(7), 10, 8), 0);
+        assert_eq!(keep_cursor_visible(0, Some(5), None, 10, 8), 0);
+        assert_eq!(keep_cursor_visible(0, Some(7), None, 10, 8), 0);
     }
 
     #[test]
     fn scrolls_down_when_cursor_below_viewport() {
         // viewport rows 0..5, cursor at line 7 -> offset = 7 - 5 + 1 = 3
-        assert_eq!(keep_cursor_visible(0, Some(7), 5, 20), 3);
+        assert_eq!(keep_cursor_visible(0, Some(7), None, 5, 20), 3);
     }
 
     #[test]
     fn scrolls_up_when_cursor_above_viewport() {
         // prev offset 10, cursor at line 3 -> offset = 3
-        assert_eq!(keep_cursor_visible(10, Some(3), 5, 20), 3);
+        assert_eq!(keep_cursor_visible(10, Some(3), None, 5, 20), 3);
     }
 
     #[test]
     fn keeps_previous_offset_when_cursor_in_viewport() {
         // prev 5, cursor at line 7, height 5 -> 7 in [5, 10), stays 5
-        assert_eq!(keep_cursor_visible(5, Some(7), 5, 20), 5);
+        assert_eq!(keep_cursor_visible(5, Some(7), None, 5, 20), 5);
     }
 
     #[test]
     fn clamps_to_max_offset_when_previous_exceeds_it() {
         // total shrank since last frame; previous offset 50 is now too large.
-        assert_eq!(keep_cursor_visible(50, None, 5, 8), 3);
+        assert_eq!(keep_cursor_visible(50, None, None, 5, 8), 3);
+    }
+
+    #[test]
+    fn scrolling_up_to_a_groups_first_task_reveals_its_header() {
+        // Header on line 4, first task on line 5; viewport was at 6.
+        assert_eq!(keep_cursor_visible(6, Some(5), Some(4), 5, 20), 4);
+        // Already visible: nothing moves.
+        assert_eq!(keep_cursor_visible(2, Some(5), Some(4), 5, 20), 2);
+        // A one-row viewport keeps the cursor rather than the header.
+        assert_eq!(keep_cursor_visible(6, Some(5), Some(4), 1, 20), 5);
     }
 
     #[test]
     fn handles_degenerate_inputs() {
-        assert_eq!(keep_cursor_visible(0, None, 0, 100), 0);
-        assert_eq!(keep_cursor_visible(0, Some(0), 5, 0), 0);
+        assert_eq!(keep_cursor_visible(0, None, None, 0, 100), 0);
+        assert_eq!(keep_cursor_visible(0, Some(0), None, 5, 0), 0);
     }
 }

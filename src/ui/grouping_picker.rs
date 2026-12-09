@@ -1,61 +1,95 @@
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
+
 use crate::app::{App, GroupBy};
-use ratatui::{
-    Frame,
-    layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
-};
+
+/// Overlay size: one row per choice, a spacer and the footer inside a border.
+pub const WIDTH: u16 = 44;
+pub const HEIGHT: u16 = GroupBy::ALL.len() as u16 + 4;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Group tasks ")
-        .border_style(Style::default().fg(theme.accent))
-        .style(Style::default().bg(theme.panel).fg(theme.fg));
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                "tuxedo",
+                Style::default()
+                    .fg(theme.dialog_title())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" · group by ", Style::default().fg(theme.dim)),
+        ]))
+        .style(Style::default().bg(theme.panel));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let [list, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
-    let lines: Vec<_> = GroupBy::ALL
+
+    let [list_area, footer_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+
+    let lines: Vec<Line> = GroupBy::ALL
         .iter()
         .enumerate()
         .map(|(i, choice)| {
-            let focused = i == app.grouping_pick_idx;
+            let is_sel = i == app.grouping_pick_idx;
+            let row_bg = if is_sel { theme.cursor } else { theme.panel };
+            let sigil_fg = if is_sel { theme.accent } else { row_bg };
+            let current = if *choice == app.prefs.group_by {
+                "  (current)"
+            } else {
+                ""
+            };
             Line::from(vec![
-                Span::raw(if focused { " ▶ " } else { "   " }),
-                Span::raw(if *choice == app.prefs.group_by {
-                    "[x] "
-                } else {
-                    "[ ] "
-                }),
-                Span::raw(choice.label()),
+                Span::styled(
+                    if is_sel { " ▶ " } else { "   " },
+                    Style::default()
+                        .fg(sigil_fg)
+                        .bg(row_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    choice.label(),
+                    Style::default()
+                        .fg(theme.fg)
+                        .bg(row_bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(current, Style::default().fg(theme.dim).bg(row_bg)),
             ])
-            .style(
-                Style::default()
-                    .bg(if focused { theme.cursor } else { theme.panel })
-                    .fg(theme.fg)
-                    .add_modifier(if focused {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-            )
+            .style(Style::default().bg(row_bg))
         })
         .collect();
-    let scroll = app
-        .grouping_pick_idx
-        .saturating_sub(usize::from(list.height).saturating_sub(1));
-    frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), list);
     frame.render_widget(
-        Paragraph::new(if footer.width >= 35 {
-            "j/k move · Enter select · Esc cancel"
-        } else if footer.width >= 27 {
-            "↑/↓ · Enter OK · Esc cancel"
-        } else {
-            "↵ OK · Esc cancel"
-        })
-        .style(Style::default().fg(theme.dim)),
-        footer,
+        Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg)),
+        list_area,
+    );
+
+    let key = |text: &'static str| {
+        Span::styled(
+            text,
+            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+        )
+    };
+    let footer = Line::from(vec![
+        Span::raw("  "),
+        key("j/k"),
+        Span::styled(" choose · ", Style::default().fg(theme.dim)),
+        key("Enter"),
+        Span::styled(" apply · ", Style::default().fg(theme.dim)),
+        key("Esc"),
+        Span::styled(" cancel", Style::default().fg(theme.dim)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(footer).style(Style::default().bg(theme.panel)),
+        footer_area,
     );
 }

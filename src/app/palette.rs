@@ -85,11 +85,11 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::CursorUp,
     },
     PaletteEntry {
-        label: "jump to first row",
+        label: "jump to first task",
         action: Action::CursorTop,
     },
     PaletteEntry {
-        label: "jump to last row",
+        label: "jump to last task",
         action: Action::CursorBottom,
     },
     PaletteEntry {
@@ -121,16 +121,16 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::SaveCurrentFilter,
     },
     PaletteEntry {
+        label: "cycle sort",
+        action: Action::CycleSort,
+    },
+    PaletteEntry {
         label: "pick task grouping",
         action: Action::PickGrouping,
     },
     PaletteEntry {
-        label: "collapse / expand focused group",
+        label: "collapse / expand current group",
         action: Action::ToggleGroup,
-    },
-    PaletteEntry {
-        label: "cycle sort",
-        action: Action::CycleSort,
     },
     PaletteEntry {
         label: "toggle visual / multi-select",

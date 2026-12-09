@@ -51,7 +51,7 @@ pub use types::{
     AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, GroupBy, LEADER_WINDOW, Mode,
     SavedFilter, Sort, UNDO_LIMIT, View,
 };
-pub use visibility::{DisplayRow, GroupKey};
+pub use visibility::{GroupKey, Row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeekStart {
@@ -96,7 +96,6 @@ pub struct App {
     pub(crate) view: View,
     pub mode: Mode,
     pub prefs: Prefs,
-    /// Focus index into display_rows; never an absolute task identity.
     pub cursor: usize,
     /// Per-view saved cursor, indexed by `View::idx()`. `set_view` snapshots
     /// the outgoing view's cursor here and restores the incoming view's, so
@@ -117,13 +116,24 @@ pub struct App {
     pub config_path: Option<PathBuf>,
     pub should_quit: bool,
     visible_cache: Vec<usize>,
-    display_rows: Vec<DisplayRow>,
-    collapsed_groups: std::collections::HashSet<GroupKey>,
-    grouping_state: (GroupBy, GroupBy),
-    pub grouping_pick_idx: usize,
-    grouping_pick_prior: Mode,
-    /// Matching task group keys, parallel to the task-only cache.
+    /// Parallel to `visible_cache`: `visible_groups[i]` is the group key for
+    /// the row at `visible_cache[i]`. `GroupKey::None` for List under
+    /// `Sort::File`; priority/due bucket keys under other List sorts; date
+    /// keys for Archive. Renderers read this to draw section headers.
     visible_groups: Vec<crate::app::visibility::GroupKey>,
+    /// Cursor stops in display order: every visible task, except that a
+    /// collapsed group contributes a single folded row instead of its tasks.
+    /// Without collapsed groups this mirrors `visible_cache` one-to-one.
+    rows: Vec<visibility::Row>,
+    /// Groups folded with `za`, valid for the grouping in `collapsed_under`.
+    collapsed: Vec<visibility::GroupKey>,
+    /// Effective grouping the collapsed set was recorded under; a different
+    /// grouping has different groups, so the set is dropped when it changes.
+    collapsed_under: GroupBy,
+    /// Highlighted row in the `fg` grouping picker.
+    pub grouping_pick_idx: usize,
+    /// Mode to return to when the grouping picker closes (Normal or Settings).
+    grouping_pick_prior: Mode,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `CARGO_PKG_VERSION` to
@@ -212,12 +222,12 @@ impl App {
             config_path: None,
             should_quit: false,
             visible_cache: Vec::new(),
-            display_rows: Vec::new(),
-            collapsed_groups: std::collections::HashSet::new(),
-            grouping_state: (GroupBy::Auto, GroupBy::Priority),
+            visible_groups: Vec::new(),
+            rows: Vec::new(),
+            collapsed: Vec::new(),
+            collapsed_under: GroupBy::None,
             grouping_pick_idx: 0,
             grouping_pick_prior: Mode::Normal,
-            visible_groups: Vec::new(),
             latest_version: None,
             update_check: None,
             saved_filters,
@@ -231,13 +241,6 @@ impl App {
             theme_pick_orig: 0,
         };
         app.recompute_visible();
-        if let Some(row) = app
-            .display_rows
-            .iter()
-            .position(|r| matches!(r, DisplayRow::Task(_)))
-        {
-            app.cursor = row;
-        }
         app
     }
 
@@ -532,16 +535,16 @@ impl App {
         }
         self.view_cursor[self.view.idx()] = self.cursor;
         self.view = view;
-        self.display_rows.clear();
         self.recompute_visible();
         self.cursor = self.view_cursor[view.idx()];
         self.clamp_cursor();
     }
 
-    /// Set search text and rebuild the view, retaining valid focus.
+    /// Set the search-filter text. Cursor resets and the cache is recomputed.
     /// Typing into the search prompt calls this on every keystroke.
     pub fn set_search(&mut self, search: String) {
         self.filter.search = search;
+        self.cursor = 0;
         self.recompute_visible();
     }
 
@@ -551,18 +554,21 @@ impl App {
             return;
         }
         self.filter.search.clear();
+        self.cursor = 0;
         self.recompute_visible();
     }
 
     /// Set or clear the active project filter. `None` removes it.
     pub fn set_project_filter(&mut self, project: Option<String>) {
         self.filter.project = project;
+        self.cursor = 0;
         self.recompute_visible();
     }
 
     /// Set or clear the active context filter. `None` removes it.
     pub fn set_context_filter(&mut self, context: Option<String>) {
         self.filter.context = context;
+        self.cursor = 0;
         self.recompute_visible();
     }
 
@@ -586,6 +592,7 @@ impl App {
             return;
         }
         self.filter.clear();
+        self.cursor = 0;
         self.recompute_visible();
     }
 
@@ -602,18 +609,11 @@ impl App {
     /// transient input state and refresh the view, matching the old
     /// `apply_external_state` behavior.
     pub(crate) fn on_reload(&mut self) {
-        let cleared = self.selection.len();
         self.selection.clear();
         self.selection.exit_edit();
         self.recompute_visible();
         self.clamp_cursor();
-        if cleared > 0 {
-            self.flash(format!(
-                "file changed on disk — reloaded; cleared {cleared} selected tasks"
-            ));
-        } else {
-            self.flash("file changed on disk — reloaded");
-        }
+        self.flash("file changed on disk — reloaded");
     }
 
     /// Map a store reconcile result to the matching flash + view refresh for a

@@ -62,49 +62,38 @@ impl App {
     }
 
     pub fn move_tasks(&mut self, down: bool) {
-        let visible: Vec<_> = self.navigable_indices().collect();
-        let group_lookup: std::collections::HashMap<_, _> = self
-            .visible_cache
-            .iter()
-            .copied()
-            .zip(self.visible_groups.iter().cloned())
+        // Positions (into `visible_cache`) of the tasks on screen; tasks in a
+        // collapsed group are neither moved nor swapped past.
+        let shown: Vec<usize> = (0..self.visible_cache.len())
+            .filter(|&pos| !self.is_collapsed(&self.visible_groups[pos]))
             .collect();
-        let groups: Vec<_> = visible.iter().map(|abs| &group_lookup[abs]).collect();
-        let current = self.cur_abs();
+        let task = |pos: usize| &self.store.tasks()[self.visible_cache[pos]];
+        // Neighbours may trade places only within one sort tie of one group.
+        let same_slot = |a: usize, b: usize| {
+            self.visible_groups[a] == self.visible_groups[b]
+                && same_sort_key(self.prefs.sort, task(a), task(b))
+        };
         let moving_selection = self.mode == Mode::Visual && !self.selection.is_empty();
-        if !moving_selection && self.task_action_on_header() {
-            return;
-        }
         if moving_selection {
-            let visible_selected = visible
+            let selected: Vec<usize> = shown
                 .iter()
-                .filter(|&&abs| self.selection.is_selected(abs))
-                .count();
-            if visible_selected != self.selection.len() {
+                .copied()
+                .filter(|&pos| self.selection.is_selected(self.visible_cache[pos]))
+                .collect();
+            if selected.len() != self.selection.len() {
                 self.flash("selection includes hidden tasks");
                 return;
             }
-            let spans_sort_groups = {
-                let mut selected = self.selection.iter();
-                selected.next().is_some_and(|first| {
-                    selected.any(|abs| {
-                        group_lookup[&first] != group_lookup[&abs]
-                            || !same_sort_key(
-                                self.prefs.sort,
-                                &self.store.tasks()[first],
-                                &self.store.tasks()[abs],
-                            )
-                    })
-                })
-            };
-            if spans_sort_groups {
+            if selected.iter().any(|&pos| !same_slot(selected[0], pos)) {
                 self.flash("selection spans sort groups");
                 return;
             }
         }
-        let mut moving: Vec<bool> = visible
+        let current = self.cur_abs();
+        let mut moving: Vec<bool> = shown
             .iter()
-            .map(|&abs| {
+            .map(|&pos| {
+                let abs = self.visible_cache[pos];
                 if moving_selection {
                     self.selection.is_selected(abs)
                 } else {
@@ -114,33 +103,23 @@ impl App {
             .collect();
         let mut swaps = Vec::new();
         if down {
-            for cursor in (0..moving.len().saturating_sub(1)).rev() {
-                if moving[cursor]
-                    && !moving[cursor + 1]
-                    && groups[cursor] == groups[cursor + 1]
-                    && same_sort_key(
-                        self.prefs.sort,
-                        &self.store.tasks()[visible[cursor]],
-                        &self.store.tasks()[visible[cursor + 1]],
-                    )
-                {
-                    swaps.push((visible[cursor], visible[cursor + 1]));
-                    moving.swap(cursor, cursor + 1);
+            for i in (0..moving.len().saturating_sub(1)).rev() {
+                if moving[i] && !moving[i + 1] && same_slot(shown[i], shown[i + 1]) {
+                    swaps.push((
+                        self.visible_cache[shown[i]],
+                        self.visible_cache[shown[i + 1]],
+                    ));
+                    moving.swap(i, i + 1);
                 }
             }
         } else {
-            for cursor in 1..moving.len() {
-                if moving[cursor]
-                    && !moving[cursor - 1]
-                    && groups[cursor] == groups[cursor - 1]
-                    && same_sort_key(
-                        self.prefs.sort,
-                        &self.store.tasks()[visible[cursor]],
-                        &self.store.tasks()[visible[cursor - 1]],
-                    )
-                {
-                    swaps.push((visible[cursor], visible[cursor - 1]));
-                    moving.swap(cursor, cursor - 1);
+            for i in 1..moving.len() {
+                if moving[i] && !moving[i - 1] && same_slot(shown[i], shown[i - 1]) {
+                    swaps.push((
+                        self.visible_cache[shown[i]],
+                        self.visible_cache[shown[i - 1]],
+                    ));
+                    moving.swap(i, i - 1);
                 }
             }
         }
@@ -154,20 +133,23 @@ impl App {
             }
             return;
         }
-        let Some(mut follow_abs) = current.or_else(|| self.selection.iter().next()) else {
-            return;
-        };
-        for &(abs, target) in &swaps {
-            if follow_abs == abs {
-                follow_abs = target;
-            } else if follow_abs == target {
-                follow_abs = abs;
+        let follow = current.map(|mut follow_abs| {
+            for &(abs, target) in &swaps {
+                if follow_abs == abs {
+                    follow_abs = target;
+                } else if follow_abs == target {
+                    follow_abs = abs;
+                }
             }
-        }
+            follow_abs
+        });
         match self.store.move_tasks(&swaps) {
             MoveOutcome::Moved => {
                 self.selection.remap_swaps(&swaps);
-                self.after_mutation(follow_abs);
+                match follow {
+                    Some(abs) => self.after_mutation(abs),
+                    None => self.recompute_visible(),
+                }
             }
             MoveOutcome::Unchanged | MoveOutcome::OutOfRange => {}
             MoveOutcome::Aborted(r) => self.handle_reconcile_abort(r),
@@ -256,9 +238,6 @@ impl App {
     }
 
     pub fn add_project_to_current(&mut self, name: &str) {
-        if self.task_action_on_header() {
-            return;
-        }
         let Some(abs) = self.cur_abs() else {
             return;
         };
@@ -311,9 +290,6 @@ impl App {
     }
 
     pub fn toggle_context_on_current(&mut self, name: &str) {
-        if self.task_action_on_header() {
-            return;
-        }
         let Some(abs) = self.cur_abs() else {
             return;
         };
@@ -342,9 +318,6 @@ impl App {
     }
 
     fn open_note_for_current_with_create(&mut self, create: bool) {
-        if self.task_action_on_header() {
-            return;
-        }
         let Some(task) = self.cur_task().cloned() else {
             return;
         };
@@ -415,26 +388,18 @@ impl App {
     }
 
     pub fn archive_completed(&mut self) {
-        let removed: Vec<_> = self
+        let done: Vec<usize> = self
             .tasks()
             .iter()
             .enumerate()
             .filter_map(|(i, task)| task.done.then_some(i))
             .collect();
-        let focused = self
-            .cur_abs()
-            .filter(|i| !removed.contains(i))
-            .map(|i| i - removed.iter().filter(|&&r| r < i).count());
         match self.store.archive_completed() {
             ArchiveOutcome::Archived { count } => {
-                self.selection.remove_indices(&removed);
+                self.selection.remove_indices(&done);
                 self.flash(format!("archived {count}"));
                 self.recompute_visible();
-                if let Some(abs) = focused {
-                    self.follow_cursor(abs);
-                } else {
-                    self.clamp_cursor();
-                }
+                self.clamp_cursor();
             }
             ArchiveOutcome::Nothing => self.flash("nothing to archive"),
             ArchiveOutcome::Aborted(r) => self.handle_reconcile_abort(r),

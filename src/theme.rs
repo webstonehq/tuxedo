@@ -136,6 +136,9 @@ elements! {
 
     /// `▸` / `✓` glyph on the cursor row of the task list.
     list_cursor_marker = "list.cursor_marker" => |t| t.accent;
+    /// Text on the cursor row of the task list. When set, it replaces every
+    /// token color on that row so the text always contrasts with `cursor`.
+    list_cursor_fg = "list.cursor_fg" => |t| t.fg;
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -270,7 +273,9 @@ pub const TERMINAL: Theme = Theme {
     fg: Color::Rgb(220, 220, 220),
     dim: Color::DarkGray,
     accent: Color::Cyan,
-    cursor: Color::DarkGray,
+    // ANSI white behind ANSI black: the cursor row stays readable on any
+    // palette, whatever the palette's DarkGray or accent colors look like.
+    cursor: Color::Gray,
     selection: Color::DarkGray,
     statusbar: Color::Reset,
     status_fg: Color::Reset,
@@ -289,7 +294,10 @@ pub const TERMINAL: Theme = Theme {
     done: Color::DarkGray,
     selected: Color::DarkGray,
     matched: Color::Yellow,
-    el: Elements::NONE,
+    el: Elements {
+        list_cursor_fg: Some(Color::Black),
+        ..Elements::NONE
+    },
 };
 
 pub const BUILT_IN: &[&Theme] = &[&MUTED, &DAWN, &NORD, &MATRIX, &TERMINAL];
@@ -692,6 +700,14 @@ matched = #b58900
             BUILT_IN.iter().any(|t| t.name == TERMINAL.name),
             "TERMINAL should be registered in BUILT_IN"
         );
+    }
+
+    #[test]
+    fn terminal_theme_cursor_row_is_black_on_white() {
+        assert_eq!(TERMINAL.cursor, Color::Gray);
+        assert_eq!(TERMINAL.list_cursor_fg(), Color::Black);
+        // Other built-ins keep their regular fg on the cursor row.
+        assert_eq!(MUTED.list_cursor_fg(), MUTED.fg);
     }
 
     #[test]

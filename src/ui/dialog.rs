@@ -862,6 +862,9 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
                     }
                     if is_focus {
                         style = style.bg(theme.cursor).add_modifier(Modifier::BOLD);
+                        if let Some(fg) = theme.el.list_cursor_fg {
+                            style = style.fg(fg);
+                        }
                     }
                     spans.push(Span::styled(format!(" {:>2} ", n), style));
                 }

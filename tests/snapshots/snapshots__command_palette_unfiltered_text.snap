@@ -25,7 +25,7 @@ expression: buffer_to_text(&buf)
                     │   copy body to clipboard                              yb │                    
                     │   open task note (create if missing)                   o │                    
                     │   undo                                                 u │                    
-                    │   cursor down                                   j / Down │                    
+                    │   redo                                            Ctrl-r │                    
                     │  ↑↓ / Ctrl-N/P navigate · Enter run · Esc cancel         │                    
                     └──────────────────────────────────────────────────────────┘                    
                                                                                                     

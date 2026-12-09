@@ -436,17 +436,36 @@ impl App {
     }
 
     pub fn undo(&mut self) {
-        match self.store.undo() {
+        let outcome = self.store.undo();
+        self.apply_history_outcome(outcome, "undo", None);
+    }
+
+    pub fn redo(&mut self) {
+        let outcome = self.store.redo();
+        self.apply_history_outcome(outcome, "redo", Some("nothing to redo"));
+    }
+
+    fn apply_history_outcome(
+        &mut self,
+        outcome: UndoOutcome,
+        done_msg: &'static str,
+        nothing_msg: Option<&'static str>,
+    ) {
+        match outcome {
             UndoOutcome::Undone => {
                 self.selection.clear();
                 if self.mode == Mode::Visual {
                     self.mode = Mode::Normal;
                 }
-                self.flash("undo");
+                self.flash(done_msg);
                 self.recompute_visible();
                 self.clamp_cursor();
             }
-            UndoOutcome::Nothing => {}
+            UndoOutcome::Nothing => {
+                if let Some(msg) = nothing_msg {
+                    self.flash(msg);
+                }
+            }
             UndoOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             UndoOutcome::DoneChanged => {
                 self.recompute_visible();

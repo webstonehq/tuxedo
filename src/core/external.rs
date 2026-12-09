@@ -165,6 +165,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::core::Store;
+    use crate::core::UndoOutcome;
     use crate::core::test_support::{build_store, test_path};
     use crate::hooks::{HookConfig, HookEvent};
 
@@ -200,6 +201,21 @@ mod tests {
         assert_eq!(store.tasks().len(), 3);
         assert_eq!(store.tasks()[0].raw, "x");
         assert_eq!(store.reconcile(), Reconcile::Unchanged);
+    }
+
+    #[test]
+    fn redo_after_external_edit_reloads_and_clears_redo() {
+        let path = test_path();
+        std::fs::write(&path, "a\nb\n").unwrap();
+        let mut store = Store::open_sync(path.clone(), "a\nb\n".to_string(), "2026-05-06".into());
+        store.delete(0);
+        store.undo();
+        assert_eq!(store.history.redo_len(), 1);
+        std::fs::write(&path, "x\ny\nz\n").unwrap();
+        assert!(matches!(store.redo(), UndoOutcome::Aborted(_)));
+        assert_eq!(store.tasks().len(), 3);
+        assert_eq!(store.history.redo_len(), 0);
+        assert!(matches!(store.redo(), UndoOutcome::Nothing));
     }
 
     #[test]

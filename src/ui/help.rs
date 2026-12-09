@@ -144,7 +144,7 @@ fn editing(app: &App) -> Section {
                 "add/rm project / issue".into(),
             ),
             (keys(app, &[CopyLine, CopyBody]), "copy line / body".into()),
-            (keys(app, &[Undo]), "undo".into()),
+            (keys(app, &[Undo, Redo]), "undo / redo".into()),
         ],
     )
 }

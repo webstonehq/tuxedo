@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 
 use chrono::{Datelike, Days, NaiveDate};
 
-use crate::app::{Filter, Sort, WeekStart};
+use crate::app::{Filter, FilterOrder, Sort, WeekStart};
 use crate::due_filter;
 use crate::search::{SearchMode, match_ci};
 use crate::threshold;
@@ -243,7 +243,7 @@ fn due_sort_key(t: &Task) -> (&str, &str) {
 /// Order projects/contexts the same way the filter sidebar does:
 /// count descending, then name ascending. Used by both the picker and
 /// the sidebar so j/k advances visibly down the list.
-pub fn ordered_unique<F>(tasks: &[Task], pick: F) -> Vec<(String, usize)>
+pub fn ordered_unique<F>(tasks: &[Task], order: FilterOrder, pick: F) -> Vec<(String, usize)>
 where
     F: Fn(&Task) -> &Vec<String>,
 {
@@ -255,15 +255,19 @@ where
         }
     }
     let mut out: Vec<(String, usize)> = counts.into_iter().collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    match order {
+        FilterOrder::Count => out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))),
+        // Case-insensitive; the raw name breaks ties so `Work`/`work` stay stable.
+        FilterOrder::Alpha => out.sort_by_cached_key(|(n, _)| (n.to_lowercase(), n.clone())),
+    }
     out
 }
 
-pub fn unique_values<F>(tasks: &[Task], pick: F) -> Vec<String>
+pub fn unique_values<F>(tasks: &[Task], order: FilterOrder, pick: F) -> Vec<String>
 where
     F: Fn(&Task) -> &Vec<String>,
 {
-    ordered_unique(tasks, pick)
+    ordered_unique(tasks, order, pick)
         .into_iter()
         .map(|(n, _)| n)
         .collect()
@@ -362,8 +366,23 @@ mod tests {
     fn unique_values_dedups_and_sorts() {
         let raw = "(A) 2026-05-01 a +work +health\n2026-05-01 b +work\n2026-05-01 c +health\n";
         let tasks = crate::todo::parse_file(raw);
-        let projects = unique_values(&tasks, |t| &t.projects);
+        let projects = unique_values(&tasks, FilterOrder::Count, |t| &t.projects);
         assert_eq!(projects, vec!["health".to_string(), "work".to_string()]);
+    }
+
+    #[test]
+    fn ordered_unique_count_vs_alpha() {
+        let raw = "a +zeta\nb +zeta\nc +Beta\nd +alpha\ne +beta\nx done +omega\n";
+        let tasks = crate::todo::parse_file(raw);
+        let names = |order| -> Vec<String> {
+            ordered_unique(&tasks, order, |t| &t.projects)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        assert_eq!(names(FilterOrder::Count), ["zeta", "Beta", "alpha", "beta"]);
+        // Case-insensitive: `Beta` and `beta` sit together, not split by ASCII case.
+        assert_eq!(names(FilterOrder::Alpha), ["alpha", "Beta", "beta", "zeta"]);
     }
 
     fn resolved(needle: &str, today: &str) -> ResolvedNeedle {

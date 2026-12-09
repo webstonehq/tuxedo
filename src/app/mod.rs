@@ -52,8 +52,8 @@ pub use palette::CommandPaletteState;
 pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
-    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, GroupBy, LEADER_WINDOW,
-    Mode, SavedFilter, Sort, UNDO_LIMIT, View,
+    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterOrder, FilterSection,
+    FilterTarget, GroupBy, LEADER_WINDOW, Mode, SavedFilter, Sort, UNDO_LIMIT, View,
 };
 pub use visibility::{GroupKey, Row};
 

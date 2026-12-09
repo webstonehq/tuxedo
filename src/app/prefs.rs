@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use super::types::{Density, GroupBy, Sort};
+use super::types::{Density, FilterOrder, FilterSection, GroupBy, Sort};
 use crate::app::WeekStart;
 use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT};
 use crate::search::SearchMode;
@@ -64,6 +64,12 @@ pub struct Prefs {
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
     pub priority_presets: Vec<char>,
+    /// Project/context order in the sidebar and pickers. Config-only; see
+    /// `Config::filter_order`.
+    pub filter_order: FilterOrder,
+    /// Filters sidebar section order, always all three sections.
+    /// Config-only; see `Config::filter_sections`.
+    pub filter_sections: Vec<FilterSection>,
     /// How `/` search, saved filters and their counts match free text.
     /// Config-only; see `Config::search_mode`.
     pub search_mode: SearchMode,
@@ -118,6 +124,12 @@ impl Prefs {
                 DEFAULT_PRIORITIES.to_vec()
             } else {
                 cfg.priorities
+            },
+            filter_order: cfg.filter_order.unwrap_or_default(),
+            filter_sections: if cfg.filter_sections.is_empty() {
+                FilterSection::DEFAULT_ORDER.to_vec()
+            } else {
+                cfg.filter_sections
             },
             search_mode: cfg.search_mode.unwrap_or_default(),
             date_format,

@@ -50,7 +50,7 @@ impl App {
     }
 
     fn enter_pick(&mut self, dim: PickDim, mode: Mode) {
-        let all = unique_values(self.store.tasks(), dim.tags());
+        let all = unique_values(self.store.tasks(), self.prefs.filter_order, dim.tags());
         if all.is_empty() {
             self.flash(match dim {
                 PickDim::Project => "no projects",
@@ -197,7 +197,7 @@ impl App {
     /// Step through projects/contexts within picker mode.
     pub fn pick_step(&mut self, forward: bool) {
         if let Some(dim) = PickDim::of(self.mode) {
-            let all = unique_values(self.store.tasks(), dim.tags());
+            let all = unique_values(self.store.tasks(), self.prefs.filter_order, dim.tags());
             if all.is_empty() {
                 return;
             }
@@ -225,7 +225,7 @@ impl App {
     /// `+work  (1/7)` for the previewed value, plus `· N selected` once
     /// more than one value filters the list.
     fn flash_pick(&mut self, dim: PickDim) {
-        let all = unique_values(self.store.tasks(), dim.tags());
+        let all = unique_values(self.store.tasks(), self.prefs.filter_order, dim.tags());
         let Some(cur) = self.pick_current.clone() else {
             return;
         };
@@ -472,5 +472,26 @@ mod tests {
         app.pick_step(true);
         assert_eq!(app.filter.contexts.len(), 2);
         assert_eq!(app.filter.contexts[0], first[0]);
+    }
+
+    #[test]
+    fn picker_steps_in_configured_alpha_order() {
+        let mut app = build_app("a +zeta\nb +zeta\nc +Beta\nd +alpha\n");
+        app.prefs.filter_order = crate::app::FilterOrder::Alpha;
+        app.enter_pick_project();
+        // Cursor task's project seeds the picker; stepping follows the
+        // same case-insensitive order the sidebar shows.
+        assert_eq!(app.filter.projects, ["zeta"]);
+        app.pick_step(true);
+        assert_eq!(app.filter.projects, ["alpha"]);
+        app.pick_step(true);
+        assert_eq!(app.filter.projects, ["Beta"]);
+        // Pinned values stay selected while stepping continues in order.
+        app.pick_toggle();
+        app.pick_step(true);
+        assert_eq!(app.filter.projects, ["Beta", "zeta"]);
+        assert_eq!(app.flash_active(), Some("+zeta  (3/3)  · 2 selected"));
+        app.pick_step(true);
+        assert_eq!(app.filter.projects, ["Beta", "alpha"]);
     }
 }

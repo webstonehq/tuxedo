@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{Document, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::app::WeekStart;
-use crate::app::{Density, GroupBy, Sort};
+use crate::app::{Density, FilterOrder, FilterSection, GroupBy, Sort};
 use crate::hooks::HookConfig;
 use crate::search::SearchMode;
 use crate::theme::ColorMode;
@@ -131,6 +131,13 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// Order of projects/contexts in the filters sidebar and the `fp`/`fc`
+    /// pickers. `None` means `count`. Serialized as `filter_order = alpha`.
+    pub filter_order: Option<FilterOrder>,
+    /// Filters sidebar section order, normalized by
+    /// [`FilterSection::parse_list`] (always all three sections, or empty
+    /// for unset). Serialized as `filter_sections = saved, projects, contexts`.
+    pub filter_sections: Vec<FilterSection>,
     /// How `/` search, saved filters and `tuxedo ls` terms match free text.
     /// `None` means fuzzy. Serialized as `search_mode = "substring"`.
     pub search_mode: Option<SearchMode>,
@@ -374,6 +381,8 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "color_mode" => c.color_mode = v.parse().ok(),
         "date_format" => c.date_format = (!v.is_empty()).then(|| v.to_string()),
         "search_mode" => c.search_mode = v.parse().ok(),
+        "filter_order" => c.filter_order = v.parse().ok(),
+        "filter_sections" => c.filter_sections = FilterSection::parse_list(v),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -502,6 +511,16 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         "search_mode",
         c.search_mode.map(|v| string(&v.to_string())),
     );
+    set(
+        root,
+        "filter_order",
+        c.filter_order.map(|v| string(&v.to_string())),
+    );
+    let sections = (!c.filter_sections.is_empty()).then(|| {
+        let joined: Vec<String> = c.filter_sections.iter().map(ToString::to_string).collect();
+        string(&joined.join(", "))
+    });
+    set(root, "filter_sections", sections);
     let autocomplete = c.include_in_autocomplete.as_ref().map(|a| match a {
         ArchiveAutocomplete::All => Value::from(true),
         ArchiveAutocomplete::Tags(tags) => string(&tags.join(", ")),
@@ -762,6 +781,12 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            filter_order: Some(FilterOrder::Alpha),
+            filter_sections: vec![
+                FilterSection::Saved,
+                FilterSection::Contexts,
+                FilterSection::Projects,
+            ],
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Ansi256),
         };
@@ -820,6 +845,41 @@ mod tests {
             parse("include_in_autocomplete = misc").include_in_autocomplete,
             None
         );
+    }
+
+    #[test]
+    fn filter_order_parses_known_values_only() {
+        assert_eq!(parse("").filter_order, None);
+        assert_eq!(
+            parse("filter_order = alpha").filter_order,
+            Some(FilterOrder::Alpha)
+        );
+        assert_eq!(
+            parse("filter_order = \"count\"").filter_order,
+            Some(FilterOrder::Count)
+        );
+        assert_eq!(parse("filter_order = random").filter_order, None);
+    }
+
+    #[test]
+    fn filter_sections_normalize_order() {
+        use FilterSection::{Contexts, Projects, Saved};
+        let sections = |v: &str| parse(&format!("filter_sections = {v}")).filter_sections;
+        assert_eq!(
+            sections("saved, projects, contexts"),
+            [Saved, Projects, Contexts]
+        );
+        // Missing sections are appended in default order.
+        assert_eq!(sections("saved"), [Saved, Projects, Contexts]);
+        assert_eq!(sections("contexts"), [Contexts, Projects, Saved]);
+        // Unknown and duplicate names are ignored; whitespace is forgiven.
+        assert_eq!(
+            sections(" contexts ,bogus, contexts,,saved"),
+            [Contexts, Saved, Projects]
+        );
+        // Nothing usable means unset.
+        assert!(sections("bogus, ").is_empty());
+        assert!(sections("").is_empty());
     }
 
     #[test]
@@ -1094,6 +1154,8 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            filter_order: Some(FilterOrder::Count),
+            filter_sections: Vec::new(),
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Truecolor),
         };
@@ -1144,6 +1206,8 @@ color_mode = 256
 date_format = '%d.%m.%Y'
 relative_dates = true
 search_mode = "substring"
+filter_order = "alpha"
+filter_sections = ["saved", "projects"]
 link = { github = "https://github.com/o/r/issues/{}" }
 future_option = { nested = [1, 2] }
 
@@ -1175,6 +1239,15 @@ weekly = "report" # trailing comment
         assert_eq!(c.date_format.as_deref(), Some("%d.%m.%Y"));
         assert_eq!(c.relative_dates, Some(true));
         assert_eq!(c.search_mode, Some(SearchMode::Substring));
+        assert_eq!(c.filter_order, Some(FilterOrder::Alpha));
+        assert_eq!(
+            c.filter_sections,
+            [
+                FilterSection::Saved,
+                FilterSection::Projects,
+                FilterSection::Contexts
+            ]
+        );
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(
             c.link_templates,
@@ -1207,6 +1280,8 @@ weekly = "report" # trailing comment
             "date_format = %d.%m.%Y",
             "relative_dates = yes",
             "search_mode = substring",
+            "filter_order = alpha",
+            "filter_sections = saved, projects",
         ] {
             assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
         }
@@ -1254,6 +1329,18 @@ weekly = "report" # trailing comment
             parse("search_mode = substring\n").search_mode,
             Some(SearchMode::Substring)
         );
+        assert_eq!(
+            parse("filter_order = alpha\n").filter_order,
+            Some(FilterOrder::Alpha)
+        );
+        assert_eq!(
+            parse("filter_sections = saved, contexts\n").filter_sections,
+            [
+                FilterSection::Saved,
+                FilterSection::Contexts,
+                FilterSection::Projects
+            ]
+        );
         // One bare value sends the whole file through the legacy reader;
         // its valid lines still load.
         let c = parse("show_left = false\ntheme = Muted Slate\n");
@@ -1282,6 +1369,8 @@ color_mode = 256
 date_format = %a %b %e
 relative_dates = on
 search_mode = substring
+filter_order = alpha
+filter_sections = contexts, saved
 ";
         fs::write(&path, legacy).expect("write legacy");
         let loaded = Config::load_from(&path);
@@ -1292,6 +1381,15 @@ search_mode = substring
         assert_eq!(loaded.date_format.as_deref(), Some("%a %b %e"));
         assert_eq!(loaded.relative_dates, Some(true));
         assert_eq!(loaded.search_mode, Some(SearchMode::Substring));
+        assert_eq!(loaded.filter_order, Some(FilterOrder::Alpha));
+        assert_eq!(
+            loaded.filter_sections,
+            [
+                FilterSection::Contexts,
+                FilterSection::Saved,
+                FilterSection::Projects
+            ]
+        );
         assert_eq!(
             loaded.hooks.before_mutation,
             Some(PathBuf::from("/opt/tuxedo/guard"))
@@ -1309,6 +1407,11 @@ search_mode = substring
         assert!(body.contains("date_format = \"%a %b %e\"\n"), "{body}");
         assert!(body.contains("relative_dates = true\n"), "{body}");
         assert!(body.contains("search_mode = \"substring\"\n"), "{body}");
+        assert!(body.contains("filter_order = \"alpha\"\n"), "{body}");
+        assert!(
+            body.contains("filter_sections = \"contexts, saved, projects\"\n"),
+            "{body}"
+        );
         assert!(
             body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
             "{body}"

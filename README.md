@@ -286,6 +286,33 @@ auto-archive it — completed tasks stay in the file until you run `archive` (or
 press `A` in the TUI), matching tuxedo's interactive model. There is no `-d`
 config-file flag; configure paths with the environment variables above.
 
+### Agent skill
+
+[`skills/tuxedo-cli`](skills/tuxedo-cli/SKILL.md) is an
+[Agent Skill](https://agentskills.io) that teaches AI coding agents (Codex,
+Claude Code, …) to drive the CLI safely: pick the right todo file, inspect
+with `--json`, act only on unambiguous task matches, confirm bulk changes and
+deletions, and verify every change. It activates only when you mention
+Tuxedo, and reads the installed binary's `--help` for the command surface.
+
+Download it into the skills directory your agent reads:
+
+```sh
+URL=https://raw.githubusercontent.com/webstonehq/tuxedo/main/skills/tuxedo-cli/SKILL.md
+
+# Personal Codex skills
+mkdir -p ~/.codex/skills/tuxedo-cli && curl -fsSL -o ~/.codex/skills/tuxedo-cli/SKILL.md "$URL"
+# Project-local agent skills
+mkdir -p .agents/skills/tuxedo-cli && curl -fsSL -o .agents/skills/tuxedo-cli/SKILL.md "$URL"
+# Personal Claude Code skills
+mkdir -p ~/.claude/skills/tuxedo-cli && curl -fsSL -o ~/.claude/skills/tuxedo-cli/SKILL.md "$URL"
+# Project-local Claude Code skills
+mkdir -p .claude/skills/tuxedo-cli && curl -fsSL -o .claude/skills/tuxedo-cli/SKILL.md "$URL"
+```
+
+Re-run the command to update. The copy in this repository is the source of
+truth.
+
 ## Keybindings
 
 Custom normal-mode keybindings can be added in

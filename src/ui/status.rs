@@ -112,13 +112,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         },
         Mode::Search => theme.mode_search_bg(),
         Mode::Visual => theme.mode_visual_bg(),
-        _ => theme.mode_chip_bg(),
+        _ => theme.mode_bg,
     };
     let chip = Paragraph::new(Span::styled(
         chip_text,
         Style::default()
             .bg(chip_bg)
-            .fg(theme.mode_chip_fg())
+            .fg(theme.mode_fg)
             .add_modifier(Modifier::BOLD),
     ))
     .style(Style::default().bg(theme.statusbar));

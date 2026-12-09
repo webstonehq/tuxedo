@@ -65,7 +65,7 @@ macro_rules! elements {
             pub const NONE: Elements = Elements { $( $field: None, )* };
 
             /// Every element key accepted in a theme file.
-            #[allow(dead_code)]
+            #[cfg(test)]
             pub const KEYS: &'static [&'static str] = &[$($key),*];
 
             fn slot(&mut self, key: &str) -> Option<&mut Option<Color>> {
@@ -100,18 +100,14 @@ elements! {
     /// `+`/`@` sigil on the selected completion row.
     autocomplete_sigil_sel = "autocomplete.sigil_sel" => |t| t.autocomplete_sel_fg();
 
-    /// Status-bar mode chip background (all modes).
-    mode_chip_bg = "mode.bg" => |t| t.mode_bg;
-    /// Status-bar mode chip text (all modes).
-    mode_chip_fg = "mode.fg" => |t| t.mode_fg;
     /// Mode chip background in NORMAL.
-    mode_normal_bg = "mode.normal_bg" => |t| t.mode_chip_bg();
+    mode_normal_bg = "mode.normal_bg" => |t| t.mode_bg;
     /// Mode chip background in INSERT.
-    mode_insert_bg = "mode.insert_bg" => |t| t.mode_chip_bg();
+    mode_insert_bg = "mode.insert_bg" => |t| t.mode_bg;
     /// Mode chip background in SEARCH.
-    mode_search_bg = "mode.search_bg" => |t| t.mode_chip_bg();
+    mode_search_bg = "mode.search_bg" => |t| t.mode_bg;
     /// Mode chip background in VISUAL.
-    mode_visual_bg = "mode.visual_bg" => |t| t.mode_chip_bg();
+    mode_visual_bg = "mode.visual_bg" => |t| t.mode_bg;
 
     /// Dialog / overlay title text.
     dialog_title = "dialog.title" => |t| t.accent;
@@ -651,17 +647,15 @@ matched = #b58900
 
     #[test]
     fn elements_override_and_chain() {
-        let body = format!(
-            "{FULL_THEME}\nautocomplete.sel_fg = #111111\nmode.bg = #222222\nmode.insert_bg = #333333\n"
-        );
+        let body =
+            format!("{FULL_THEME}\nautocomplete.sel_fg = #111111\nmode.insert_bg = #333333\n");
         let t = parse_theme(&body).expect("parse should succeed");
         assert_eq!(t.autocomplete_sel_fg(), rgb(0x11, 0x11, 0x11));
         // sigil_sel chains to sel_fg when unset
         assert_eq!(t.autocomplete_sigil_sel(), rgb(0x11, 0x11, 0x11));
-        // per-mode override wins, other modes chain to mode.bg
+        // per-mode override wins, other modes chain to the base mode_bg
         assert_eq!(t.mode_insert_bg(), rgb(0x33, 0x33, 0x33));
-        assert_eq!(t.mode_normal_bg(), rgb(0x22, 0x22, 0x22));
-        // base field untouched
+        assert_eq!(t.mode_normal_bg(), t.mode_bg);
         assert_eq!(t.mode_bg, rgb(0xb5, 0x89, 0x00));
     }
 

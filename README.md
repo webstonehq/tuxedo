@@ -126,9 +126,8 @@ element you leave out keeps falling back to the base field shown.
 | `autocomplete.bg` / `autocomplete.fg` | completion popup row | `panel` / `fg` |
 | `autocomplete.sel_bg` / `autocomplete.sel_fg` | selected completion row | `accent` / `bg` |
 | `autocomplete.sigil_sel` | `+`/`@` on the selected completion row | `autocomplete.sel_fg` |
-| `mode.bg` / `mode.fg` | mode chip, all modes | `mode_bg` / `mode_fg` |
-| `mode.normal_bg` `mode.insert_bg` `mode.search_bg` `mode.visual_bg` | mode chip in that mode | `mode.bg` |
-| `dialog.title` / `dialog.border` | dialog title / border | `accent` / `border` |
+| `mode.normal_bg` `mode.insert_bg` `mode.search_bg` `mode.visual_bg` | mode chip in that mode | `mode_bg` |
+| `dialog.title` / `dialog.border` | title / border of dialogs and overlays (task editor, command palette, themes, help, share, welcome) | `accent` / `border` |
 | `dialog.prompt` | `›` prompt in the task editor | `accent` |
 | `filters.projects_heading` / `filters.contexts_heading` | filter panel headings | `project` / `context` |
 | `filters.saved_heading` / `filters.saved` | SAVED heading / saved filter names | `accent` |
@@ -138,8 +137,8 @@ element you leave out keeps falling back to the base field shown.
 | `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
 
 ```toml
-mode.insert_bg = #b26fc1
-autocomplete.sigil_sel = #262626
+mode.insert_bg = "#b26fc1"
+autocomplete.sigil_sel = "#262626"
 ```
 
 </details>

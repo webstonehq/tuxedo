@@ -1,9 +1,13 @@
 //! Persisted configuration, defaulting to
 //! `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`.
 //!
-//! Uses simple `key = value` lines; comments, blank lines and unknown keys are
-//! ignored. Load failures use defaults; save methods return I/O errors.
-//! Explicit-path methods let callers use another destination.
+//! The file is standard TOML. Unknown keys are ignored on read and, like
+//! comments and key order, kept when tuxedo rewrites the file. A file from an
+//! older version that isn't valid TOML (bare-word values such as
+//! `theme = Muted Slate`) is read by the legacy line-based parser and written
+//! back as TOML on the next save. Load failures use defaults; save methods
+//! return I/O errors. Explicit-path methods let callers use another
+//! destination.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -11,9 +15,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use toml_edit::{Document, DocumentMut, Item, Table, TableLike, Value};
+
 use crate::app::WeekStart;
 use crate::app::{Density, GroupBy, Sort};
 use crate::hooks::HookConfig;
+use crate::theme::ColorMode;
 
 /// Archive (done.txt) tags offered by autocomplete.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,11 +96,11 @@ pub struct Config {
     pub notes_dir: Option<String>,
     /// Metadata keys whose `key:value` tokens are omitted from rendered
     /// task rows (list + archive). The line is stored on disk untouched;
-    /// this only affects display. Serialized as `hide_keys = a, b, c`.
+    /// this only affects display. Serialized as `hide_keys = "a, b, c"`.
     pub hidden_keys: Vec<String>,
     /// Which done.txt projects/contexts feed `+`/`@` autocomplete. `None`
     /// (the default) offers only todo.txt tags. Serialized as
-    /// `include_in_autocomplete = true` or `= +proj, @ctx`.
+    /// `include_in_autocomplete = true` or `= "+proj, @ctx"`.
     pub include_in_autocomplete: Option<ArchiveAutocomplete>,
     pub week_start: Option<WeekStart>,
     /// Whether typing `rec:` (or picking `/rec`) inside the create/edit
@@ -101,6 +108,10 @@ pub struct Config {
     /// dialog a single plain text field — `rec:` is typed by hand. Defaults
     /// to `true`. Serialized as `recurrence_builder = false`.
     pub recurrence_builder: Option<bool>,
+    /// Whether tuxedo looks for `todo.txt` in the current directory *and its
+    /// ancestors* (first hit wins, ahead of `$TODO_FILE` / `$TODO_DIR`). Same as the `--search-up` flag. Defaults to `false`.
+    /// Serialized as `search_parent_dirs = true`.
+    pub search_parent_dirs: Option<bool>,
     /// URL templates for `Ctrl-O`, as `(key, template)` pairs in file
     /// order. Serialized one-per-line as `link.<key> = <template>`; a
     /// `<key>:<value>` tag on a task opens the template with `{}` replaced
@@ -115,8 +126,11 @@ pub struct Config {
     /// comma-separated list of single A-Z letters, uppercased, duplicates
     /// dropped so the cycle position stays unambiguous. Empty means unset;
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
-    /// `priorities = A, B, C`.
+    /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// Color depth: `auto` (default), `truecolor`, or `256`. Read once at
+    /// startup. Serialized as `color_mode = "256"`.
+    pub color_mode: Option<ColorMode>,
 }
 
 impl Config {
@@ -143,11 +157,24 @@ impl Config {
         }
     }
 
-    /// Write a config file to an explicit path. Writes directly through a
-    /// symlink when the path is one (preserving the link), otherwise uses
-    /// atomic tmp-then-rename so concurrent writers don't clobber each other.
+    /// Write a config file to an explicit path. An existing TOML file is
+    /// updated in place, so its comments, key order and unknown keys
+    /// survive; a missing, empty or legacy (non-TOML) file is replaced by a
+    /// fresh TOML document. Writes directly through a symlink when the path
+    /// is one (preserving the link), otherwise uses atomic tmp-then-rename
+    /// so concurrent writers don't clobber each other.
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        let body = serialize(self);
+        let existing = fs::read_to_string(path)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|s| s.parse::<DocumentMut>().ok());
+        let body = match existing {
+            Some(mut doc) => {
+                write_into(self, &mut doc);
+                doc.to_string()
+            }
+            None => serialize(self),
+        };
         if path.is_symlink() {
             // Write directly through the symlink to preserve it.
             return fs::write(path, body);
@@ -195,7 +222,33 @@ impl Config {
     }
 }
 
+/// Standard TOML first; a file that isn't valid TOML (bare-word values from
+/// older versions, duplicate keys) falls back to [`parse_legacy`], so
+/// existing configs keep loading until the next save migrates them.
 fn parse(s: &str) -> Config {
+    let Ok(doc) = Document::parse(s) else {
+        return parse_legacy(s);
+    };
+    let mut c = Config::default();
+    for (k, item) in doc.as_table().iter() {
+        if let Some(section) = item.as_table_like() {
+            // `hook.*`, `filter.*`, `link.*`, whether written as dotted
+            // keys, a `[filter]` table or an inline table.
+            for (name, item) in section.iter() {
+                if let Some(v) = item.as_value().and_then(toml_text) {
+                    apply_entry(&mut c, k, name, &v);
+                }
+            }
+        } else if let Some(v) = item.as_value().and_then(toml_text) {
+            apply(&mut c, k, &v);
+        }
+    }
+    c
+}
+
+/// The pre-TOML reader: `key = value` lines with optional `"` quotes;
+/// comments, blank lines and lines without `=` are skipped.
+fn parse_legacy(s: &str) -> Config {
     let mut c = Config::default();
     for line in s.lines() {
         let line = line.trim();
@@ -207,82 +260,106 @@ fn parse(s: &str) -> Config {
         };
         let k = k.trim();
         let v = unquote(v.trim());
-        let v: &str = &v;
-        match k {
-            "hook.before_mutation" => {
-                c.hooks.before_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
-            }
-            "hook.after_mutation" => {
-                c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
-            }
-            "theme" => c.theme = Some(v.to_string()),
-            "density" => c.density = v.parse().ok(),
-            "sort" => c.sort = v.parse().ok(),
-            "group_by" => c.group_by = v.parse().ok(),
-            "show_left" => c.show_left = parse_bool(v),
-            "show_right" => c.show_right = parse_bool(v),
-            "show_line_num" => c.show_line_num = parse_bool(v),
-            "show_task_count" => c.show_task_count = parse_bool(v),
-            "show_status_bar" => c.show_status_bar = parse_bool(v),
-            "show_done" => c.show_done = parse_bool(v),
-            "show_future" => c.show_future = parse_bool(v),
-            "show_blocked" => c.show_blocked = parse_bool(v),
-            // Reject anything that isn't a valid hex token so we don't
-            // carry forward a corrupt value that the server would later
-            // refuse to compare against.
-            "share_token" if v.len() == 64 && v.chars().all(|c| c.is_ascii_hexdigit()) => {
-                c.share_token = Some(v.to_ascii_lowercase());
-            }
-            "share_port" => c.share_port = v.parse().ok(),
-            "notes_dir" if !v.trim().is_empty() => c.notes_dir = Some(v.to_string()),
-            // Comma-separated key list; surrounding whitespace trimmed and
-            // empty entries (trailing/double comma) dropped so a hand-
-            // edited line is forgiving.
-            "hide_keys" => {
-                c.hidden_keys = v
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
-            }
-            // Same forgiving comma split as `hide_keys`. Anything that is
-            // not a single ASCII letter is dropped rather than failing the
-            // whole file, matching this parser's forward-compatible habit.
-            "priorities" => c.priorities = parse_priorities(v),
-            "week_start" => c.week_start = v.parse().ok(),
-            "recurrence_builder" => c.recurrence_builder = parse_bool(v),
-            "mouse" => c.mouse = parse_bool(v),
-            "include_in_autocomplete" => {
-                c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
-            }
-            // Saved searches: `filter.<name> = <query>`. The name is the
-            // (trimmed) text after the `filter.` prefix; the query is the
-            // (unquoted) value, which may itself contain `=`. A repeated
-            // name collapses to one entry, last value wins, position of
-            // the first occurrence kept — matching `upsert`'s semantics.
-            _ if k
-                .strip_prefix("filter.")
-                .is_some_and(|n| !n.trim().is_empty()) =>
-            {
-                let name = k.strip_prefix("filter.").expect("checked above").trim();
-                upsert(&mut c.filters, name, v);
-            }
-            // Link templates: `link.<key> = <url with {}>`, same name and
-            // repeat rules as `filter.`. A template without `{}` can't carry
-            // the tag's value, so it's dropped like any other invalid value.
-            _ if k
-                .strip_prefix("link.")
-                .is_some_and(|n| !n.trim().is_empty())
-                && v.contains(crate::link::PLACEHOLDER) =>
-            {
-                let key = k.strip_prefix("link.").expect("checked above").trim();
-                upsert(&mut c.link_templates, key, v);
-            }
-            _ => {} // forward-compatible: ignore unknowns
+        match k.split_once('.') {
+            Some((section, name)) => apply_entry(&mut c, section.trim(), name, &v),
+            None => apply(&mut c, k, &v),
         }
     }
     c
+}
+
+/// The text of a TOML value as the legacy reader saw it, so both readers
+/// share one set of per-key rules: strings unwrapped, booleans and integers
+/// spelled out, arrays joined with `", "` (so `["A", "C"]` reads like
+/// `A, C`). Tables, floats and dates, which no key takes, yield `None`.
+pub(crate) fn toml_text(v: &Value) -> Option<Cow<'_, str>> {
+    Some(match v {
+        Value::String(s) => Cow::Borrowed(s.value().as_str()),
+        Value::Boolean(b) => Cow::Borrowed(if *b.value() { "true" } else { "false" }),
+        Value::Integer(i) => Cow::Owned(i.value().to_string()),
+        Value::Array(a) => Cow::Owned(
+            a.iter()
+                .filter_map(toml_text)
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        _ => return None,
+    })
+}
+
+/// Apply one top-level `key = value`.
+fn apply(c: &mut Config, k: &str, v: &str) {
+    match k {
+        "theme" => c.theme = Some(v.to_string()),
+        "density" => c.density = v.parse().ok(),
+        "sort" => c.sort = v.parse().ok(),
+        "group_by" => c.group_by = v.parse().ok(),
+        "show_left" => c.show_left = parse_bool(v),
+        "show_right" => c.show_right = parse_bool(v),
+        "show_line_num" => c.show_line_num = parse_bool(v),
+        "show_task_count" => c.show_task_count = parse_bool(v),
+        "show_status_bar" => c.show_status_bar = parse_bool(v),
+        "show_done" => c.show_done = parse_bool(v),
+        "show_future" => c.show_future = parse_bool(v),
+        "show_blocked" => c.show_blocked = parse_bool(v),
+        // Reject anything that isn't a valid hex token so we don't
+        // carry forward a corrupt value that the server would later
+        // refuse to compare against.
+        "share_token" if v.len() == 64 && v.chars().all(|c| c.is_ascii_hexdigit()) => {
+            c.share_token = Some(v.to_ascii_lowercase());
+        }
+        "share_port" => c.share_port = v.parse().ok(),
+        "notes_dir" if !v.trim().is_empty() => c.notes_dir = Some(v.to_string()),
+        // Comma-separated key list; surrounding whitespace trimmed and
+        // empty entries (trailing/double comma) dropped so a hand-
+        // edited line is forgiving.
+        "hide_keys" => {
+            c.hidden_keys = v
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        // Same forgiving comma split as `hide_keys`. Anything that is
+        // not a single ASCII letter is dropped rather than failing the
+        // whole file, matching this parser's forward-compatible habit.
+        "priorities" => c.priorities = parse_priorities(v),
+        "week_start" => c.week_start = v.parse().ok(),
+        "recurrence_builder" => c.recurrence_builder = parse_bool(v),
+        "search_parent_dirs" => c.search_parent_dirs = parse_bool(v),
+        "mouse" => c.mouse = parse_bool(v),
+        "color_mode" => c.color_mode = v.parse().ok(),
+        "include_in_autocomplete" => {
+            c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
+        }
+        _ => {} // forward-compatible: ignore unknowns
+    }
+}
+
+/// Apply one `section.name = value` entry.
+fn apply_entry(c: &mut Config, section: &str, name: &str, v: &str) {
+    let name = name.trim();
+    match section {
+        "hook" if name == "before_mutation" => {
+            c.hooks.before_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+        }
+        "hook" if name == "after_mutation" => {
+            c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+        }
+        // Saved searches: `filter.<name> = <query>`. The query may itself
+        // contain `=`. A repeated name (legacy files only; TOML rejects
+        // duplicate keys) collapses to one entry, last value wins, position
+        // of the first occurrence kept — matching `upsert`'s semantics.
+        "filter" if !name.is_empty() => upsert(&mut c.filters, name, v),
+        // Link templates: `link.<key> = <url with {}>`, same name and
+        // repeat rules as `filter.`. A template without `{}` can't carry
+        // the tag's value, so it's dropped like any other invalid value.
+        "link" if !name.is_empty() && v.contains(crate::link::PLACEHOLDER) => {
+            upsert(&mut c.link_templates, name, v);
+        }
+        _ => {} // forward-compatible: ignore unknowns
+    }
 }
 
 /// Replace the value for `name` in place, or append a new pair.
@@ -293,110 +370,192 @@ fn upsert(pairs: &mut Vec<(String, String)>, name: &str, value: &str) {
     }
 }
 
-/// String values are written as quoted, escaped TOML basic strings (see
-/// [`quote`]); booleans and numbers stay bare.
+/// A fresh TOML document for `c`. String values are written as quoted,
+/// escaped TOML basic strings (see [`quote`]); booleans and numbers stay
+/// bare; `hook.*`, `filter.*` and `link.*` are dotted keys.
 fn serialize(c: &Config) -> String {
-    let mut out = String::from("# tuxedo config\n");
-    // writeln! against a String is infallible; the unwrap can never fire.
-    if let Some(v) = &c.hooks.before_mutation {
-        let _ = writeln!(
-            out,
-            "hook.before_mutation = {}",
-            quote(&v.to_string_lossy())
-        );
+    let mut doc = DocumentMut::new();
+    write_into(c, &mut doc);
+    format!("# tuxedo config\n{doc}")
+}
+
+/// Store every field of `c` in `doc`: set keys are written (an unchanged
+/// value keeps its exact spelling), unset ones removed, and keys tuxedo
+/// doesn't know left alone. New keys are appended in a fixed order.
+fn write_into(c: &Config, doc: &mut DocumentMut) {
+    let root = doc.as_table_mut();
+    let before_mutation = c.hooks.before_mutation.as_ref();
+    set_in(
+        root,
+        "hook",
+        "before_mutation",
+        before_mutation.map(|p| string(&p.to_string_lossy())),
+    );
+    let after_mutation = c.hooks.after_mutation.as_ref();
+    set_in(
+        root,
+        "hook",
+        "after_mutation",
+        after_mutation.map(|p| string(&p.to_string_lossy())),
+    );
+    set(root, "theme", c.theme.as_deref().map(string));
+    set(root, "density", c.density.map(|v| string(&v.to_string())));
+    set(root, "sort", c.sort.map(|v| string(&v.to_string())));
+    set(root, "group_by", c.group_by.map(|v| string(&v.to_string())));
+    for (key, v) in [
+        ("show_left", c.show_left),
+        ("show_right", c.show_right),
+        ("show_line_num", c.show_line_num),
+        ("show_task_count", c.show_task_count),
+        ("show_status_bar", c.show_status_bar),
+        ("show_done", c.show_done),
+        ("show_future", c.show_future),
+        ("show_blocked", c.show_blocked),
+    ] {
+        set(root, key, v.map(Value::from));
     }
-    if let Some(v) = &c.hooks.after_mutation {
-        let _ = writeln!(out, "hook.after_mutation = {}", quote(&v.to_string_lossy()));
-    }
-    if let Some(v) = &c.theme {
-        let _ = writeln!(out, "theme = {}", quote(v));
-    }
-    if let Some(v) = c.density {
-        let _ = writeln!(out, "density = {}", quote(&v.to_string()));
-    }
-    if let Some(v) = c.sort {
-        let _ = writeln!(out, "sort = {}", quote(&v.to_string()));
-    }
-    if let Some(v) = c.group_by {
-        let _ = writeln!(out, "group_by = {}", quote(&v.to_string()));
-    }
-    if let Some(v) = c.show_left {
-        let _ = writeln!(out, "show_left = {v}");
-    }
-    if let Some(v) = c.show_right {
-        let _ = writeln!(out, "show_right = {v}");
-    }
-    if let Some(v) = c.show_line_num {
-        let _ = writeln!(out, "show_line_num = {v}");
-    }
-    if let Some(v) = c.show_task_count {
-        let _ = writeln!(out, "show_task_count = {v}");
-    }
-    if let Some(v) = c.show_status_bar {
-        let _ = writeln!(out, "show_status_bar = {v}");
-    }
-    if let Some(v) = c.show_done {
-        let _ = writeln!(out, "show_done = {v}");
-    }
-    if let Some(v) = c.show_future {
-        let _ = writeln!(out, "show_future = {v}");
-    }
-    if let Some(v) = c.show_blocked {
-        let _ = writeln!(out, "show_blocked = {v}");
-    }
-    if let Some(v) = &c.share_token {
-        let _ = writeln!(out, "share_token = {}", quote(v));
-    }
-    if let Some(v) = c.share_port {
-        let _ = writeln!(out, "share_port = {v}");
-    }
-    for (name, query) in &c.filters {
-        let _ = writeln!(out, "filter.{name} = {}", quote(query));
-    }
-    for (key, template) in &c.link_templates {
-        let _ = writeln!(out, "link.{key} = {}", quote(template));
-    }
-    if let Some(v) = &c.notes_dir {
-        let _ = writeln!(out, "notes_dir = {}", quote(v));
-    }
-    if !c.hidden_keys.is_empty() {
-        let _ = writeln!(out, "hide_keys = {}", quote(&c.hidden_keys.join(", ")));
-    }
-    if !c.priorities.is_empty() {
+    set(root, "share_token", c.share_token.as_deref().map(string));
+    set(
+        root,
+        "share_port",
+        c.share_port.map(|v| Value::from(i64::from(v))),
+    );
+    sync_section(root, "filter", &c.filters);
+    sync_section(root, "link", &c.link_templates);
+    set(root, "notes_dir", c.notes_dir.as_deref().map(string));
+    let hidden = (!c.hidden_keys.is_empty()).then(|| string(&c.hidden_keys.join(", ")));
+    set(root, "hide_keys", hidden);
+    let priorities = (!c.priorities.is_empty()).then(|| {
         let joined: Vec<String> = c.priorities.iter().map(char::to_string).collect();
-        let _ = writeln!(out, "priorities = {}", quote(&joined.join(", ")));
-    }
-    if let Some(v) = c.week_start {
-        let _ = writeln!(out, "week_start = {}", quote(&v.to_string()));
-    }
-    if let Some(v) = c.recurrence_builder {
-        let _ = writeln!(out, "recurrence_builder = {v}");
-    }
-    if let Some(v) = c.mouse {
-        let _ = writeln!(out, "mouse = {v}");
-    }
-    match &c.include_in_autocomplete {
-        None => {}
-        Some(ArchiveAutocomplete::All) => {
-            let _ = writeln!(out, "include_in_autocomplete = true");
+        string(&joined.join(", "))
+    });
+    set(root, "priorities", priorities);
+    set(
+        root,
+        "week_start",
+        c.week_start.map(|v| string(&v.to_string())),
+    );
+    set(
+        root,
+        "recurrence_builder",
+        c.recurrence_builder.map(Value::from),
+    );
+    set(
+        root,
+        "search_parent_dirs",
+        c.search_parent_dirs.map(Value::from),
+    );
+    set(root, "mouse", c.mouse.map(Value::from));
+    set(
+        root,
+        "color_mode",
+        c.color_mode.map(|v| string(&v.to_string())),
+    );
+    let autocomplete = c.include_in_autocomplete.as_ref().map(|a| match a {
+        ArchiveAutocomplete::All => Value::from(true),
+        ArchiveAutocomplete::Tags(tags) => string(&tags.join(", ")),
+    });
+    set(root, "include_in_autocomplete", autocomplete);
+}
+
+/// Set `key` to `new`, or remove it when `None`. A value that already reads
+/// the same (per [`toml_text`]) is left byte-for-byte alone, so a
+/// hand-written array or literal string survives; a changed one keeps its
+/// spacing and trailing comment.
+fn set(table: &mut dyn TableLike, key: &str, new: Option<Value>) {
+    let Some(mut new) = new else {
+        table.remove(key);
+        return;
+    };
+    if let Some(Item::Value(old)) = table.get_mut(key) {
+        if toml_text(old) != toml_text(&new) {
+            *new.decor_mut() = old.decor().clone();
+            *old = new;
         }
-        Some(ArchiveAutocomplete::Tags(tags)) => {
-            let _ = writeln!(out, "include_in_autocomplete = {}", quote(&tags.join(", ")));
+        return;
+    }
+    table.insert(key, Item::Value(new));
+}
+
+/// [`set`] `name.key`, creating the `name` section when needed and
+/// dropping it once empty.
+fn set_in(root: &mut Table, name: &str, key: &str, new: Option<Value>) {
+    if new.is_some() || root.get(name).is_some_and(Item::is_table_like) {
+        set(section(root, name), key, new);
+        drop_if_empty(root, name);
+    }
+}
+
+/// Make section `name` hold exactly `pairs`: entries already on disk keep
+/// their place and formatting, missing ones are removed, new ones appended.
+fn sync_section(root: &mut Table, name: &str, pairs: &[(String, String)]) {
+    if let Some(table) = root.get_mut(name).and_then(Item::as_table_like_mut) {
+        let stale: Vec<String> = table
+            .iter()
+            .filter(|(k, _)| !pairs.iter().any(|(n, _)| n == k))
+            .map(|(k, _)| k.to_string())
+            .collect();
+        for k in &stale {
+            table.remove(k);
         }
     }
-    out
+    for (k, v) in pairs {
+        set(section(root, name), k, Some(string(v)));
+    }
+    drop_if_empty(root, name);
+}
+
+/// The table under `name`; a missing (or non-table) entry becomes an empty
+/// table written as dotted keys (`name.key = …`).
+fn section<'a>(root: &'a mut Table, name: &str) -> &'a mut dyn TableLike {
+    if !root.get(name).is_some_and(Item::is_table_like) {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        table.set_dotted(true);
+        root.insert(name, Item::Table(table));
+    }
+    root.get_mut(name)
+        .and_then(Item::as_table_like_mut)
+        .expect("ensured above")
+}
+
+fn drop_if_empty(root: &mut Table, name: &str) {
+    if root
+        .get(name)
+        .and_then(Item::as_table_like)
+        .is_some_and(|t| t.is_empty())
+    {
+        root.remove(name);
+    }
+}
+
+/// A TOML string value spelled as a basic (`"…"`) string; toml_edit's own
+/// default would switch to a `'…'` literal for values containing `"` or `\`.
+fn string(s: &str) -> Value {
+    quote(s)
+        .parse()
+        .expect("quote emits a valid TOML basic string")
 }
 
 /// Render `s` as a TOML basic string: wrapped in `"`, with `\` and `"`
-/// escaped.
+/// escaped, and control characters as escape sequences.
 fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {
-        if matches!(ch, '\\' | '"') {
-            out.push('\\');
+        match ch {
+            '\\' | '"' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
         }
-        out.push(ch);
     }
     out.push('"');
     out
@@ -481,6 +640,24 @@ mod tests {
     }
 
     #[test]
+    fn color_mode_parses_and_rejects_unknown() {
+        assert_eq!(
+            parse("color_mode = 256\n").color_mode,
+            Some(ColorMode::Ansi256)
+        );
+        assert_eq!(
+            parse("color_mode = \"truecolor\"\n").color_mode,
+            Some(ColorMode::Truecolor)
+        );
+        assert_eq!(
+            parse("color_mode = auto\n").color_mode,
+            Some(ColorMode::Auto)
+        );
+        assert_eq!(parse("color_mode = 16\n").color_mode, None);
+        assert_eq!(parse("").color_mode, None);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
@@ -513,9 +690,11 @@ mod tests {
             ])),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            search_parent_dirs: Some(true),
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            color_mode: Some(ColorMode::Ansi256),
         };
 
         let s = serialize(&c);
@@ -728,9 +907,17 @@ mod tests {
         let c = parse("notes_dir = C:\\notes\nfilter.x = a\\\"b\n");
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(c.filters[0].1, "a\\\"b");
-        // Unknown escapes inside quotes are left alone too.
+        // In a legacy (non-TOML) file, escapes other than `\\` and `\"`
+        // inside quotes are left alone too. Standard TOML decodes `\n`, so
+        // a TOML file spells a Windows path as a literal string instead.
         assert_eq!(
-            parse("notes_dir = \"C:\\notes\"\n").notes_dir.as_deref(),
+            parse("theme = Dawn\nnotes_dir = \"C:\\notes\"\n")
+                .notes_dir
+                .as_deref(),
+            Some("C:\\notes")
+        );
+        assert_eq!(
+            parse("notes_dir = 'C:\\notes'\n").notes_dir.as_deref(),
             Some("C:\\notes")
         );
     }
@@ -806,9 +993,11 @@ mod tests {
             include_in_autocomplete: Some(ArchiveAutocomplete::All),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            search_parent_dirs: Some(true),
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            color_mode: Some(ColorMode::Truecolor),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());
@@ -827,5 +1016,297 @@ mod tests {
             parse("hook.before_mutation = \"\"\n").hooks.before_mutation,
             None
         );
+    }
+
+    fn temp_config(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tuxedo-config-{label}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir.join("config.toml")
+    }
+
+    #[test]
+    fn standard_toml_forms_parse() {
+        let s = r#"
+# comment
+theme = 'Muted Slate'
+show_left = false
+share_port = 18080
+hide_keys = ["uid", "sync"]
+priorities = ["a", "C"]
+include_in_autocomplete = ["+garden", "@errands"]
+recurrence_builder = true
+notes_dir = 'C:\notes'
+search_parent_dirs = true
+color_mode = 256
+link = { github = "https://github.com/o/r/issues/{}" }
+future_option = { nested = [1, 2] }
+
+[hook]
+after_mutation = "/bin/hook"
+before_mutation = "/bin/guard"
+
+[filter]
+weekly = "report" # trailing comment
+"a b" = "due=2026"
+"#;
+        assert!(Document::parse(s).is_ok());
+        let c = parse(s);
+        assert_eq!(c.theme.as_deref(), Some("Muted Slate"));
+        assert_eq!(c.show_left, Some(false));
+        assert_eq!(c.share_port, Some(18080));
+        assert_eq!(c.hidden_keys, vec!["uid".to_string(), "sync".to_string()]);
+        assert_eq!(c.priorities, vec!['A', 'C']);
+        assert_eq!(
+            c.include_in_autocomplete,
+            Some(ArchiveAutocomplete::Tags(vec![
+                "+garden".into(),
+                "@errands".into()
+            ]))
+        );
+        assert_eq!(c.recurrence_builder, Some(true));
+        assert_eq!(c.search_parent_dirs, Some(true));
+        assert_eq!(c.color_mode, Some(ColorMode::Ansi256));
+        assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
+        assert_eq!(
+            c.link_templates,
+            vec![(
+                "github".to_string(),
+                "https://github.com/o/r/issues/{}".to_string()
+            )]
+        );
+        assert_eq!(c.hooks.after_mutation, Some(PathBuf::from("/bin/hook")));
+        assert_eq!(c.hooks.before_mutation, Some(PathBuf::from("/bin/guard")));
+        assert_eq!(
+            c.filters,
+            vec![
+                ("weekly".to_string(), "report".to_string()),
+                ("a b".to_string(), "due=2026".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_constructs_fall_back_to_line_parser() {
+        for line in [
+            "theme = Muted Slate",
+            "priorities = A, C, E",
+            "hide_keys = uid, sync",
+            "filter.weekly = due:today +work",
+            "link.github = https://github.com/o/r/issues/{}",
+            "hook.after_mutation = /opt/tuxedo/hook",
+            "hook.before_mutation = /opt/tuxedo/guard",
+        ] {
+            assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
+        }
+        assert_eq!(
+            parse("theme = Muted Slate\n").theme.as_deref(),
+            Some("Muted Slate")
+        );
+        assert_eq!(
+            parse("priorities = A, C, E\n").priorities,
+            vec!['A', 'C', 'E']
+        );
+        assert_eq!(
+            parse("hide_keys = uid, sync\n").hidden_keys,
+            vec!["uid".to_string(), "sync".to_string()]
+        );
+        assert_eq!(
+            parse("filter.weekly = due:today +work\n").filters,
+            vec![("weekly".to_string(), "due:today +work".to_string())]
+        );
+        assert_eq!(
+            parse("link.github = https://github.com/o/r/issues/{}\n").link_templates,
+            vec![(
+                "github".to_string(),
+                "https://github.com/o/r/issues/{}".to_string()
+            )]
+        );
+        assert_eq!(
+            parse("hook.after_mutation = /opt/tuxedo/hook\n")
+                .hooks
+                .after_mutation,
+            Some(PathBuf::from("/opt/tuxedo/hook"))
+        );
+        assert_eq!(
+            parse("hook.before_mutation = /opt/tuxedo/guard\n")
+                .hooks
+                .before_mutation,
+            Some(PathBuf::from("/opt/tuxedo/guard"))
+        );
+        // One bare value sends the whole file through the legacy reader;
+        // its valid lines still load.
+        let c = parse("show_left = false\ntheme = Muted Slate\n");
+        assert_eq!(c.show_left, Some(false));
+        assert_eq!(c.theme.as_deref(), Some("Muted Slate"));
+    }
+
+    #[test]
+    fn saving_a_legacy_file_migrates_it_to_toml() {
+        let path = temp_config("migrate");
+        let legacy = "\
+theme = Muted Slate
+density = compact
+priorities = A, C, E
+hide_keys = uid, sync
+include_in_autocomplete = +garden, @errands
+notes_dir = C:\\notes
+filter.weekly = due:today +work
+filter.my list = say \"hi\"
+link.github = https://github.com/o/r/issues/{}
+hook.after_mutation = /opt/tuxedo/hook
+hook.before_mutation = /opt/tuxedo/guard
+share_port = 18080
+search_parent_dirs = true
+color_mode = 256
+";
+        fs::write(&path, legacy).expect("write legacy");
+        let loaded = Config::load_from(&path);
+        assert_eq!(loaded.theme.as_deref(), Some("Muted Slate"));
+        assert_eq!(loaded.filters.len(), 2);
+        assert_eq!(loaded.search_parent_dirs, Some(true));
+        assert_eq!(loaded.color_mode, Some(ColorMode::Ansi256));
+        assert_eq!(
+            loaded.hooks.before_mutation,
+            Some(PathBuf::from("/opt/tuxedo/guard"))
+        );
+
+        loaded.save_to(&path).expect("save");
+        let body = fs::read_to_string(&path).expect("read back");
+        assert!(Document::parse(body.as_str()).is_ok(), "not TOML:\n{body}");
+        assert!(
+            body.contains("filter.\"my list\" = \"say \\\"hi\\\"\"\n"),
+            "{body}"
+        );
+        assert!(body.contains("search_parent_dirs = true\n"), "{body}");
+        assert!(body.contains("color_mode = \"256\"\n"), "{body}");
+        assert!(
+            body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
+            "{body}"
+        );
+        assert_eq!(Config::load_from(&path), loaded);
+
+        // Saving the migrated file again is a no-op.
+        loaded.save_to(&path).expect("save again");
+        assert_eq!(fs::read_to_string(&path).expect("read again"), body);
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn preference_write_keeps_comments_order_and_unknown_keys() {
+        let path = temp_config("preserve");
+        let original = "\
+# My tuxedo setup
+theme = \"Dawn\" # light for daytime
+
+# hide sync noise
+hide_keys = [\"uid\", \"sync\"]
+future_option = 42
+color_mode = 256 # Terminal.app
+search_parent_dirs = false
+filter.weekly = \"report\"
+filter.old = \"stale\"
+
+[future_table]
+nested = { a = 1 }
+";
+        fs::write(&path, original).expect("write");
+        let mut c = Config::load_from(&path);
+        c.theme = Some("Nord".into());
+        c.show_left = Some(false);
+        c.search_parent_dirs = Some(true);
+        c.filters.retain(|(name, _)| name != "old");
+        c.filters.push(("next".into(), "@next".into()));
+        c.save_to(&path).expect("save");
+
+        let body = fs::read_to_string(&path).expect("read back");
+        assert_eq!(
+            body,
+            "\
+# My tuxedo setup
+theme = \"Nord\" # light for daytime
+
+# hide sync noise
+hide_keys = [\"uid\", \"sync\"]
+future_option = 42
+color_mode = 256 # Terminal.app
+search_parent_dirs = true
+filter.weekly = \"report\"
+filter.next = \"@next\"
+show_left = false
+
+[future_table]
+nested = { a = 1 }
+"
+        );
+        assert_eq!(Config::load_from(&path), c);
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn unset_fields_are_removed_on_write() {
+        let path = temp_config("remove");
+        fs::write(
+            &path,
+            "hook.after_mutation = \"/bin/h\"\nhook.before_mutation = \"/bin/g\"\nhook.later = 1\nlink.gh = \"https://h/{}\"\nmouse = false\ncolor_mode = \"256\"\nsearch_parent_dirs = true\n",
+        )
+        .expect("write");
+        let mut c = Config::load_from(&path);
+        c.hooks.after_mutation = None;
+        c.hooks.before_mutation = None;
+        c.link_templates.clear();
+        c.mouse = None;
+        c.color_mode = None;
+        c.search_parent_dirs = None;
+        c.save_to(&path).expect("save");
+        // Unknown `hook.*` keys stay; emptied sections disappear.
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "hook.later = 1\n"
+        );
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn before_mutation_hook_writes_into_a_hook_table() {
+        let path = temp_config("hook-table");
+        fs::write(
+            &path,
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\n",
+        )
+        .expect("write");
+        let mut c = Config::load_from(&path);
+        assert_eq!(c.hooks.after_mutation, Some(PathBuf::from("/bin/a")));
+        c.hooks.before_mutation = Some("/bin/g".into());
+        c.save_to(&path).expect("save");
+        // The new key joins the existing `[hook]` table.
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\nbefore_mutation = \"/bin/g\"\n"
+        );
+        assert_eq!(Config::load_from(&path), c);
+
+        c.hooks.before_mutation = None;
+        c.save_to(&path).expect("save again");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\n"
+        );
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn control_characters_round_trip_as_escapes() {
+        let c = Config {
+            filters: vec![("f".into(), "a\tb\nc\u{1}".into())],
+            ..Config::default()
+        };
+        let out = serialize(&c);
+        assert!(out.contains("filter.f = \"a\\tb\\nc\\u0001\"\n"), "{out}");
+        assert_eq!(parse(&out).filters, c.filters);
     }
 }

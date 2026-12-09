@@ -177,3 +177,17 @@ fn before_hook_that_allows_lets_the_command_write() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pri_and_depri_refuse_done_tasks() {
+    let raw = "x 2026-05-05 2026-05-01 report pri:A\n";
+    let (dir, todo) = seeded_fixture(raw, "true");
+    for args in [&["pri", "1", "B"][..], &["depri", "1"][..]] {
+        let out = run_cli(&dir, &todo, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("task 1 is done; reactivate it first")
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&todo).unwrap(), raw);
+}

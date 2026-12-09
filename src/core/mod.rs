@@ -23,9 +23,9 @@ pub use archive::Archive;
 pub use history::History;
 pub use outcome::{
     AddOutcome, ArchiveDeleteOutcome, ArchiveOutcome, BulkCompleteOutcome, BulkDeleteOutcome,
-    CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, HookRun, MoveOutcome,
-    PriorityOutcome, Reconcile, RenameOutcome, StoreError, TagOutcome, UnarchiveOutcome,
-    UndoOutcome,
+    BulkUpdateOutcome, CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, HookRun,
+    MoveOutcome, PriorityOutcome, Reconcile, RenameOutcome, StoreError, TagOutcome,
+    UnarchiveOutcome, UndoOutcome,
 };
 
 /// The durable task store. Owns the live task list, the sibling `done.txt`
@@ -413,6 +413,42 @@ mod hook_tests {
         );
         assert!(matches!(store.undo(), UndoOutcome::Undone));
         assert_eq!(raws(&store), ["a lock:yes", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_runs_for_redo_and_a_veto_keeps_the_redo_step() {
+        let (mut store, dir) = store_with_guard(
+            "a\nb\n",
+            "echo \"$TUXEDO_HOOK_EVENT\" >> \"$TUXEDO_ROOT/events\"\ncat > \"$TUXEDO_ROOT/stdin\"\nif [ -e \"$TUXEDO_ROOT/deny\" ]; then echo 'no redo' >&2; exit 1; fi",
+        );
+        let todo = dir.join("todo.txt");
+        assert!(matches!(store.delete(1), DeleteOutcome::Deleted { .. }));
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a", "b"]);
+
+        std::fs::write(dir.join("deny"), "").unwrap();
+        assert!(matches!(
+            store.redo(),
+            UndoOutcome::Error(StoreError::Vetoed(r)) if r == "no redo"
+        ));
+        // Nothing written, and both stacks are as they were.
+        assert_eq!(raws(&store), ["a", "b"]);
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a\nb\n");
+        assert_eq!(store.history.redo_len(), 1);
+        assert!(store.history.is_empty());
+        // The hook saw the redo and the line it would remove.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events")).unwrap(),
+            "delete\nundo\nredo\n"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("stdin")).unwrap(), "b\n");
+
+        // Once allowed, the kept step redoes normally.
+        std::fs::remove_file(dir.join("deny")).unwrap();
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a"]);
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

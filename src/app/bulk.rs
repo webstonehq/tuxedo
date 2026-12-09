@@ -1,8 +1,133 @@
 use super::App;
 use super::types::Mode;
-use crate::core::{BulkCompleteOutcome, BulkDeleteOutcome};
+use crate::core::{BulkCompleteOutcome, BulkDeleteOutcome, BulkUpdateOutcome};
+use crate::link;
+use crate::todo::{self, TagError, Task};
 
 impl App {
+    /// True when a key should act on the Visual selection rather than the
+    /// cursor task.
+    pub fn bulk_active(&self) -> bool {
+        self.mode == Mode::Visual && !self.selection.is_empty()
+    }
+
+    /// Open a `+` / `c` / `#` text prompt, remembering the mode to return to
+    /// so a prompt opened from Visual applies to the whole selection.
+    pub fn open_prompt(&mut self, prompt: Mode) {
+        self.prompt_prior = self.mode;
+        self.mode = prompt;
+        self.draft_clear();
+    }
+
+    /// Leave a text prompt (Enter or Esc): back to the mode it was opened
+    /// from (Normal for prompts not opened via [`App::open_prompt`]).
+    pub fn close_prompt(&mut self) {
+        self.mode = std::mem::replace(&mut self.prompt_prior, Mode::Normal);
+        self.draft_clear();
+    }
+
+    /// Apply `edit` to every selected task as one undo step. The selection
+    /// and Visual mode stay so further edits can follow; `label` names the
+    /// change in the flash.
+    fn update_selected<F>(&mut self, label: &str, edit: F)
+    where
+        F: FnMut(&mut Task) -> Result<(), TagError>,
+    {
+        let indices: Vec<usize> = self.selection.iter().collect();
+        match self.store.update_many(&indices, edit) {
+            BulkUpdateOutcome::Done { changed } => {
+                self.flash(format!("{label}  ({changed} tasks)"));
+                self.recompute_visible();
+                self.clamp_cursor();
+            }
+            BulkUpdateOutcome::Unchanged => self.flash(format!("{label}  (no changes)")),
+            BulkUpdateOutcome::InvalidName => self.flash("invalid name"),
+            BulkUpdateOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            BulkUpdateOutcome::Error(e) => self.flash_store_error("write failed", e),
+        }
+    }
+
+    /// Visual `+`: when every selected task already has `+name`, remove it
+    /// from all of them; otherwise add it to those missing it. Same rule as
+    /// Visual `c`, and on a single task the same as the `+` toggle.
+    pub fn toggle_project_on_selected(&mut self, name: &str) {
+        self.toggle_tag_on_selected(name, true);
+    }
+
+    /// Visual `c`: when every selected task already has `@name`, remove it
+    /// from all of them; otherwise add it to those missing it.
+    pub fn toggle_context_on_selected(&mut self, name: &str) {
+        self.toggle_tag_on_selected(name, false);
+    }
+
+    fn toggle_tag_on_selected(&mut self, name: &str, project: bool) {
+        let name = name.trim();
+        let has = |t: &Task| {
+            let list = if project { &t.projects } else { &t.contexts };
+            list.iter().any(|c| c == name)
+        };
+        let all_have = self
+            .selection
+            .iter()
+            .filter_map(|i| self.store.tasks().get(i))
+            .all(has);
+        match (project, all_have) {
+            (true, true) => self.update_selected(&format!("removed +{name}"), |t| {
+                t.remove_project(name).map(|_| ())
+            }),
+            (true, false) => {
+                self.update_selected(&format!("+{name}"), |t| t.add_project(name).map(|_| ()))
+            }
+            (false, true) => self.update_selected(&format!("removed @{name}"), |t| {
+                t.remove_context(name).map(|_| ())
+            }),
+            (false, false) => {
+                self.update_selected(&format!("@{name}"), |t| t.add_context(name).map(|_| ()))
+            }
+        }
+    }
+
+    /// Visual `p`: step the cursor task's priority to the next in the ring
+    /// and give every selected task that priority, so they move in lockstep.
+    pub fn cycle_priority_selected(&mut self) {
+        let current = self
+            .cur_abs()
+            .filter(|i| self.selection.is_selected(*i))
+            .or_else(|| self.selection.iter().next())
+            .and_then(|i| self.store.tasks().get(i))
+            .and_then(|t| t.priority);
+        let next = todo::next_in_cycle(current, &self.prefs.priority_presets);
+        let label = next.map_or_else(|| "no priority".to_string(), |p| format!("({p})"));
+        self.update_selected(&label, |t| t.set_priority(next).map_err(TagError::Parse));
+    }
+
+    /// Visual `r`: set (or with `None` clear) `due:` on every selected task.
+    pub fn set_due_on_selected(&mut self, date: Option<&str>) {
+        let label = date.map_or_else(|| "cleared due".to_string(), |d| format!("due:{d}"));
+        self.update_selected(&label, |t| {
+            let raw = super::draft_overlay::with_kv(&t.raw, "due", date);
+            *t = todo::parse_line(&raw).map_err(TagError::Parse)?;
+            Ok(())
+        });
+    }
+
+    /// Visual `#`: append `github:<n>` to every selected task lacking it.
+    pub fn add_github_issue_to_selected(&mut self, input: &str) {
+        let Some(n) = link::issue_number(input) else {
+            self.flash("issue must be a number, e.g. 123 or #123");
+            return;
+        };
+        let tag = format!("{}:{n}", link::GITHUB_KEY);
+        self.update_selected(&tag, |t| {
+            if t.raw.split_whitespace().any(|tok| tok == tag) {
+                return Ok(());
+            }
+            let raw = format!("{} {tag}", t.raw.trim_end());
+            *t = todo::parse_line(&raw).map_err(TagError::Parse)?;
+            Ok(())
+        });
+    }
+
     /// Bulk-complete every task in the selection that isn't already done.
     /// Clears the selection and exits Visual mode on success. Recurring tasks
     /// also spawn their next instance (handled by the store).

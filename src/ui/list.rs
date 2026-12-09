@@ -1,17 +1,17 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::app::{App, GroupKey, ListDueBucket, Mode, View};
 use crate::core::filter;
-use crate::theme::Theme;
+use crate::theme::{Ink, InkStyle, Theme};
 use crate::ui::{header, keep_cursor_visible, task_row};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.bg));
+    super::fill_bg(frame, area, Style::default().bg(theme.bg.color));
 
     let [header_area, _spacer, body_area] = Layout::vertical([
         Constraint::Length(1),
@@ -67,7 +67,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     if visible.is_empty() {
         lines.push(Line::from(Span::styled(
             "   no tasks match".to_string(),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         )));
     } else {
         let blank = super::density_blank_lines(app.prefs.density);
@@ -155,7 +155,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     app.view_row_index[View::List.idx()].replace(row_index);
 
     let para = Paragraph::new(lines)
-        .style(Style::default().bg(theme.bg).fg(theme.fg))
+        .style(Style::default().bg(theme.bg.color).ink(theme.fg))
         .scroll((scroll, 0));
     frame.render_widget(para, body_area);
 }
@@ -230,7 +230,7 @@ fn group_header<'a>(
     let mut task_count: Span = Span::raw("   ");
     if show_task_count {
         char_count += count.to_string().len();
-        task_count = Span::styled(format!("({})", count), Style::default().fg(theme.dim));
+        task_count = Span::styled(format!("({})", count), Style::default().ink(theme.dim));
     }
     let fold = collapsed.then(|| format!("[+] {count} hidden  "));
     char_count += fold.as_ref().map_or(0, String::len);
@@ -242,29 +242,34 @@ fn group_header<'a>(
         Span::raw("  "),
         Span::styled(
             label,
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
+            Style::default().ink(color).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
     ];
     if let Some(fold) = fold {
         spans.push(Span::styled(
             fold,
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
+            Style::default().ink(color).add_modifier(Modifier::BOLD),
         ));
     }
     spans.push(Span::styled(
         "─".repeat(divider_length),
-        Style::default().fg(theme.border),
+        Style::default().ink(theme.border),
     ));
+    if focused && let Some(fg) = theme.el.list_cursor_fg {
+        for span in &mut spans {
+            span.style = span.style.ink(fg);
+        }
+    }
     let line = Line::from(spans);
     if focused {
-        line.style(Style::default().bg(theme.cursor))
+        line.style(Style::default().bg(theme.cursor.color))
     } else {
         line
     }
 }
 
-fn due_bucket_color(theme: &Theme, b: ListDueBucket) -> Color {
+fn due_bucket_color(theme: &Theme, b: ListDueBucket) -> Ink {
     match b {
         ListDueBucket::Overdue => theme.overdue,
         ListDueBucket::Today => theme.today,

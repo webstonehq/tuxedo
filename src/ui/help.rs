@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::action::{Action, RecAction};
 use crate::app::App;
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 
 /// A help row: the key label and what it does.
 type Entry = (String, Cow<'static, str>);
@@ -141,10 +141,10 @@ fn editing(app: &App) -> Section {
             ),
             (
                 keys(app, &[BeginPromptProject, BeginPromptGithub]),
-                "add project / issue".into(),
+                "add/rm project / issue".into(),
             ),
             (keys(app, &[CopyLine, CopyBody]), "copy line / body".into()),
-            (keys(app, &[Undo]), "undo".into()),
+            (keys(app, &[Undo, Redo]), "undo / redo".into()),
         ],
     )
 }
@@ -264,23 +264,27 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let mut block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.dialog_title())
+                    .ink(theme.dialog_title())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" · help ".to_string(), Style::default().fg(theme.dim)),
+            Span::styled(" · help ".to_string(), Style::default().ink(theme.dim)),
         ]))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     if visible < total {
         block = block.title_bottom(
             Line::from(Span::styled(
                 format!(" j/k scroll · {}–{} of {} ", top + 1, top + visible, total),
-                Style::default().fg(theme.dim),
+                Style::default().ink(theme.dim),
             ))
             .right_aligned(),
         );
@@ -290,7 +294,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, r);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(theme.panel).fg(theme.fg))
+            .style(Style::default().bg(theme.panel.color).ink(theme.fg))
             .scroll((top, 0)),
         inner,
     );
@@ -324,14 +328,14 @@ fn body_lines<'a>(app: &App, width: u16) -> Vec<Line<'a>> {
 
 /// A full-width rule with `title` set into it like a section header.
 fn divider<'a>(theme: &Theme, width: u16, title: &str) -> Line<'a> {
-    let rule = Style::default().fg(theme.border);
+    let rule = Style::default().ink(theme.border);
     let tail = usize::from(width).saturating_sub(title.width() + 4);
     Line::from(vec![
         Span::styled("── ", rule),
         Span::styled(
             title.to_string(),
             Style::default()
-                .fg(theme.accent)
+                .ink(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" {}", "─".repeat(tail)), rule),
@@ -413,7 +417,7 @@ fn render_sections<'a>(theme: &Theme, sections: &[Section]) -> Vec<Line<'a>> {
             Span::styled(
                 (*title).to_string(),
                 Style::default()
-                    .fg(theme.accent)
+                    .ink(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
         ]));
@@ -427,7 +431,7 @@ fn render_sections<'a>(theme: &Theme, sections: &[Section]) -> Vec<Line<'a>> {
 /// continuation rows below it.
 fn render_entries<'a>(theme: &Theme, items: &[Entry]) -> Vec<Line<'a>> {
     let key_style = Style::default()
-        .fg(theme.context)
+        .ink(theme.context)
         .add_modifier(Modifier::BOLD);
     let mut lines = Vec::with_capacity(items.len());
     for (k, d) in items {
@@ -439,7 +443,7 @@ fn render_entries<'a>(theme: &Theme, items: &[Entry]) -> Vec<Line<'a>> {
             if i == 0 {
                 spans.push(Span::styled(
                     (*d).to_string(),
-                    Style::default().fg(theme.fg),
+                    Style::default().ink(theme.fg),
                 ));
             }
             lines.push(Line::from(spans));

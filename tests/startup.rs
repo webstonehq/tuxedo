@@ -74,3 +74,33 @@ fn headless_list_keeps_working_and_preserves_tasks() {
         tasks
     );
 }
+
+#[test]
+fn ls_prints_date_only_and_timed_due_lines_verbatim() {
+    let sandbox = Sandbox::new();
+    std::fs::write(
+        sandbox.0.join("todo.txt"),
+        "b plain due:2026-06-01\na timed due:2026-06-01T09:00\n",
+    )
+    .expect("seed todo file");
+
+    let ls = sandbox.run(&["ls"]);
+    assert!(ls.status.success());
+    let stdout = String::from_utf8_lossy(&ls.stdout);
+    let rows: Vec<&str> = stdout.lines().take(2).collect();
+    assert_eq!(
+        rows,
+        ["2 a timed due:2026-06-01T09:00", "1 b plain due:2026-06-01"]
+    );
+
+    let json = sandbox.run(&["--json", "ls"]);
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    assert!(
+        stdout.contains(r#""due":"2026-06-01","due_time":null"#),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(r#""due":"2026-06-01","due_time":"09:00""#),
+        "{stdout}"
+    );
+}

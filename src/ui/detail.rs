@@ -21,7 +21,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let task = app.cur_task();
     // Leave one cell each for left padding and the right margin.
     let wrap_w = usize::from(area.width).saturating_sub(2);
-    let (lines, token_index) = build_lines(theme, task, app.today(), wrap_w);
+    let (lines, token_index) = build_lines(theme, task, app.today(), app.now_time(), wrap_w);
     app.detail_token_index.replace(token_index);
     let para = Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg));
     frame.render_widget(para, area);
@@ -37,6 +37,7 @@ fn build_lines<'a>(
     theme: &Theme,
     task: Option<&'a Task>,
     today: &'a str,
+    now: &'a str,
     wrap_w: usize,
 ) -> (Vec<Line<'a>>, TokenIndex) {
     let mut rows: Vec<Line> = Vec::new();
@@ -84,14 +85,17 @@ fn build_lines<'a>(
             ),
         ],
     ));
-    if let Some(due) = &t.due {
+    if let (Some(due), Some(shown)) = (&t.due, t.due_display()) {
         rows.push(line_panel(
             theme,
             vec![
                 Span::styled(" due       ", Style::default().fg(theme.dim)),
-                Span::styled(due.as_str(), Style::default().fg(theme.fg)),
+                Span::styled(shown, Style::default().fg(theme.fg)),
                 Span::raw("  "),
-                Span::styled(due_label(due, today), Style::default().fg(theme.overdue)),
+                Span::styled(
+                    due_label(due, t.due_time.as_deref(), today, now),
+                    Style::default().fg(theme.overdue),
+                ),
             ],
         ));
     }
@@ -156,7 +160,7 @@ fn build_lines<'a>(
     rows.push(line_panel(theme, vec![Span::raw(" ")]));
     let mut state = RawWalk::default();
     let chunks = wrap_words(&t.raw, wrap_w, |word| {
-        raw_token_style(word, t, today, theme, &mut state)
+        raw_token_style(word, t, today, now, theme, &mut state)
     });
     for mut spans in chunks {
         spans.insert(0, Span::raw(" "));
@@ -204,6 +208,7 @@ fn raw_token_style(
     token: &str,
     task: &Task,
     today: &str,
+    now: &str,
     theme: &Theme,
     state: &mut RawWalk,
 ) -> Style {
@@ -226,7 +231,7 @@ fn raw_token_style(
             .add_modifier(Modifier::BOLD);
     }
     if let Some(rest) = token.strip_prefix("due:") {
-        return due_token_style(task.done, rest, today, theme);
+        return due_token_style(task.done, rest, today, now, theme);
     }
     if link::is_url(token) {
         return url_token_style(task.done, theme);
@@ -379,7 +384,7 @@ mod tests {
     #[test]
     fn raw_continuation_inherits_the_original_token_style() {
         let task = parse_line("(A) 中文测试 +研究计划 @工作 due:2026-12-01").unwrap();
-        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", 6);
+        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", "12:00", 6);
         let raw = lines
             .iter()
             .skip_while(|line| line_text(&line.spans) != " RAW")

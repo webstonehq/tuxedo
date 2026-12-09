@@ -95,6 +95,10 @@ pub struct App {
     /// flash messages and refresh the visible cache); read via `tasks()`,
     /// `archive()`, `task_raw()`, etc.
     pub(crate) store: Store,
+    /// Wall-clock `HH:MM` used to flag timed `due:` values as overdue once
+    /// their time passes. Starts at `00:00`; the run loop keeps it current
+    /// via [`App::refresh_now_time`].
+    now_time: String,
     /// Crate-private: writing here would not invalidate `visible_cache`.
     /// Read via `view()`; mutate via `set_view()`.
     pub(crate) view: View,
@@ -248,6 +252,7 @@ impl App {
             .collect();
         let mut app = Self {
             store,
+            now_time: "00:00".to_string(),
             view: View::List,
             mode: Mode::Normal,
             prefs: Prefs::from_config(cfg),
@@ -511,6 +516,21 @@ impl App {
     /// The cached "today" (ISO `YYYY-MM-DD`) the store resolves dates against.
     pub fn today(&self) -> &str {
         self.store.today()
+    }
+
+    /// The cached wall-clock time (`HH:MM`) rows use to flag timed dues.
+    pub fn now_time(&self) -> &str {
+        &self.now_time
+    }
+
+    /// Update the cached wall-clock time. Returns `true` iff it changed, so
+    /// the caller redraws (at most once a minute).
+    pub fn refresh_now_time(&mut self, now: String) -> bool {
+        if self.now_time == now {
+            return false;
+        }
+        self.now_time = now;
+        true
     }
 
     pub fn queue_editor_path(&mut self, path: PathBuf) {

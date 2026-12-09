@@ -211,12 +211,8 @@ fn cmp_priority(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
         let tb = &tasks[b];
         let pa = ta.priority.unwrap_or('Z');
         let pb = tb.priority.unwrap_or('Z');
-        pa.cmp(&pb).then_with(|| {
-            ta.due
-                .as_deref()
-                .unwrap_or("z")
-                .cmp(tb.due.as_deref().unwrap_or("z"))
-        })
+        pa.cmp(&pb)
+            .then_with(|| due_sort_key(ta).cmp(&due_sort_key(tb)))
     }
 }
 
@@ -225,11 +221,20 @@ fn cmp_due(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
     |&a, &b| {
         let ta = &tasks[a];
         let tb = &tasks[b];
-        let da = ta.due.as_deref().unwrap_or("z");
-        let db = tb.due.as_deref().unwrap_or("z");
-        da.cmp(db)
+        due_sort_key(ta)
+            .cmp(&due_sort_key(tb))
             .then_with(|| ta.priority.unwrap_or('Z').cmp(&tb.priority.unwrap_or('Z')))
     }
+}
+
+/// `(date, time)` ordering key: undated tasks sort last (`"z"`), and within
+/// a day timed tasks order by time ahead of date-only ones (`"~"` sorts
+/// after any digit).
+fn due_sort_key(t: &Task) -> (&str, &str) {
+    (
+        t.due.as_deref().unwrap_or("z"),
+        t.due_time.as_deref().unwrap_or("~"),
+    )
 }
 
 /// Order projects/contexts the same way the filter sidebar does:
@@ -281,6 +286,45 @@ mod tests {
                 "c due:2026-06-01",
                 "(A) none",
             ]
+        );
+    }
+
+    #[test]
+    fn cmp_due_orders_timed_tasks_by_time_ahead_of_date_only() {
+        let raw = "(A) all day due:2026-06-01\n(C) late due:2026-06-01T17:00\nnext day due:2026-06-02T08:00\n(B) early due:2026-06-01T09:30\n";
+        let tasks = crate::todo::parse_file(raw);
+        let mut idxs: Vec<usize> = (0..tasks.len()).collect();
+        idxs.sort_by(cmp_due(&tasks));
+        let order: Vec<&str> = idxs.iter().map(|&i| tasks[i].raw.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "(B) early due:2026-06-01T09:30",
+                "(C) late due:2026-06-01T17:00",
+                "(A) all day due:2026-06-01",
+                "next day due:2026-06-02T08:00",
+            ]
+        );
+    }
+
+    #[test]
+    fn due_range_search_matches_timed_tasks_by_date() {
+        let raw = "timed due:2026-08-04T23:59\nout due:2026-08-05T00:00\n";
+        let tasks = crate::todo::parse_file(raw);
+        let needle = resolved("due:+1w", "2026-07-28");
+        let hits: Vec<bool> = tasks
+            .iter()
+            .map(|t| passes_user_filter(t, &Filter::default(), Some(&needle)))
+            .collect();
+        assert_eq!(hits, [true, false]);
+    }
+
+    #[test]
+    fn due_bucket_uses_date_part_of_timed_due() {
+        let tasks = crate::todo::parse_file("a due:2026-07-28T08:00\n");
+        assert_eq!(
+            due_bucket(&tasks[0], "2026-07-28", &WeekStart::Monday),
+            ListDueBucket::Today
         );
     }
 

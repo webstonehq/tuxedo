@@ -28,6 +28,7 @@ impl Store {
         };
         let raw_before = t.raw.clone();
         let due_before = t.due.clone();
+        let due_time_before = t.due_time.clone();
 
         self.push_history();
         let result = if was_done {
@@ -41,6 +42,7 @@ impl Store {
                     let next_raw = build_next_instance(
                         &raw_before,
                         due_before.as_deref(),
+                        due_time_before.as_deref(),
                         &spec,
                         &self.today,
                     )?;
@@ -446,6 +448,7 @@ impl Store {
             let t = &self.tasks[abs];
             let raw = t.raw.clone();
             let due = t.due.clone();
+            let due_time = t.due_time.clone();
             let rec_spec = t.rec.as_deref().and_then(recurrence::parse_rec_spec);
             let created = t.created_date.clone().unwrap_or_else(|| self.today.clone());
             let body = todo::body_after_priority(&raw).to_string();
@@ -454,8 +457,13 @@ impl Store {
                 self.tasks[abs] = parsed;
             }
             if let Some(spec) = rec_spec
-                && let Some(next_raw) =
-                    build_next_instance(&raw, due.as_deref(), &spec, &self.today)
+                && let Some(next_raw) = build_next_instance(
+                    &raw,
+                    due.as_deref(),
+                    due_time.as_deref(),
+                    &spec,
+                    &self.today,
+                )
                 && let Ok(next) = todo::parse_line(&next_raw)
             {
                 spawns.push((abs, next));
@@ -516,12 +524,14 @@ fn recurrence_identity(raw: &str) -> String {
 /// Build the raw line for the next occurrence of a recurring task.
 ///
 /// Inputs are the pre-completion `raw`, the pre-completion `due:` value
-/// (strict-mode anchor), the parsed `RecSpec`, and `today`. Strict mode anchors
-/// on the previous due date when present and parseable, else today + interval.
+/// (strict-mode anchor) and its time, the parsed `RecSpec`, and `today`.
+/// Strict mode anchors on the previous due date when present and parseable,
+/// else today + interval. A `due:` time carries over to the next instance.
 /// Date overflow returns `None` so the caller skips spawning.
 fn build_next_instance(
     raw: &str,
     due: Option<&str>,
+    due_time: Option<&str>,
     spec: &RecSpec,
     today: &str,
 ) -> Option<String> {
@@ -534,7 +544,7 @@ fn build_next_instance(
         today_date
     };
     let next_due = recurrence::advance(anchor, spec)?;
-    let next_due_str = next_due.format("%Y-%m-%d").to_string();
+    let next_due_str = todo::join_due(&next_due.format("%Y-%m-%d").to_string(), due_time);
 
     let body = todo::body_after_priority(raw);
 
@@ -642,6 +652,21 @@ mod tests {
         assert_eq!(store.tasks()[1].due.as_deref(), Some("2026-05-15"));
         assert_eq!(store.tasks()[1].rec.as_deref(), Some("+1m"));
         assert_eq!(store.tasks()[1].priority, Some('A'));
+    }
+
+    #[test]
+    fn recurrence_keeps_due_time_on_next_instance() {
+        let mut store = build_store("Standup due:2026-05-11T09:30 rec:+1d\n");
+        store.toggle_complete(0);
+        assert_eq!(store.tasks()[1].due.as_deref(), Some("2026-05-12"));
+        assert_eq!(store.tasks()[1].due_time.as_deref(), Some("09:30"));
+        assert!(store.tasks()[1].raw.contains("due:2026-05-12T09:30"));
+
+        // Non-strict recurrence re-anchors on today but keeps the time too.
+        let mut store = build_store("Review due:2026-05-01T16:00 rec:1w\n");
+        store.set_today("2026-05-09".to_string());
+        store.complete_many(&[0]);
+        assert!(store.tasks()[1].raw.contains("due:2026-05-16T16:00"));
     }
 
     #[test]

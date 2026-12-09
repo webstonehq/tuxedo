@@ -220,7 +220,13 @@ fn run(
     while !app.should_quit {
         // Pick up midnight rollover so threshold-hidden tasks reveal
         // themselves without requiring an app restart.
-        if app.refresh_today(chrono::Local::now().format("%Y-%m-%d").to_string()) {
+        let now = chrono::Local::now();
+        if app.refresh_today(now.format("%Y-%m-%d").to_string()) {
+            dirty = true;
+        }
+        // Timed `due:` values turn overdue mid-day; redraw when the minute
+        // ticks over.
+        if app.refresh_now_time(now.format("%H:%M").to_string()) {
             dirty = true;
         }
         // Drain the startup archive loader (and pick up external edits to
@@ -2435,6 +2441,25 @@ mod tests {
         app.add_from_draft();
         let task = app.tasks().last().expect("task added");
         assert_eq!(task.due.as_deref(), Some("2026-07-30"));
+    }
+
+    #[test]
+    fn lowercase_r_reschedule_keeps_due_time() {
+        let body = "Standup due:2026-06-30T09:30\n";
+        let path = mktempcfg("reschedule-time");
+        let _ = std::fs::write(&path, body);
+        let mut app = App::new(path, body.into(), "2026-05-07".into(), Config::default());
+        app.config_path = Some(mktempcfg("reschedule-time-config"));
+
+        apply_action(&mut app, Action::Reschedule);
+        let s = app.calendar_state().expect("calendar should be open");
+        assert_eq!(
+            s.focused,
+            NaiveDate::from_ymd_opt(2026, 6, 30).expect("date")
+        );
+        app.calendar_move(1, 0);
+        app.calendar_accept();
+        assert_eq!(app.draft.text(), "Standup due:2026-07-01T09:30");
     }
 
     #[test]

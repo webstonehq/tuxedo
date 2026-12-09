@@ -542,6 +542,12 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   `$NOTES_DIR`, then `~/notes`. `link:<url>` is opened by `Ctrl-O` (see
   [Links](#links)). Keys you'd rather not see can be hidden from the rows via
   [`hide_keys`](#hiding-keyvalue-tags)
+- `due:YYYY-MM-DDTHH:MM` — a due date with an optional 24-hour time, e.g.
+  `due:2026-07-01T14:30`. Timed tasks sort by time within their day, ahead of
+  date-only tasks due the same day, and turn overdue (red) once the time has
+  passed. Grouping, `due:` search ranges, and `t:` thresholds use the date
+  part. Recurrence, `r` reschedule, and the calendar picker keep the time when
+  they change the date
 - `due:` in the `/`-search box also accepts a range, using the same offset
   grammar as `rec:` and `t:`: `due:+1w` matches anything due between today
   and 7 days from now, `due:-3d` matches anything due between 3 days ago and
@@ -614,6 +620,7 @@ todo.txt — review or tweak it, then Enter again to save.
 | --- | --- |
 | `Pay rent monthly on the first of the month, show the todo 3 days before the due date. It's part of project home and context bank` | `Pay rent +home @bank due:2026-06-01 rec:+1m t:-3d` |
 | `Buy milk tomorrow` | `Buy milk due:2026-05-12` |
+| `Standup tomorrow at 9am` | `Standup due:2026-05-12T09:00` |
 | `Call mom every week starting Friday for project family` | `Call mom +family due:2026-05-15 rec:+1w` |
 | `Submit timesheet every other friday show 1 day before` | `Submit timesheet due:2026-05-15 rec:+2w t:-1d` |
 | `Daily standup high priority` | `(A) standup rec:+1d` |
@@ -622,6 +629,7 @@ todo.txt — review or tweak it, then Enter again to save.
 Recognized vocabulary:
 
 - **Dates** — `today`, `tonight`, `tomorrow`, `yesterday`, weekdays (`monday` / `mon` …), months (`april 15`, `15th of april`), `in 3 days`, `the first of the month`, ISO `2026-05-15`.
+- **Times** — `at 3pm`, `at 9:30am`, `at 7 pm`, `at 15:30`, or a bare `3pm`. A time with no date means today. A bare 24-hour time needs `at` so numbers like scores stay in the body.
 - **Recurrence** — `daily`, `weekly`, `biweekly`, `monthly`, `yearly`, `annually`, `every monday`, `every 2 weeks`, `every other friday`, `every business day`.
 - **Threshold** — `show 3 days before due`, `2 weeks before due`.
 - **Projects / contexts** — prose form `project home` and `context bank`, or the standard `+home` / `@bank` sigils.

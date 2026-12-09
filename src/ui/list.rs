@@ -125,6 +125,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 show_line_num: app.prefs.layout.line_num,
                 match_term,
                 today: app.today(),
+                now: app.now_time(),
                 hidden_keys: &app.prefs.hidden_keys,
                 blocked,
             };

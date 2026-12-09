@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use crate::link;
 use crate::search::subseq_match_ci;
 use crate::theme::Theme;
-use crate::todo::{Task, body_after_priority};
+use crate::todo::{Task, body_after_priority, split_due};
 
 #[derive(Clone, Copy, Default)]
 pub struct RowOpts<'a> {
@@ -16,6 +16,9 @@ pub struct RowOpts<'a> {
     pub show_line_num: bool,
     pub match_term: Option<&'a str>,
     pub today: &'a str,
+    /// Wall-clock `HH:MM`; a timed `due:` today turns overdue once this is
+    /// past its time.
+    pub now: &'a str,
     /// `key:value` tokens whose key is in this list are omitted from the
     /// rendered body. Empty (the common case) means render everything,
     /// byte-for-byte as before.
@@ -167,7 +170,7 @@ fn push_token_spans<'a>(
     if let Some(rest) = token.strip_prefix("due:") {
         spans.push(Span::styled(
             token,
-            due_token_style(task.done, rest, opts.today, theme),
+            due_token_style(task.done, rest, opts.today, opts.now, theme),
         ));
         return;
     }
@@ -294,12 +297,16 @@ enum DueStatus {
     None,
 }
 
-fn due_status(due: &str, today: &str) -> DueStatus {
+/// Status of a raw `due:` value (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`)
+/// against `today` and the wall-clock `now` (`HH:MM`).
+fn due_status(due: &str, today: &str, now: &str) -> DueStatus {
+    let (due, time) = split_due(due);
     if due.len() != 10 || today.len() != 10 {
         return DueStatus::None;
     }
     match due.cmp(today) {
         std::cmp::Ordering::Less => DueStatus::Overdue,
+        std::cmp::Ordering::Equal if time.is_some_and(|t| now > t) => DueStatus::Overdue,
         std::cmp::Ordering::Equal => DueStatus::Today,
         std::cmp::Ordering::Greater => {
             // within 2 days?
@@ -327,8 +334,14 @@ fn day_diff(a: &str, b: &str) -> Option<i64> {
     Some(da.signed_duration_since(db).num_days())
 }
 
-pub(crate) fn due_token_style(task_done: bool, due: &str, today: &str, theme: &Theme) -> Style {
-    let status = due_status(due, today);
+pub(crate) fn due_token_style(
+    task_done: bool,
+    due: &str,
+    today: &str,
+    now: &str,
+    theme: &Theme,
+) -> Style {
+    let status = due_status(due, today, now);
     let c = if task_done {
         theme.done
     } else {
@@ -346,7 +359,9 @@ pub(crate) fn due_token_style(task_done: bool, due: &str, today: &str, theme: &T
     style
 }
 
-pub fn due_label(due: &str, today: &str) -> String {
+/// Relative label for a due date and optional `HH:MM` time; a timed due
+/// today reads `overdue` once `now` is past its time.
+pub fn due_label(due: &str, time: Option<&str>, today: &str, now: &str) -> String {
     if let Some(d) = day_diff(due, today) {
         if d < 0 {
             return if d == -1 {
@@ -356,7 +371,11 @@ pub fn due_label(due: &str, today: &str) -> String {
             };
         }
         if d == 0 {
-            return "today".into();
+            return if time.is_some_and(|t| now > t) {
+                "overdue".into()
+            } else {
+                "today".into()
+            };
         }
         if d == 1 {
             return "tomorrow".into();
@@ -391,6 +410,7 @@ mod tests {
             show_line_num: false,
             match_term: Some("a"),
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
         };
@@ -413,6 +433,7 @@ mod tests {
             show_line_num: false,
             match_term: Some("cade"),
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
         };
@@ -442,6 +463,7 @@ mod tests {
             show_line_num: false,
             match_term: None,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: hidden,
             blocked: false,
         };
@@ -510,6 +532,7 @@ mod tests {
             show_line_num: false,
             match_term: None,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
         };
@@ -542,6 +565,7 @@ mod tests {
             show_line_num: false,
             match_term: None,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
         };
@@ -580,6 +604,7 @@ mod tests {
             show_line_num: false,
             match_term: None,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: true,
         };
@@ -587,6 +612,35 @@ mod tests {
         assert!(
             line.style.add_modifier.contains(Modifier::DIM),
             "blocked row line style must carry DIM"
+        );
+    }
+
+    #[test]
+    fn timed_due_turns_overdue_once_its_time_passes() {
+        let today = "2026-05-06";
+        let overdue =
+            |due: &str, now: &str| matches!(due_status(due, today, now), DueStatus::Overdue);
+        assert!(!overdue("2026-05-06T14:30", "14:30"));
+        assert!(overdue("2026-05-06T14:30", "14:31"));
+        // Date-only today never goes overdue mid-day.
+        assert!(!overdue("2026-05-06", "23:59"));
+        assert!(overdue("2026-05-05T23:00", "00:00"));
+        assert!(!overdue("2026-05-07T00:00", "23:59"));
+        assert!(matches!(
+            due_status("2026-05-06T14:30", today, "09:00"),
+            DueStatus::Today
+        ));
+        assert_eq!(
+            due_label("2026-05-06", Some("14:30"), today, "15:00"),
+            "overdue"
+        );
+        assert_eq!(
+            due_label("2026-05-06", Some("14:30"), today, "09:00"),
+            "today"
+        );
+        assert_eq!(
+            due_label("2026-05-07", Some("08:00"), today, "09:00"),
+            "tomorrow"
         );
     }
 }

@@ -22,6 +22,7 @@ use std::ops::Range;
 use super::App;
 use crate::recurrence::{self, RecSpec, RecUnit};
 use crate::threshold::{self, ThresholdSpec};
+use crate::todo;
 
 // ---------------------------------------------------------------------------
 // Catalog
@@ -435,7 +436,7 @@ impl App {
             CalendarTarget::Threshold => find_kv_value(self.draft.text(), "t"),
         };
         let focused = existing
-            .and_then(|v| NaiveDate::parse_from_str(&v, "%Y-%m-%d").ok())
+            .and_then(|v| NaiveDate::parse_from_str(todo::split_due(&v).0, "%Y-%m-%d").ok())
             .or_else(|| NaiveDate::parse_from_str(self.store.today(), "%Y-%m-%d").ok())
             .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).expect("static date"));
         self.draft
@@ -507,12 +508,20 @@ impl App {
         };
         let target = s.target;
         let anchor = s.anchor;
-        let date_str = s.focused.format("%Y-%m-%d").to_string();
+        let mut date_str = s.focused.format("%Y-%m-%d").to_string();
         self.draft.set_overlay(None);
         let key = match target {
             CalendarTarget::Due => "due",
             CalendarTarget::Threshold => "t",
         };
+        // Picking a new day keeps an existing `due:` time (read before the
+        // trigger strip so a time typed into the trigger token survives too).
+        if target == CalendarTarget::Due
+            && let Some(v) = find_kv_value(self.draft.text(), "due")
+            && let (_, Some(time)) = todo::split_due(&v)
+        {
+            date_str = todo::join_due(&date_str, Some(time));
+        }
         if let Some(a) = anchor {
             // Auto-trigger: remove the just-typed `KEY:` literal (and its
             // leading space) so apply_kv finds/replaces the canonical token
@@ -580,7 +589,7 @@ impl App {
                 .split(|c: char| c.is_ascii_whitespace())
                 .next()
                 .unwrap_or("");
-            NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+            NaiveDate::parse_from_str(todo::split_due(value).0, "%Y-%m-%d").ok()
         };
         if let Some(date) = parsed_date
             && let Some(DraftOverlay::Calendar(s)) = self.draft.overlay_mut()
@@ -1236,6 +1245,20 @@ mod tests {
         app.open_calendar(CalendarTarget::Due);
         app.calendar_clear();
         assert_eq!(app.draft.text(), "Buy milk");
+    }
+
+    #[test]
+    fn calendar_accept_keeps_existing_due_time() {
+        let mut app = build_app("");
+        app.draft_set("Standup due:2026-07-04T09:30 +work".into());
+        app.open_calendar(CalendarTarget::Due);
+        assert_eq!(
+            app.calendar_state().unwrap().focused,
+            NaiveDate::from_ymd_opt(2026, 7, 4).unwrap()
+        );
+        app.calendar_move(1, 0);
+        app.calendar_accept();
+        assert_eq!(app.draft.text(), "Standup due:2026-07-05T09:30 +work");
     }
 
     #[test]

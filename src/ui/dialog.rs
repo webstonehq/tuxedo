@@ -373,7 +373,7 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
                         .add_modifier(Modifier::BOLD),
                 ));
             }
-            if let Some(d) = t.due {
+            if let Some(d) = t.due_display() {
                 spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
                 spans.push(Span::styled(
                     format!("due {d} "),

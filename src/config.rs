@@ -1,11 +1,9 @@
-//! Persisted UI preferences, located per the XDG Base Directory Specification.
+//! Persisted configuration, defaulting to
+//! `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`.
 //!
-//! Path: `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`
-//!
-//! Format: simple `key = value` lines. Lines starting with `#` and blank lines
-//! are ignored. Unknown keys are ignored so older binaries won't choke on
-//! newer files. Load failures fall back to defaults silently; save failures
-//! print to stderr but never panic.
+//! Uses simple `key = value` lines; comments, blank lines and unknown keys are
+//! ignored. Load failures use defaults; save methods return I/O errors.
+//! Explicit-path methods let callers use another destination.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -23,6 +21,7 @@ pub struct Config {
     pub show_left: Option<bool>,
     pub show_right: Option<bool>,
     pub show_line_num: Option<bool>,
+    pub show_task_count: Option<bool>,
     pub show_status_bar: Option<bool>,
     pub show_done: Option<bool>,
     pub show_future: Option<bool>,
@@ -151,6 +150,7 @@ fn parse(s: &str) -> Config {
             "show_left" => c.show_left = parse_bool(v),
             "show_right" => c.show_right = parse_bool(v),
             "show_line_num" => c.show_line_num = parse_bool(v),
+            "show_task_count" => c.show_task_count = parse_bool(v),
             "show_status_bar" => c.show_status_bar = parse_bool(v),
             "show_done" => c.show_done = parse_bool(v),
             "show_future" => c.show_future = parse_bool(v),
@@ -219,6 +219,9 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.show_line_num {
         let _ = writeln!(out, "show_line_num = {v}");
+    }
+    if let Some(v) = c.show_task_count {
+        let _ = writeln!(out, "show_task_count = {v}");
     }
     if let Some(v) = c.show_status_bar {
         let _ = writeln!(out, "show_status_bar = {v}");
@@ -295,6 +298,7 @@ mod tests {
             show_left: Some(false),
             show_right: Some(true),
             show_line_num: Some(false),
+            show_task_count: Some(true),
             show_status_bar: Some(true),
             show_done: Some(true),
             show_future: Some(true),
@@ -455,6 +459,7 @@ mod tests {
             show_left: Some(false),
             show_right: Some(false),
             show_line_num: Some(true),
+            show_task_count: Some(false),
             show_status_bar: Some(false),
             show_done: Some(true),
             show_future: Some(false),

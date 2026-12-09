@@ -19,8 +19,8 @@ pub struct Resolved {
 /// Resolve the todo.txt path for the one-shot CLI. Same precedence as
 /// [`resolve_target`], but falls back to the bundled sample in the temp dir
 /// instead of a first-run prompt.
-pub fn resolve_path(arg: Option<String>) -> io::Result<Resolved> {
-    match resolve_target(arg)? {
+pub fn resolve_path(arg: Option<String>, search_up: bool) -> io::Result<Resolved> {
+    match resolve_target(arg, search_up)? {
         Target::File(r) => Ok(r),
         Target::FirstRun => {
             let todo = sample_path()?;
@@ -28,6 +28,25 @@ pub fn resolve_path(arg: Option<String>) -> io::Result<Resolved> {
             Ok(Resolved { todo, done })
         }
     }
+}
+
+/// The local `todo.txt`: `./todo.txt` if it exists, or with `search_up` the
+/// first `todo.txt` found walking from the current directory up to the
+/// filesystem root.
+fn local_todo(search_up: bool) -> io::Result<Option<PathBuf>> {
+    if search_up {
+        return Ok(find_upwards(&std::env::current_dir()?));
+    }
+    let cwd_todo = PathBuf::from("todo.txt");
+    Ok(cwd_todo.is_file().then_some(cwd_todo))
+}
+
+/// First `todo.txt` in `start` or one of its ancestors, nearest first.
+fn find_upwards(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .map(|dir| dir.join("todo.txt"))
+        .find(|p| p.is_file())
 }
 
 /// Resolve the `done.txt` path for archiving. Honors `$DONE_FILE`; otherwise
@@ -65,9 +84,10 @@ pub fn ensure_file(pb: PathBuf) -> io::Result<PathBuf> {
 /// Resolve the todo file. Resolution order:
 ///
 /// * `Some(path)` — an explicit positional CLI argument (TUI only) wins.
-/// * `./todo.txt` — if it exists in the current directory. Its done file is
-///   always the sibling `done.txt`; `$DONE_FILE` belongs to the
-///   env-configured file and is ignored here.
+/// * `./todo.txt` — if it exists in the current directory. With `search_up`,
+///   the nearest `todo.txt` in the current directory or any ancestor
+///   instead. Its done file is always the sibling `done.txt`; `$DONE_FILE`
+///   belongs to the env-configured file and is ignored here.
 /// * `$TODO_FILE` — used verbatim if set.
 /// * `$TODO_DIR/todo.txt` — if `TODO_DIR` is set.
 /// * Otherwise [`Target::FirstRun`], so the caller can prompt (TUI) or use
@@ -75,11 +95,16 @@ pub fn ensure_file(pb: PathBuf) -> io::Result<PathBuf> {
 ///
 /// `File` targets (and any missing parent directories) are created if absent,
 /// so a first run just works.
-pub fn resolve_target(arg: Option<String>) -> io::Result<Target> {
-    let cwd_todo = Path::new("todo.txt");
+pub fn resolve_target(arg: Option<String>, search_up: bool) -> io::Result<Target> {
+    // Only touch the filesystem when no explicit argument wins.
+    let local = if arg.is_none() {
+        local_todo(search_up)?
+    } else {
+        None
+    };
     let decision = decide_target(
         arg,
-        cwd_todo.is_file().then(|| cwd_todo.to_path_buf()),
+        local,
         std::env::var_os("TODO_FILE"),
         std::env::var_os("TODO_DIR"),
     );
@@ -234,5 +259,53 @@ mod tests {
             sibling_done(Path::new("/a/b/todo.txt")),
             PathBuf::from("/a/b/done.txt")
         );
+    }
+    /// Fresh nested temp tree `root/a/b/c`, removed on drop.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("tuxedo-search-up-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("a/b/c")).expect("test fs setup");
+            Self(root)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn find_upwards_returns_nearest_ancestor_todo() {
+        let t = Tree::new("nearest");
+        std::fs::write(t.0.join("todo.txt"), "").expect("test fs setup");
+        std::fs::write(t.0.join("a/todo.txt"), "").expect("test fs setup");
+        assert_eq!(
+            find_upwards(&t.0.join("a/b/c")),
+            Some(t.0.join("a/todo.txt"))
+        );
+    }
+
+    #[test]
+    fn find_upwards_prefers_start_dir_itself() {
+        let t = Tree::new("self");
+        std::fs::write(t.0.join("todo.txt"), "").expect("test fs setup");
+        std::fs::write(t.0.join("a/b/c/todo.txt"), "").expect("test fs setup");
+        assert_eq!(
+            find_upwards(&t.0.join("a/b/c")),
+            Some(t.0.join("a/b/c/todo.txt"))
+        );
+    }
+
+    #[test]
+    fn find_upwards_skips_directories_named_todo_txt() {
+        let t = Tree::new("dir");
+        std::fs::create_dir(t.0.join("a/b/todo.txt")).expect("test fs setup");
+        std::fs::write(t.0.join("todo.txt"), "").expect("test fs setup");
+        assert_eq!(find_upwards(&t.0.join("a/b/c")), Some(t.0.join("todo.txt")));
     }
 }

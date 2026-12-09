@@ -102,6 +102,10 @@ pub struct Config {
     /// dialog a single plain text field — `rec:` is typed by hand. Defaults
     /// to `true`. Serialized as `recurrence_builder = false`.
     pub recurrence_builder: Option<bool>,
+    /// Whether tuxedo looks for `todo.txt` in the current directory *and its
+    /// ancestors* (first hit wins, ahead of `$TODO_FILE` / `$TODO_DIR`). Same as the `--search-up` flag. Defaults to `false`.
+    /// Serialized as `search_parent_dirs = true`.
+    pub search_parent_dirs: Option<bool>,
     /// URL templates for `Ctrl-O`, as `(key, template)` pairs in file
     /// order. Serialized one-per-line as `link.<key> = <template>`; a
     /// `<key>:<value>` tag on a task opens the template with `{}` replaced
@@ -253,6 +257,7 @@ fn parse(s: &str) -> Config {
             "priorities" => c.priorities = parse_priorities(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
+            "search_parent_dirs" => c.search_parent_dirs = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
             "color_mode" => c.color_mode = v.parse().ok(),
             "include_in_autocomplete" => {
@@ -366,6 +371,9 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.recurrence_builder {
         let _ = writeln!(out, "recurrence_builder = {v}");
+    }
+    if let Some(v) = c.search_parent_dirs {
+        let _ = writeln!(out, "search_parent_dirs = {v}");
     }
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
@@ -528,6 +536,7 @@ mod tests {
             ])),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            search_parent_dirs: Some(true),
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
@@ -821,6 +830,7 @@ mod tests {
             include_in_autocomplete: Some(ArchiveAutocomplete::All),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            search_parent_dirs: Some(true),
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],

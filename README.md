@@ -202,7 +202,11 @@ Both the TUI and the CLI resolve the todo file the same way, in order:
 
 1. An explicit `FILE` argument (TUI only).
 2. `./todo.txt` in the current directory, if it exists — so a project-local
-   list takes precedence over your global one.
+   list takes precedence over your global one. With `--search-up` (or
+   `search_parent_dirs = true` in the config), tuxedo instead walks up from
+   the current directory to the filesystem root and uses the first
+   `todo.txt` it finds — handy when working inside a project's
+   subdirectories.
 3. `$TODO_FILE`, if set.
 4. `$TODO_DIR/todo.txt`, if `$TODO_DIR` is set.
 5. Otherwise the TUI shows a first-run prompt — press `c` to create
@@ -211,9 +215,9 @@ Both the TUI and the CLI resolve the todo file the same way, in order:
    one-shot CLI is non-interactive and uses the sample directly.)
 
 The archive file is `$DONE_FILE` if set, otherwise a sibling `done.txt` next
-to the todo file. A local `./todo.txt` always archives into its sibling
-`./done.txt`; `$DONE_FILE` is ignored there because it belongs to the
-env-configured list. The file (and any missing parent directories) is created on
+to the todo file. A local `./todo.txt` (or the ancestor `todo.txt` found by
+`--search-up`) always archives into its sibling `done.txt`; `$DONE_FILE` is
+ignored there because it belongs to the env-configured list. The file (and any missing parent directories) is created on
 first use. These are the same `TODO_DIR` / `TODO_FILE` / `DONE_FILE` variables
 todo.txt-cli uses, so an existing `todo.cfg` works as-is:
 
@@ -846,6 +850,21 @@ recurrence_builder = false
 complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
+
+### Search parent directories
+
+By default tuxedo only looks for `./todo.txt` in the current directory. To
+also search parent directories (nearest first, up to the filesystem root),
+pass `--search-up` (`tuxedo --search-up`, `tuxedo --search-up ls`) or set:
+
+```toml
+search_parent_dirs = true
+```
+
+The found `todo.txt` takes the place of `./todo.txt` in the lookup order: an
+explicit `FILE` argument still wins, and it takes precedence over `$TODO_FILE`
+and `$TODO_DIR`. Like `./todo.txt`, it archives into its sibling `done.txt`
+and ignores `$DONE_FILE`.
 
 ### Color depth
 

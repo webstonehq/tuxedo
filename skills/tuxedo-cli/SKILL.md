@@ -31,9 +31,11 @@ other tools or editing the file by hand.
 ### 2. Establish the target todo file
 
 Tuxedo resolves the file in this order: `./todo.txt` if it exists in the
-working directory, then `$TODO_FILE`, then `$TODO_DIR/todo.txt`. A local
-`./todo.txt` archives into its sibling `./done.txt`; otherwise `$DONE_FILE`
-(default: `done.txt` next to the todo file) holds archived tasks.
+working directory (with `--search-up` or `search_parent_dirs = true` in the
+config, the nearest `todo.txt` in it or an ancestor), then `$TODO_FILE`, then
+`$TODO_DIR/todo.txt`. That local `todo.txt` archives into its sibling
+`done.txt`; otherwise `$DONE_FILE` (default: `done.txt` next to the todo
+file) holds archived tasks.
 
 - An existing `./todo.txt` wins over the environment. Act on it only when
   the working directory clearly establishes intent (the user pointed you

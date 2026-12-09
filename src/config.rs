@@ -5,6 +5,7 @@
 //! ignored. Load failures use defaults; save methods return I/O errors.
 //! Explicit-path methods let callers use another destination.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -41,7 +42,7 @@ pub struct Config {
     /// body); see `App::save_current_filter_as`.
     pub filters: Vec<(String, String)>,
     /// Directory used by note actions for relative `note:<path>` tokens and
-    /// generated task notes. Serialized as `notes_dir = ~/notes`.
+    /// generated task notes. Serialized as `notes_dir = "~/notes"`.
     pub notes_dir: Option<String>,
     /// Metadata keys whose `key:value` tokens are omitted from rendered
     /// task rows (list + archive). The line is stored on disk untouched;
@@ -149,6 +150,7 @@ fn parse(s: &str) -> Config {
         };
         let k = k.trim();
         let v = unquote(v.trim());
+        let v: &str = &v;
         match k {
             "theme" => c.theme = Some(v.to_string()),
             "density" => c.density = v.parse().ok(),
@@ -206,17 +208,19 @@ fn parse(s: &str) -> Config {
     c
 }
 
+/// String values are written as quoted, escaped TOML basic strings (see
+/// [`quote`]); booleans and numbers stay bare.
 fn serialize(c: &Config) -> String {
     let mut out = String::from("# tuxedo config\n");
     // writeln! against a String is infallible; the unwrap can never fire.
     if let Some(v) = &c.theme {
-        let _ = writeln!(out, "theme = {v}");
+        let _ = writeln!(out, "theme = {}", quote(v));
     }
     if let Some(v) = c.density {
-        let _ = writeln!(out, "density = {v}");
+        let _ = writeln!(out, "density = {}", quote(&v.to_string()));
     }
     if let Some(v) = c.sort {
-        let _ = writeln!(out, "sort = {v}");
+        let _ = writeln!(out, "sort = {}", quote(&v.to_string()));
     }
     if let Some(v) = c.show_left {
         let _ = writeln!(out, "show_left = {v}");
@@ -240,26 +244,26 @@ fn serialize(c: &Config) -> String {
         let _ = writeln!(out, "show_future = {v}");
     }
     if let Some(v) = &c.share_token {
-        let _ = writeln!(out, "share_token = {v}");
+        let _ = writeln!(out, "share_token = {}", quote(v));
     }
     if let Some(v) = c.share_port {
         let _ = writeln!(out, "share_port = {v}");
     }
     for (name, query) in &c.filters {
-        let _ = writeln!(out, "filter.{name} = {query}");
+        let _ = writeln!(out, "filter.{name} = {}", quote(query));
     }
     if let Some(v) = &c.notes_dir {
-        let _ = writeln!(out, "notes_dir = {v}");
+        let _ = writeln!(out, "notes_dir = {}", quote(v));
     }
     if !c.hidden_keys.is_empty() {
-        let _ = writeln!(out, "hide_keys = {}", c.hidden_keys.join(", "));
+        let _ = writeln!(out, "hide_keys = {}", quote(&c.hidden_keys.join(", ")));
     }
     if !c.priorities.is_empty() {
         let joined: Vec<String> = c.priorities.iter().map(char::to_string).collect();
-        let _ = writeln!(out, "priorities = {}", joined.join(", "));
+        let _ = writeln!(out, "priorities = {}", quote(&joined.join(", ")));
     }
     if let Some(v) = c.week_start {
-        let _ = writeln!(out, "week_start = {v}");
+        let _ = writeln!(out, "week_start = {}", quote(&v.to_string()));
     }
     if let Some(v) = c.recurrence_builder {
         let _ = writeln!(out, "recurrence_builder = {v}");
@@ -267,13 +271,19 @@ fn serialize(c: &Config) -> String {
     out
 }
 
-fn unquote(s: &str) -> &str {
-    let b = s.as_bytes();
-    if b.len() >= 2 && b[0] == b'"' && b[b.len() - 1] == b'"' {
-        &s[1..s.len() - 1]
-    } else {
-        s
+/// Render `s` as a TOML basic string: wrapped in `"`, with `\` and `"`
+/// escaped.
+fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        if matches!(ch, '\\' | '"') {
+            out.push('\\');
+        }
+        out.push(ch);
     }
+    out.push('"');
+    out
 }
 
 /// Accepts `A, B, C` and the TOML-array form `["A", "B", "C"]`.
@@ -305,6 +315,35 @@ fn parse_priorities(v: &str) -> Vec<char> {
     out
 }
 
+/// Strip surrounding `"` and undo [`quote`]'s `\\` / `\"` escapes.
+/// Unquoted values (older configs) are returned verbatim, so a bare
+/// `C:\notes` keeps its backslash. Other escapes inside quotes are kept
+/// as-is.
+fn unquote(s: &str) -> Cow<'_, str> {
+    let b = s.as_bytes();
+    if !(b.len() >= 2 && b[0] == b'"' && b[b.len() - 1] == b'"') {
+        return Cow::Borrowed(s);
+    }
+    let inner = &s[1..s.len() - 1];
+    if !inner.contains('\\') {
+        return Cow::Borrowed(inner);
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && matches!(chars.peek(), Some('\\' | '"')) {
+            out.push(chars.next().expect("peeked"));
+        } else {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Parse a string "boolean" into an actual boolean
+/// **"true"|"on"|"yes"|"1"** => `true`
+/// **"false"|"off"|"no"|"0"** => `false`
+/// else => None
 fn parse_bool(s: &str) -> Option<bool> {
     match s {
         "true" | "on" | "yes" | "1" => Some(true),
@@ -459,6 +498,50 @@ mod tests {
         let s = format!("share_token = {}\n", "F".repeat(64));
         let c = parse(&s);
         assert_eq!(c.share_token.as_deref(), Some("f".repeat(64).as_str()));
+    }
+
+    #[test]
+    fn serialize_emits_quoted_strings() {
+        let c = Config {
+            theme: Some("Dawn".into()),
+            filters: vec![("p".into(), "say \"hi\"".into())],
+            notes_dir: Some("C:\\notes".into()),
+            hidden_keys: vec!["uid".into(), "sync".into()],
+            show_left: Some(true),
+            ..Config::default()
+        };
+        let out = serialize(&c);
+        assert!(out.contains("theme = \"Dawn\"\n"), "{out}");
+        assert!(out.contains("filter.p = \"say \\\"hi\\\"\"\n"), "{out}");
+        assert!(out.contains("notes_dir = \"C:\\\\notes\"\n"), "{out}");
+        assert!(out.contains("hide_keys = \"uid, sync\"\n"), "{out}");
+        assert!(out.contains("show_left = true\n"), "{out}");
+    }
+
+    #[test]
+    fn quoted_values_round_trip() {
+        for v in ["say \"hi\"", "\"exact\"", "C:\\notes", "a\\\"b"] {
+            let c = Config {
+                filters: vec![("f".into(), v.into())],
+                notes_dir: Some(v.into()),
+                ..Config::default()
+            };
+            let back = parse(&serialize(&c));
+            assert_eq!(back.filters, vec![("f".to_string(), v.to_string())]);
+            assert_eq!(back.notes_dir.as_deref(), Some(v));
+        }
+    }
+
+    #[test]
+    fn unquoted_backslashes_kept_verbatim() {
+        let c = parse("notes_dir = C:\\notes\nfilter.x = a\\\"b\n");
+        assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
+        assert_eq!(c.filters[0].1, "a\\\"b");
+        // Unknown escapes inside quotes are left alone too.
+        assert_eq!(
+            parse("notes_dir = \"C:\\notes\"\n").notes_dir.as_deref(),
+            Some("C:\\notes")
+        );
     }
 
     #[test]

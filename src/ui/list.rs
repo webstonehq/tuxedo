@@ -59,6 +59,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let groups = app.visible_groups();
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor_line: Option<usize> = None;
+    // Header line of the cursor task's group when the cursor is on that
+    // group's first task, so scrolling up reveals the header too.
+    let mut cursor_header_line: Option<usize> = None;
     let mut row_index: Vec<(usize, usize)> = Vec::new();
 
     if visible.is_empty() {
@@ -70,25 +73,52 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         let blank = super::density_blank_lines(app.prefs.density);
         let counts = group_counts(groups);
         let last = visible.len().saturating_sub(1);
+        let cursor_active = app.mode != Mode::Help && app.mode != Mode::Settings;
         let mut last_group: Option<&GroupKey> = None;
+        // Index into `app.rows()`: tasks of a collapsed group share one row,
+        // its folded header.
+        let mut row = 0;
 
         for (i, (&abs, gk)) in visible.iter().zip(groups.iter()).enumerate() {
+            let collapsed = app.is_collapsed(gk);
             // Emit a section header on group transitions. `GroupKey::None`
-            // means the active sort is `Sort::File`; we never render a header
-            // for it, so the layout is identical to the pre-grouping version.
+            // means the list is not grouped; we never render a header for
+            // it, so the layout is identical to the pre-grouping version.
+            let mut header_line = None;
             if !matches!(gk, GroupKey::None) && last_group != Some(gk) {
                 if !lines.is_empty() {
                     push_blanks(&mut lines, blank);
                 }
-                lines.push(group_header(theme, gk, counts.lookup(gk), app));
+                header_line = Some(lines.len());
+                let on_fold = collapsed && row == app.cursor;
+                if on_fold {
+                    cursor_line = Some(lines.len());
+                }
+                lines.push(group_header(
+                    theme,
+                    gk,
+                    counts.lookup(gk),
+                    collapsed,
+                    on_fold && cursor_active,
+                    app,
+                ));
                 last_group = Some(gk);
+                if collapsed {
+                    // The folded header is a row of its own; clicking it
+                    // lands the cursor there like `j`/`k` do.
+                    row_index.push((lines.len() - 1, row));
+                    row += 1;
+                }
+            }
+            if collapsed {
+                continue;
             }
 
             let task = &app.tasks()[abs];
             let blocked = app.visible_blocked()[i];
             let opts = task_row::RowOpts {
                 idx_label: i,
-                cursor: i == app.cursor && app.mode != Mode::Help && app.mode != Mode::Settings,
+                cursor: row == app.cursor && cursor_active,
                 multi_mode: app.effective_mode() == Mode::Visual,
                 multi_checked: app.selection.is_selected(abs),
                 selected: app.selection.is_selected(abs),
@@ -98,11 +128,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 hidden_keys: &app.prefs.hidden_keys,
                 blocked,
             };
-            if i == app.cursor {
+            if row == app.cursor {
                 cursor_line = Some(lines.len());
+                cursor_header_line = header_line;
             }
-            row_index.push((lines.len(), i));
+            row_index.push((lines.len(), row));
             lines.push(task_row::build_line(task, opts, theme));
+            row += 1;
             if matches!(gk, GroupKey::None) && i != last {
                 for _ in 0..blank {
                     lines.push(Line::raw(""));
@@ -115,6 +147,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let scroll = keep_cursor_visible(
         scroll_cell.get(),
         cursor_line,
+        cursor_header_line,
         body_area.height,
         lines.len(),
     );
@@ -165,17 +198,28 @@ fn group_count_key(gk: &GroupKey) -> String {
         GroupKey::ListPriority(Some(c)) => format!("p:{c}"),
         GroupKey::ListPriority(None) => "p:_".to_string(),
         GroupKey::ListDue(b) => format!("d:{}", b.label()),
+        GroupKey::Done => "done".to_string(),
         // Not produced for List view; encode defensively.
         GroupKey::ArchiveDate(d) => format!("a:{d}"),
         GroupKey::None => String::new(),
     }
 }
 
-fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize, app: &App) -> Line<'a> {
+/// Section header. A collapsed group (`za`) adds `[+] N hidden`; when the
+/// cursor sits on that folded row it gets the cursor background.
+fn group_header<'a>(
+    theme: &Theme,
+    gk: &GroupKey,
+    count: usize,
+    collapsed: bool,
+    focused: bool,
+    app: &App,
+) -> Line<'a> {
     let (label, color) = match gk {
         GroupKey::ListPriority(Some(c)) => (format!("PRIORITY {c}"), theme.priority_color(*c)),
         GroupKey::ListPriority(None) => ("NO PRIORITY".to_string(), theme.dim),
         GroupKey::ListDue(b) => (b.label().to_string(), due_bucket_color(theme, *b)),
+        GroupKey::Done => ("DONE".to_string(), theme.done),
         // Defensive fallthrough — not produced under List view.
         GroupKey::ArchiveDate(d) => (d.clone(), theme.accent),
         GroupKey::None => (String::new(), theme.fg),
@@ -188,9 +232,11 @@ fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize, app: &App) -> Li
         char_count += count.to_string().len();
         task_count = Span::styled(format!("({})", count), Style::default().fg(theme.dim));
     }
-    let divider_length = 80 - char_count;
+    let fold = collapsed.then(|| format!("[+] {count} hidden  "));
+    char_count += fold.as_ref().map_or(0, String::len);
+    let divider_length = 80usize.saturating_sub(char_count);
 
-    Line::from(vec![
+    let mut spans = vec![
         Span::raw(" "),
         task_count,
         Span::raw("  "),
@@ -199,11 +245,23 @@ fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize, app: &App) -> Li
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(
-            "─".repeat(divider_length),
-            Style::default().fg(theme.border),
-        ),
-    ])
+    ];
+    if let Some(fold) = fold {
+        spans.push(Span::styled(
+            fold,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::styled(
+        "─".repeat(divider_length),
+        Style::default().fg(theme.border),
+    ));
+    let line = Line::from(spans);
+    if focused {
+        line.style(Style::default().bg(theme.cursor))
+    } else {
+        line
+    }
 }
 
 fn due_bucket_color(theme: &Theme, b: ListDueBucket) -> Color {

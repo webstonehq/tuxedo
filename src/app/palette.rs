@@ -125,6 +125,14 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::CycleSort,
     },
     PaletteEntry {
+        label: "pick task grouping",
+        action: Action::PickGrouping,
+    },
+    PaletteEntry {
+        label: "collapse / expand current group",
+        action: Action::ToggleGroup,
+    },
+    PaletteEntry {
         label: "toggle visual / multi-select",
         action: Action::ToggleVisual,
     },
@@ -507,6 +515,8 @@ mod tests {
             Action::PickProject,
             Action::PickContext,
             Action::CycleSort,
+            Action::PickGrouping,
+            Action::ToggleGroup,
             Action::BeginPromptProject,
             Action::BeginPromptContext,
             Action::ToggleLeftPane,

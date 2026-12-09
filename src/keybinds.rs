@@ -182,8 +182,17 @@ impl KeyBindings {
             KeyCode::Char('J') => Action::MoveTaskDown,
             KeyCode::Char('K') => Action::MoveTaskUp,
             KeyCode::Char('G') => Action::CursorBottom,
-            // First 'g' arms the chord; second 'g' fires CursorTop.
+            // `fg` opens the grouping picker; otherwise the first 'g' arms
+            // the chord and a second 'g' fires CursorTop.
+            KeyCode::Char('g') if chord.consume('f') => Action::PickGrouping,
             KeyCode::Char('g') if chord.toggle('g') => Action::CursorTop,
+            // `za` folds/unfolds the cursor's group, like a vim fold. Plain
+            // 'z' only arms the leader.
+            KeyCode::Char('a') if chord.consume('z') => Action::ToggleGroup,
+            KeyCode::Char('z') => {
+                chord.arm('z');
+                return None;
+            }
             KeyCode::Char('n') => Action::BeginAdd,
             KeyCode::Char('r') => Action::Reschedule,
             KeyCode::Char('a') => Action::ToggleArchiveView,
@@ -416,6 +425,8 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("ff", Action::PickSavedFilter),
     ("fs", Action::SaveCurrentFilter),
     ("S", Action::CycleSort),
+    ("fg", Action::PickGrouping),
+    ("za", Action::ToggleGroup),
     ("+", Action::BeginPromptProject),
     ("c", Action::BeginPromptContext),
     ("[", Action::ToggleLeftPane),

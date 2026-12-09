@@ -293,6 +293,22 @@ fn list_sidebar_empty_hints() {
 }
 
 #[test]
+fn list_collapsed_group() {
+    // `za` on the first task folds its group into one `[+]` row.
+    let mut app = make_app();
+    app.toggle_group();
+    snapshot_app("list_collapsed_group", &app);
+}
+
+#[test]
+fn grouping_picker() {
+    let mut app = make_app();
+    app.enter_pick_grouping();
+    app.pick_grouping_step(true);
+    snapshot_app("grouping_picker", &app);
+}
+
+#[test]
 fn archive_view() {
     let mut app = make_app();
     app.set_view(View::Archive);

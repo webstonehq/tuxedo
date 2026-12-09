@@ -32,6 +32,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::CommandPalette => "COMMAND".into(),
         Mode::Share => "SHARE".into(),
         Mode::PickTheme => "PICK THEME".into(),
+        Mode::PickGrouping => "GROUP BY".into(),
         Mode::Welcome => "WELCOME".into(),
         Mode::PromptGithub => "GITHUB".into(),
     };
@@ -63,6 +64,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
         Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
         Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
+        Mode::PickGrouping => "j/k or ↑↓ choose · Enter apply · Esc cancel",
         Mode::Share => "scan the QR · any key dismisses",
         Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
         Mode::PromptGithub => "issue number (123 or #123) · Enter save · Esc cancel",

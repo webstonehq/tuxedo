@@ -31,6 +31,8 @@ mod types;
 mod visibility;
 
 #[cfg(test)]
+mod grouping_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 pub use crate::core::Archive;
@@ -50,10 +52,10 @@ pub use palette::CommandPaletteState;
 pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
-    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, LEADER_WINDOW, Mode,
-    SavedFilter, Sort, UNDO_LIMIT, View,
+    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, GroupBy, LEADER_WINDOW,
+    Mode, SavedFilter, Sort, UNDO_LIMIT, View,
 };
-pub use visibility::GroupKey;
+pub use visibility::{GroupKey, Row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeekStart {
@@ -127,6 +129,19 @@ pub struct App {
     /// Parallel to `visible_cache`: `visible_blocked[i]` is true when the row
     /// is blocked by an undone `p:` child. Always false in Archive.
     visible_blocked: Vec<bool>,
+    /// Cursor stops in display order: every visible task, except that a
+    /// collapsed group contributes a single folded row instead of its tasks.
+    /// Without collapsed groups this mirrors `visible_cache` one-to-one.
+    rows: Vec<visibility::Row>,
+    /// Groups folded with `za`, valid for the grouping in `collapsed_under`.
+    collapsed: Vec<visibility::GroupKey>,
+    /// Effective grouping the collapsed set was recorded under; a different
+    /// grouping has different groups, so the set is dropped when it changes.
+    collapsed_under: GroupBy,
+    /// Highlighted row in the `fg` grouping picker.
+    pub grouping_pick_idx: usize,
+    /// Mode to return to when the grouping picker closes (Normal or Settings).
+    grouping_pick_prior: Mode,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `CARGO_PKG_VERSION` to
@@ -248,6 +263,11 @@ impl App {
             visible_cache: Vec::new(),
             visible_groups: Vec::new(),
             visible_blocked: Vec::new(),
+            rows: Vec::new(),
+            collapsed: Vec::new(),
+            collapsed_under: GroupBy::None,
+            grouping_pick_idx: 0,
+            grouping_pick_prior: Mode::Normal,
             latest_version: None,
             update_check: None,
             saved_filters,

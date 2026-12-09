@@ -15,7 +15,7 @@ use ratatui::crossterm::event::{
 use std::io::Write;
 
 use tuxedo::action::{Action, RecAction};
-use tuxedo::app::{AddOutcome, App, CalendarTarget, DialogInputMode, Mode, OverlayKind, View};
+use tuxedo::app::{AddOutcome, App, CalendarTarget, DialogInputMode, Mode, OverlayKind, Row, View};
 use tuxedo::cli;
 use tuxedo::config::Config;
 use tuxedo::config_watcher;
@@ -321,13 +321,14 @@ fn run(
 /// apply it to the app. Returns `true` when a reload was attempted (whether
 /// successful or not) so the caller can trigger a redraw.
 ///
-/// Deferred while `Mode::PickTheme` is open: its live preview
+/// Deferred while `Mode::PickTheme` or `Mode::PickGrouping` is open. The
+/// theme picker's live preview
 /// (`pick_theme_step`) mutates `prefs.theme_idx` in memory without saving,
 /// so an unrelated reload landing mid-preview would silently clobber it
 /// back to whatever's on disk. The signal stays queued in `rx` and is
 /// applied on the first poll after the picker closes.
 fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
-    if app.mode == Mode::PickTheme {
+    if matches!(app.mode, Mode::PickTheme | Mode::PickGrouping) {
         return false;
     }
     let rx = match rx {
@@ -484,6 +485,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::PromptGithub => handle_prompt(app, key),
         Mode::PickProject | Mode::PickContext | Mode::PickSavedFilter => handle_pick(app, key),
         Mode::PickTheme => handle_pick_theme(app, key),
+        Mode::PickGrouping => handle_pick_grouping(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
         Mode::Share => handle_share(app, key),
         Mode::Welcome => handle_welcome(app, key),
@@ -993,6 +995,18 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char('F') => apply_action(app, Action::ToggleShowFuture),
         KeyCode::Char('B') => apply_action(app, Action::ToggleShowBlocked),
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
+        KeyCode::Char('f') => app.chord.arm('f'),
+        KeyCode::Char('g') if app.chord.consume('f') => app.enter_pick_grouping(),
+        _ => {}
+    }
+}
+
+fn handle_pick_grouping(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => app.pick_grouping_step(true),
+        KeyCode::Char('k') | KeyCode::Up => app.pick_grouping_step(false),
+        KeyCode::Enter => app.pick_grouping_accept(),
+        KeyCode::Esc => app.pick_grouping_cancel(),
         _ => {}
     }
 }
@@ -1191,6 +1205,8 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::PickSavedFilter
             | Action::SaveCurrentFilter
             | Action::CycleSort
+            | Action::PickGrouping
+            | Action::ToggleGroup
             | Action::ToggleShowDone
             | Action::ToggleShowFuture
             | Action::ToggleShowBlocked
@@ -1202,7 +1218,7 @@ fn apply_action(app: &mut App, action: Action) {
             _ => {}
         }
     }
-    let len = app.visible_indices().len();
+    let len = app.rows().len();
     match action {
         Action::Quit => app.should_quit = true,
         Action::CursorDown => {
@@ -1352,6 +1368,8 @@ fn apply_action(app: &mut App, action: Action) {
             }
         }
         Action::CycleSort => app.cycle_sort(),
+        Action::PickGrouping => app.enter_pick_grouping(),
+        Action::ToggleGroup => app.toggle_group(),
         Action::BeginPromptProject => {
             app.mode = Mode::PromptProject;
             app.draft_clear();
@@ -1499,10 +1517,14 @@ fn copy_payload(app: &App, body_only: bool) -> Option<String> {
     };
     if app.view() == View::List && app.mode == Mode::Visual && !app.selection.is_empty() {
         let lines: Vec<_> = app
-            .visible_indices()
+            .rows()
             .iter()
-            .filter(|&&abs| app.selection.is_selected(abs))
-            .map(|&abs| format(&app.tasks()[abs].raw))
+            .filter_map(|row| match row {
+                Row::Task(abs) if app.selection.is_selected(*abs) => {
+                    Some(format(&app.tasks()[*abs].raw))
+                }
+                _ => None,
+            })
             .collect();
         return (lines.len() == app.selection.len()).then(|| lines.join("\n"));
     }
@@ -1601,6 +1623,45 @@ mod tests {
         handle_welcome(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.should_quit, "Esc must quit");
         assert!(!path.exists(), "Esc must not create a file");
+    }
+
+    #[test]
+    fn grouping_picker_opens_from_list_and_settings_and_returns_there() {
+        let mut app = build_app();
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::PickGrouping);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+
+        app.mode = Mode::Settings;
+        handle_settings(&mut app, key('f'));
+        handle_settings(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::PickGrouping);
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Settings);
+        assert_eq!(app.prefs.group_by, tuxedo::app::GroupBy::None);
+    }
+
+    #[test]
+    fn za_chord_folds_and_unfolds_the_current_group() {
+        let mut app = build_app_with_archive("(A) a1\n(A) a2\n(B) b1\n", None);
+        handle_key(&mut app, key('z'));
+        handle_key(&mut app, key('a'));
+        assert_eq!(app.rows().len(), 2, "group A folded to one row");
+        assert_eq!(app.view(), View::List, "`a` after `z` is not archive view");
+        handle_key(&mut app, key('j'));
+        assert_eq!(app.cur_abs(), Some(2));
+        handle_key(&mut app, key('k'));
+        handle_key(&mut app, key('z'));
+        handle_key(&mut app, key('a'));
+        assert_eq!(app.rows().len(), 3);
+        // Enter stays unbound in the task list.
+        assert_eq!(
+            resolve(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            None
+        );
     }
 
     #[test]
@@ -2171,6 +2232,7 @@ mod tests {
     fn visual_selection_crosses_sort_groups_in_file_sort() {
         let mut app = build_app_with_archive("(A) first\n(B) second\n(C) third\n", None);
         app.prefs.sort = Sort::File;
+        app.recompute_visible();
         app.mode = Mode::Visual;
         app.selection.toggle(0);
         app.selection.toggle(1);
@@ -2613,6 +2675,29 @@ mod tests {
         );
 
         assert_eq!(app.cursor, 2);
+    }
+
+    #[test]
+    fn clicks_map_to_rows_when_a_group_is_folded() {
+        let mut app = build_app_with_archive("(A) a1\n(A) a2\n(B) b1\n(B) b2\n", None);
+        app.prefs.density = Density::Compact;
+        app.prefs.layout.left = false;
+        app.prefs.layout.right = false;
+        app.toggle_group(); // fold PRIORITY A: rows = [fold A, b1, b2]
+        render_for_mouse_test(&app);
+
+        // Lines: fold A, PRIORITY B header, b1, b2 (body starts at y = 2).
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 6, 4),
+        );
+        assert_eq!(app.cur_abs(), Some(2), "b1");
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 6, 2),
+        );
+        assert_eq!(app.cursor, 0, "the folded row is clickable");
+        assert_eq!(app.cur_abs(), None);
     }
 
     #[test]

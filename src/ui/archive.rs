@@ -60,6 +60,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     let mut last_date: Option<&str> = None;
     let mut cursor_line: Option<usize> = None;
+    // Date header of the cursor's group when the cursor is its first task.
+    let mut cursor_header_line: Option<usize> = None;
     let mut row_index: Vec<(usize, usize)> = Vec::new();
 
     for (i, (&abs, gk)) in visible.iter().zip(groups.iter()).enumerate() {
@@ -67,6 +69,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             GroupKey::ArchiveDate(d) => d.as_str(),
             _ => continue,
         };
+        let mut header_line = None;
         if last_date != Some(date) {
             if !lines.is_empty() {
                 for _ in 0..blank {
@@ -74,6 +77,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 }
             }
             let count = *counts.get(date).unwrap_or(&0);
+            header_line = Some(lines.len());
             lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(
@@ -106,6 +110,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         };
         if i == app.cursor {
             cursor_line = Some(lines.len());
+            cursor_header_line = header_line;
         }
         row_index.push((lines.len(), i));
         lines.push(task_row::build_line(task, opts, theme));
@@ -115,6 +120,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let scroll = keep_cursor_visible(
         scroll_cell.get(),
         cursor_line,
+        cursor_header_line,
         body_area.height,
         lines.len(),
     );

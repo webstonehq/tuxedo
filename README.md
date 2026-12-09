@@ -457,6 +457,14 @@ The modal keys below apply in Normal mode:
 | `Esc` (in Normal) | cancel and close |
 | `Enter` (in Insert and Normal) | save |
 
+### Date picker
+
+Typing `due:` or `t:` in the dialog (or picking `/due` / `/t` from the slash
+menu) opens a calendar. `h`/`j`/`k`/`l` (or the arrows) move the focused day,
+`w` / `W` jump one week forward / back and `m` / `M` one month forward / back
+from the focused date, `t` and `T` jump to today and tomorrow, `x` clears the
+date, `Enter` writes it and `Esc` cancels.
+
 ### Filtering, sort, view
 
 | Key | Action |
@@ -532,7 +540,10 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
 (A) 2026-04-28 Call dentist @phone +health due:2026-05-08
 ```
 
-- `(A)` — priority, A through Z (omit for none)
+- `(A)` — priority, A through Z (omit for none). Completing a task moves its
+  priority into a `pri:A` tag (a done `x` line carries no `(A)`); reactivating
+  it turns the tag back into `(A)`. Done tasks can't be re-prioritized: press
+  `x` in the TUI to reactivate first
 - `2026-04-28` — creation date in ISO 8601
 - `+project` — project tag
 - `@context` — context tag
@@ -556,7 +567,11 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   *strict* recurrence anchored to the previous due date (e.g.
   `rec:+1m` for monthly rent on the 15th); without it, the new due is
   computed from the completion date (e.g. `rec:1w` for "water plants
-  one week after I last did").
+  one week after I last did"). An absolute threshold (`t:YYYY-MM-DD`) moves
+  with it: it keeps its distance to `due:`, or, when the task has no
+  `due:`, advances by the same interval (from the old threshold for strict
+  recurrence, from the completion date otherwise). Relative thresholds
+  like `t:-3d` already follow `due:` and are copied unchanged.
 
 Completed tasks are prefixed with `x ` and a completion date:
 

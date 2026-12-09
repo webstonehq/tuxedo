@@ -36,10 +36,6 @@ const DIALOG_H: u16 = 8;
 const DIALOG_MIN_W: u16 = 40;
 const DIALOG_MAX_W: u16 = 100;
 
-const HELP_MAX_H: u16 = 29;
-const HELP_MIN_W: u16 = 76;
-const HELP_MAX_W: u16 = 120;
-
 const PROMPT_H: u16 = 5;
 const PROMPT_MAX_W: u16 = 50;
 
@@ -132,15 +128,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 dialog::render_autocomplete(frame, dlg, area, app);
             }
         }
-        Mode::Help => {
-            let h: u16 = area.height.saturating_sub(3).min(HELP_MAX_H);
-            let w: u16 = (u32::from(area.width) * 9 / 10)
-                .clamp(u32::from(HELP_MIN_W), u32::from(HELP_MAX_W))
-                as u16;
-            let r = centered_in(area, w, h);
-            frame.render_widget(Clear, r);
-            help::render(frame, r, app);
-        }
+        Mode::Help => help::render(frame, area, app),
         Mode::Settings => {
             frame.render_widget(Clear, body_area);
             settings::render(frame, body_area, app);

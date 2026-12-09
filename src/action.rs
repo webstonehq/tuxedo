@@ -71,8 +71,12 @@ pub enum Action {
     OpenLink,
     /// `#` — prompt for a GitHub issue number and append `github:<n>`.
     BeginPromptGithub,
-    /// Edit the current task with $EDITOR (or a fallback editor).
+    /// `E` — edit the current task's line in `$VISUAL` / `$EDITOR`.
     LaunchEditor,
+    /// Open the whole todo.txt in `$VISUAL` / `$EDITOR`; the list reloads
+    /// when the editor exits. No default key (command palette, or bind
+    /// `edit_file` in keybinds.toml).
+    EditFile,
 }
 
 impl Action {
@@ -134,6 +138,7 @@ impl Action {
             "open_link" => Some(Self::OpenLink),
             "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
             "launch_editor" => Some(Self::LaunchEditor),
+            "edit_file" => Some(Self::EditFile),
             _ => None,
         }
     }

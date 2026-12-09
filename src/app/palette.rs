@@ -228,6 +228,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         label: "Add GitHub issue to task",
         action: Action::BeginPromptGithub,
     },
+    PaletteEntry {
+        label: "edit todo.txt in $EDITOR",
+        action: Action::EditFile,
+    },
 ];
 
 #[derive(Debug, Default, Clone)]

@@ -447,6 +447,10 @@ impl App {
             }
             UndoOutcome::Nothing => {}
             UndoOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            UndoOutcome::DoneChanged => {
+                self.recompute_visible();
+                self.flash("done.txt changed on disk — reloaded, undo history cleared");
+            }
             UndoOutcome::Error(e) => self.flash(format!("write failed: {e}")),
         }
     }

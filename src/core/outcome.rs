@@ -190,6 +190,10 @@ pub enum UndoOutcome {
     Undone,
     Nothing,
     Aborted(Reconcile),
+    /// The step being undone also rewrote `done.txt`, and `done.txt` has
+    /// changed on disk since. Like an external `todo.txt` edit, this reloads
+    /// the archive and clears undo history instead of clobbering the edit.
+    DoneChanged,
     Error(StoreError),
 }
 

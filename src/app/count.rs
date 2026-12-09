@@ -1,7 +1,3 @@
-use std::time::Instant;
-
-use super::types::LEADER_WINDOW;
-
 const DIGIT_THRESHOLD: u32 = 8;
 
 /// Numeric prefix (vim-style count) state machine. Digits accumulate via
@@ -9,7 +5,7 @@ const DIGIT_THRESHOLD: u32 = 8;
 /// count (e.g. `5j`, `12G`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Count {
-    pending: Option<(u32, Instant)>,
+    pending: Option<u32>,
 }
 
 impl Count {
@@ -26,36 +22,23 @@ impl Count {
         let digit_count = base.checked_ilog10().unwrap_or(0) + 1;
 
         if digit_count >= DIGIT_THRESHOLD {
-            self.pending = Some((base, Instant::now()));
+            self.pending = Some(base);
             return;
         }
 
         let n = base * 10 + digit;
-        self.pending = Some((n, Instant::now()));
+        self.pending = Some(n);
     }
 
-    /// Currently pending count, or None if expired or absent.
+    /// Currently pending count, if any. Like vim, a count never expires.
     pub fn active(&self) -> Option<u32> {
         self.pending
-            .filter(|(_, t)| t.elapsed() < LEADER_WINDOW)
-            .map(|(n, _)| n)
     }
 
     /// Returns the pending count and clears it, consuming it like
     /// `Option::take`.
     pub fn take(&mut self) -> Option<u32> {
-        let n = self.active();
-        self.clear();
-        n
-    }
-
-    /// True when a count is pending but has expired — the event loop uses
-    /// this to trigger a redraw so the status-bar indicator clears.
-    pub fn should_clear(&self) -> bool {
-        self.pending
-            .as_ref()
-            .map(|(_, t)| t.elapsed() >= LEADER_WINDOW)
-            .unwrap_or(false)
+        self.pending.take()
     }
 
     pub fn clear(&mut self) {
@@ -66,7 +49,6 @@ impl Count {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn count_push_digit_accumulates_multiple_digits() {
@@ -74,18 +56,6 @@ mod tests {
         c.push_digit('1');
         c.push_digit('4');
         assert_eq!(c.active(), Some(14));
-    }
-
-    #[test]
-    fn count_push_digit_starts_fresh_after_stale_pending() {
-        let stale = Instant::now() - LEADER_WINDOW - Duration::from_millis(10);
-        let mut c = Count {
-            pending: Some((1, stale)),
-        };
-        // The stale '1' must not leak into the new number: typing '4' after
-        // the window expired should yield 4, not 14.
-        c.push_digit('4');
-        assert_eq!(c.active(), Some(4));
     }
 
     #[test]
@@ -99,15 +69,5 @@ mod tests {
         assert_eq!(c.active(), Some(12345678));
         c.push_digit('5');
         assert_eq!(c.active(), Some(12345678));
-    }
-
-    #[test]
-    fn count_active_expires_after_window() {
-        let stale = Instant::now() - LEADER_WINDOW - Duration::from_millis(10);
-        let c = Count {
-            pending: Some((7, stale)),
-        };
-        assert!(c.active().is_none());
-        assert!(c.should_clear());
     }
 }

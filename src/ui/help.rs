@@ -17,6 +17,7 @@ const NAVIGATION: Section = (
     &[
         ("j / k  (↓ / ↑)", "next / previous task"),
         ("gg / G", "first / last task"),
+        ("5j / 5k / 5G", "count: move 5 / go to #5"),
         ("Ctrl-d / Ctrl-u", "page down / up"),
     ],
 );

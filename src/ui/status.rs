@@ -41,7 +41,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         mode_label = format!("{mode_label} · {f}").into();
     }
 
-    let normal_hint_text;
+    let hint_text;
     let hint: &str = match app.mode {
         Mode::Insert => match app.draft.input_mode() {
             DialogInputMode::Normal => {
@@ -50,8 +50,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             DialogInputMode::Insert => "Enter save · Esc normal",
         },
         Mode::Visual => {
-            normal_hint_text = visual_hint(app);
-            &normal_hint_text
+            hint_text = visual_hint(app);
+            &hint_text
         }
         Mode::Help => "? close help",
         Mode::Settings => "Esc back",
@@ -65,8 +65,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Share => "scan the QR · any key dismisses",
         Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
         _ => {
-            normal_hint_text = normal_hint(app);
-            &normal_hint_text
+            hint_text = normal_hint(app);
+            &hint_text
         }
     };
 

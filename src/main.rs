@@ -15,7 +15,7 @@ use tuxedo::app::{AddOutcome, App, CalendarTarget, DialogInputMode, Mode, Overla
 use tuxedo::cli;
 use tuxedo::config::Config;
 use tuxedo::config_watcher;
-use tuxedo::keybinds::KeyBindings;
+use tuxedo::keybinds::{KeyBindings, is_exit_key};
 use tuxedo::theme;
 use tuxedo::ui::hyperlinks;
 use tuxedo::{clipboard, todo, ui, update};
@@ -80,7 +80,6 @@ fn main() -> Result<()> {
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let cfg = Config::load();
-    let keybinds = KeyBindings::load();
     // Load user-supplied themes before constructing App, so the theme named
     // in cfg can resolve to a custom theme on the first `Prefs::from_config`.
     let theme_warnings = match theme::themes_dir() {
@@ -97,7 +96,7 @@ fn main() -> Result<()> {
     let done = cli::done_path(&path);
     let mut app_state = App::new_with_done(path.clone(), done, body, today, cfg);
     app_state.config_path = Config::path();
-    app_state.keybinds = keybinds.clone();
+    app_state.keybinds = KeyBindings::load();
     app_state.mode = start_mode;
     // Start the config hot-reload watcher.
     let config_rx = app_state
@@ -129,7 +128,7 @@ fn main() -> Result<()> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let title = ui::title::terminal_title(&path, home.as_deref(), ui::title::DEFAULT_BUDGET);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title));
-    let result = run(terminal, &mut app_state, &keybinds, config_rx);
+    let result = run(terminal, &mut app_state, config_rx);
     ratatui::restore();
     // Clear the title on exit so the shell retitles on its next prompt rather
     // than leaving `tuxedo …` behind.
@@ -192,7 +191,6 @@ fn print_usage() {
 fn run(
     mut terminal: DefaultTerminal,
     app: &mut App,
-    keybinds: &KeyBindings,
     config_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<()> {
     let mut dirty = true;
@@ -241,7 +239,7 @@ fn run(
         if event::poll(timeout)? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    handle_key(app, key, keybinds);
+                    handle_key(app, key);
                     if let Some(path) = app.take_pending_editor_path() {
                         open_path_in_editor(&path)?;
                         terminal.clear()?;
@@ -341,12 +339,7 @@ fn next_timeout(app: &App) -> Duration {
     }
 }
 
-fn is_exit_key(key: KeyEvent) -> bool {
-    key.code == KeyCode::Char('q')
-        || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)
-}
-
-fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
+fn handle_key(app: &mut App, key: KeyEvent) {
     // Detect external edits before processing the key. On detection the
     // file is reloaded, the keystroke is consumed (re-press to act on the
     // new state), and the per-mutator checks become no-ops downstream.
@@ -354,7 +347,7 @@ fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
         return;
     }
     match app.mode {
-        Mode::Insert => handle_insert(app, key, keybinds),
+        Mode::Insert => handle_insert(app, key),
         Mode::Search => handle_search(app, key),
         Mode::Help => handle_help(app, key),
         Mode::Settings => handle_settings(app, key),
@@ -368,7 +361,7 @@ fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
         Mode::CommandPalette => handle_command_palette(app, key),
         Mode::Share => handle_share(app, key),
         Mode::Welcome => handle_welcome(app, key),
-        Mode::Normal | Mode::Visual => handle_normal(app, key, keybinds),
+        Mode::Normal | Mode::Visual => handle_normal(app, key),
     }
 }
 
@@ -611,7 +604,7 @@ fn handle_insert_normal(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_insert(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
+fn handle_insert(app: &mut App, key: KeyEvent) {
     if app.draft.input_mode() == DialogInputMode::Normal {
         handle_insert_normal(app, key);
         return;
@@ -628,7 +621,7 @@ fn handle_insert(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
             return;
         }
         Some(OverlayKind::RecurrenceBuilder) => {
-            handle_insert_rec_builder(app, key, keybinds);
+            handle_insert_rec_builder(app, key);
             return;
         }
         Some(OverlayKind::PriorityChooser) => {
@@ -771,8 +764,8 @@ fn handle_insert_calendar(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_insert_rec_builder(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
-    if let Some(action) = keybinds.recurrence_action(key) {
+fn handle_insert_rec_builder(app: &mut App, key: KeyEvent) {
+    if let Some(action) = app.keybinds.recurrence_action(key) {
         apply_rec_action(app, action);
     }
 }
@@ -820,24 +813,6 @@ fn handle_search(app: &mut App, key: KeyEvent) {
 fn handle_help(app: &mut App, key: KeyEvent) {
     if is_exit_key(key) || matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
         app.mode = Mode::Normal;
-        return;
-    }
-    match key.code {
-        KeyCode::Char('j') | KeyCode::Down => {
-            app.help_scroll.set(app.help_scroll.get().saturating_add(1))
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            app.help_scroll.set(app.help_scroll.get().saturating_sub(1))
-        }
-        KeyCode::PageDown => app
-            .help_scroll
-            .set(app.help_scroll.get().saturating_add(10)),
-        KeyCode::PageUp => app
-            .help_scroll
-            .set(app.help_scroll.get().saturating_sub(10)),
-        KeyCode::Home => app.help_scroll.set(0),
-        KeyCode::End => app.help_scroll.set(u16::MAX),
-        _ => {}
     }
 }
 
@@ -1012,8 +987,8 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
 ///
 /// Mutates the chord state because chord progress is part of interpreting
 /// the key, not a separate concern.
-fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> Option<Action> {
-    keybinds.resolve_action(key, &mut app.chord)
+fn resolve_normal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    app.keybinds.resolve_action(key, &mut app.chord)
 }
 
 fn apply_action(app: &mut App, action: Action) {
@@ -1134,10 +1109,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.draft_clear();
             app.clear_search();
         }
-        Action::OpenHelp => {
-            app.help_scroll.set(0);
-            app.mode = Mode::Help;
-        }
+        Action::OpenHelp => app.mode = Mode::Help,
         Action::OpenSettings => app.mode = Mode::Settings,
         Action::OpenCommandPalette => {
             // Snapshot the current mode (Normal or Visual) so cancel/run
@@ -1283,8 +1255,8 @@ fn apply_action(app: &mut App, action: Action) {
     }
 }
 
-fn handle_normal(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
-    if let Some(action) = resolve_normal_key(app, key, keybinds) {
+fn handle_normal(app: &mut App, key: KeyEvent) {
+    if let Some(action) = resolve_normal_key(app, key) {
         apply_action(app, action);
     }
     app.clamp_cursor();
@@ -1353,7 +1325,7 @@ mod tests {
     }
 
     fn resolve(app: &mut App, key: KeyEvent) -> Option<Action> {
-        resolve_normal_key(app, key, &KeyBindings::default())
+        resolve_normal_key(app, key)
     }
 
     fn task_lines(app: &App) -> Vec<&str> {
@@ -1422,33 +1394,6 @@ mod tests {
         handle_welcome(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.should_quit, "Esc must quit");
         assert!(!path.exists(), "Esc must not create a file");
-    }
-
-    #[test]
-    fn help_scroll_controls_and_reopening_reset_the_viewport() {
-        let mut app = build_app();
-        apply_action(&mut app, Action::OpenHelp);
-        assert_eq!(app.help_scroll.get(), 0);
-        handle_help(&mut app, key('j'));
-        assert_eq!(app.help_scroll.get(), 1);
-        handle_help(
-            &mut app,
-            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
-        );
-        assert_eq!(app.help_scroll.get(), 11);
-        handle_help(&mut app, key('k'));
-        assert_eq!(app.help_scroll.get(), 10);
-        handle_help(&mut app, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
-        assert_eq!(app.help_scroll.get(), u16::MAX);
-        handle_help(&mut app, KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
-        handle_help(&mut app, key('k'));
-        assert_eq!(app.help_scroll.get(), 0);
-        handle_help(&mut app, key('j'));
-        handle_help(&mut app, key('?'));
-        assert_eq!(app.mode, Mode::Normal);
-        apply_action(&mut app, Action::OpenHelp);
-        assert_eq!(app.help_scroll.get(), 0);
-        assert_eq!(app.mode, Mode::Help);
     }
 
     #[test]
@@ -1610,33 +1555,33 @@ mod tests {
     #[test]
     fn custom_keybinds_override_builtins() {
         let mut app = build_app();
-        let keybinds = KeyBindings::parse("[normal]\nopen_help = \"q\"\n");
+        app.keybinds = KeyBindings::parse("[normal]\nopen_help = \"q\"\n");
         assert_eq!(
-            resolve_normal_key(&mut app, key('q'), &keybinds),
+            resolve_normal_key(&mut app, key('q')),
             Some(Action::OpenHelp)
         );
         assert_eq!(
-            resolve_normal_key(&mut app, ctrl('d'), &keybinds),
+            resolve_normal_key(&mut app, ctrl('d')),
             Some(Action::HalfPageDown),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('n'), &keybinds),
+            resolve_normal_key(&mut app, key('n')),
             Some(Action::BeginAdd),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('r'), &keybinds),
+            resolve_normal_key(&mut app, key('r')),
             Some(Action::Reschedule),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('a'), &keybinds),
+            resolve_normal_key(&mut app, key('a')),
             Some(Action::ToggleArchiveView),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('A'), &keybinds),
+            resolve_normal_key(&mut app, key('A')),
             Some(Action::ArchiveCompleted),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('S'), &keybinds),
+            resolve_normal_key(&mut app, key('S')),
             Some(Action::CycleSort),
         );
     }
@@ -2164,7 +2109,6 @@ mod tests {
         // Regression: h/l/j/k all called `recurrence_focus`, so no navigation
         // key could change a field's value — only `+`/`-` did, and the hint
         // advertising them was clipped off the bottom of the popup.
-        let binds = KeyBindings::default();
         let mut app = build_app();
         app.open_recurrence_builder();
         assert_eq!(
@@ -2173,22 +2117,22 @@ mod tests {
         );
 
         // Horizontal keys change the value and leave focus put.
-        handle_insert_rec_builder(&mut app, key('l'), &binds);
+        handle_insert_rec_builder(&mut app, key('l'));
         let s = app.recurrence_state().expect("builder open");
         assert_eq!(s.field, BuilderField::Interval, "h/l must not move focus");
         assert_eq!(s.interval, 2, "l must increment the interval");
-        handle_insert_rec_builder(&mut app, code(KeyCode::Left), &binds);
+        handle_insert_rec_builder(&mut app, code(KeyCode::Left));
         assert_eq!(app.recurrence_state().expect("builder open").interval, 1);
 
         // Vertical keys move focus and leave the value put.
-        handle_insert_rec_builder(&mut app, key('j'), &binds);
+        handle_insert_rec_builder(&mut app, key('j'));
         let s = app.recurrence_state().expect("builder open");
         assert_eq!(s.field, BuilderField::Unit, "j must move focus");
         assert_eq!(s.interval, 1, "j must not change the interval");
 
         // With Unit focused, horizontal now cycles the unit.
         let before = app.recurrence_state().expect("builder open").unit;
-        handle_insert_rec_builder(&mut app, key('l'), &binds);
+        handle_insert_rec_builder(&mut app, key('l'));
         assert_ne!(
             app.recurrence_state().expect("builder open").unit,
             before,
@@ -2196,12 +2140,12 @@ mod tests {
         );
 
         // Tab / k also move focus.
-        handle_insert_rec_builder(&mut app, code(KeyCode::Tab), &binds);
+        handle_insert_rec_builder(&mut app, code(KeyCode::Tab));
         assert_eq!(
             app.recurrence_state().expect("builder open").field,
             BuilderField::Mode
         );
-        handle_insert_rec_builder(&mut app, key('k'), &binds);
+        handle_insert_rec_builder(&mut app, key('k'));
         assert_eq!(
             app.recurrence_state().expect("builder open").field,
             BuilderField::Unit
@@ -2215,16 +2159,16 @@ mod tests {
         // `[recurrence]` swaps the built-in meaning of `l`: it should move
         // focus rather than change the value, proving custom bindings are
         // consulted before the defaults.
-        let binds = KeyBindings::parse("[recurrence]\nfocus_next = \"l\"\n");
         let mut app = build_app();
+        app.keybinds = KeyBindings::parse("[recurrence]\nfocus_next = \"l\"\n");
         app.open_recurrence_builder();
-        handle_insert_rec_builder(&mut app, key('l'), &binds);
+        handle_insert_rec_builder(&mut app, key('l'));
         let s = app.recurrence_state().expect("builder open");
         assert_eq!(s.field, BuilderField::Unit);
         assert_eq!(s.interval, 1, "rebound l must not touch the interval");
 
         // Keys the user did not rebind keep their built-in behavior.
-        handle_insert_rec_builder(&mut app, key('k'), &binds);
+        handle_insert_rec_builder(&mut app, key('k'));
         assert_eq!(
             app.recurrence_state().expect("builder open").field,
             BuilderField::Interval
@@ -2301,7 +2245,7 @@ mod tests {
         app.draft_clear();
         app.draft_insert_char('a');
         app.draft_insert_char('b');
-        handle_insert(&mut app, ctrl('h'), &KeyBindings::default());
+        handle_insert(&mut app, ctrl('h'));
         assert_eq!(app.draft.text(), "a");
     }
 

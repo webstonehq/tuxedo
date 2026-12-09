@@ -20,6 +20,7 @@ use toml_edit::{Document, DocumentMut, Item, Table, TableLike, Value};
 use crate::app::WeekStart;
 use crate::app::{Density, GroupBy, Sort};
 use crate::hooks::HookConfig;
+use crate::search::SearchMode;
 use crate::theme::ColorMode;
 
 /// Archive (done.txt) tags offered by autocomplete.
@@ -130,6 +131,9 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// How `/` search, saved filters and `tuxedo ls` terms match free text.
+    /// `None` means fuzzy. Serialized as `search_mode = "substring"`.
+    pub search_mode: Option<SearchMode>,
     /// Color depth: `auto` (default), `truecolor`, or `256`. Read once at
     /// startup. Serialized as `color_mode = "256"`.
     pub color_mode: Option<ColorMode>,
@@ -369,6 +373,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "mouse" => c.mouse = parse_bool(v),
         "color_mode" => c.color_mode = v.parse().ok(),
         "date_format" => c.date_format = (!v.is_empty()).then(|| v.to_string()),
+        "search_mode" => c.search_mode = v.parse().ok(),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -492,6 +497,11 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         c.color_mode.map(|v| string(&v.to_string())),
     );
     set(root, "date_format", c.date_format.as_deref().map(string));
+    set(
+        root,
+        "search_mode",
+        c.search_mode.map(|v| string(&v.to_string())),
+    );
     let autocomplete = c.include_in_autocomplete.as_ref().map(|a| match a {
         ArchiveAutocomplete::All => Value::from(true),
         ArchiveAutocomplete::Tags(tags) => string(&tags.join(", ")),
@@ -681,6 +691,21 @@ mod tests {
     }
 
     #[test]
+    fn search_mode_parses_and_defaults_to_fuzzy() {
+        assert_eq!(
+            parse("search_mode = \"substring\"\n").search_mode,
+            Some(SearchMode::Substring)
+        );
+        assert_eq!(
+            parse("search_mode = fuzzy\n").search_mode,
+            Some(SearchMode::Fuzzy)
+        );
+        assert_eq!(parse("search_mode = regex\n").search_mode, None);
+        let prefs = crate::app::Prefs::from_config(Config::default());
+        assert_eq!(prefs.search_mode, SearchMode::Fuzzy);
+    }
+
+    #[test]
     fn color_mode_parses_and_rejects_unknown() {
         assert_eq!(
             parse("color_mode = 256\n").color_mode,
@@ -735,6 +760,7 @@ mod tests {
             search_parent_dirs: Some(true),
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
+            search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Ansi256),
@@ -1066,6 +1092,7 @@ mod tests {
             search_parent_dirs: Some(true),
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
+            search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Truecolor),
@@ -1116,6 +1143,7 @@ search_parent_dirs = true
 color_mode = 256
 date_format = '%d.%m.%Y'
 relative_dates = true
+search_mode = "substring"
 link = { github = "https://github.com/o/r/issues/{}" }
 future_option = { nested = [1, 2] }
 
@@ -1146,6 +1174,7 @@ weekly = "report" # trailing comment
         assert_eq!(c.color_mode, Some(ColorMode::Ansi256));
         assert_eq!(c.date_format.as_deref(), Some("%d.%m.%Y"));
         assert_eq!(c.relative_dates, Some(true));
+        assert_eq!(c.search_mode, Some(SearchMode::Substring));
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(
             c.link_templates,
@@ -1177,6 +1206,7 @@ weekly = "report" # trailing comment
             "hook.before_mutation = /opt/tuxedo/guard",
             "date_format = %d.%m.%Y",
             "relative_dates = yes",
+            "search_mode = substring",
         ] {
             assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
         }
@@ -1220,6 +1250,10 @@ weekly = "report" # trailing comment
             Some("%d.%m.%Y")
         );
         assert_eq!(parse("relative_dates = yes\n").relative_dates, Some(true));
+        assert_eq!(
+            parse("search_mode = substring\n").search_mode,
+            Some(SearchMode::Substring)
+        );
         // One bare value sends the whole file through the legacy reader;
         // its valid lines still load.
         let c = parse("show_left = false\ntheme = Muted Slate\n");
@@ -1247,6 +1281,7 @@ search_parent_dirs = true
 color_mode = 256
 date_format = %a %b %e
 relative_dates = on
+search_mode = substring
 ";
         fs::write(&path, legacy).expect("write legacy");
         let loaded = Config::load_from(&path);
@@ -1256,6 +1291,7 @@ relative_dates = on
         assert_eq!(loaded.color_mode, Some(ColorMode::Ansi256));
         assert_eq!(loaded.date_format.as_deref(), Some("%a %b %e"));
         assert_eq!(loaded.relative_dates, Some(true));
+        assert_eq!(loaded.search_mode, Some(SearchMode::Substring));
         assert_eq!(
             loaded.hooks.before_mutation,
             Some(PathBuf::from("/opt/tuxedo/guard"))
@@ -1272,6 +1308,7 @@ relative_dates = on
         assert!(body.contains("color_mode = \"256\"\n"), "{body}");
         assert!(body.contains("date_format = \"%a %b %e\"\n"), "{body}");
         assert!(body.contains("relative_dates = true\n"), "{body}");
+        assert!(body.contains("search_mode = \"substring\"\n"), "{body}");
         assert!(
             body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
             "{body}"

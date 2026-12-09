@@ -24,10 +24,10 @@ expression: buffer_to_text(&buf)
  BEHAVIOR                                                                                           
    default sort                priority (S to cycle)                                                
    group by                    follow sort (fg to choose)                                           
+   search mode                 fuzzy (config: search_mode)                                          
                                                                                                     
  KEYBINDINGS                                                                                        
                                press ? for the full list                                            
-                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

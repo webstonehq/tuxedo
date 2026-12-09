@@ -105,6 +105,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             selected: false,
             show_line_num: app.prefs.layout.line_num,
             match_term: None,
+            search_mode: app.prefs.search_mode,
             today: app.today(),
             now: app.now_time(),
             hidden_keys: &app.prefs.hidden_keys,

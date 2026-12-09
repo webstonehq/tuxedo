@@ -4,6 +4,7 @@ use std::path::Path;
 use super::types::{Density, GroupBy, Sort};
 use crate::app::WeekStart;
 use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT};
+use crate::search::SearchMode;
 use crate::theme::{self, Theme};
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,9 @@ pub struct Prefs {
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
     pub priority_presets: Vec<char>,
+    /// How `/` search, saved filters and their counts match free text.
+    /// Config-only; see `Config::search_mode`.
+    pub search_mode: SearchMode,
     /// Validated `date_format`; `None` displays ISO dates as stored.
     /// Config-only; see `Config::date_format`.
     pub date_format: Option<String>,
@@ -115,6 +119,7 @@ impl Prefs {
             } else {
                 cfg.priorities
             },
+            search_mode: cfg.search_mode.unwrap_or_default(),
             date_format,
             date_format_error,
         }

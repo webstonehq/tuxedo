@@ -131,6 +131,11 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// Whether rewriting an existing task (edit, priority, tags,
+    /// reschedule, complete, …) stamps it with `updated:<today>`. Creation
+    /// and archive moves never do. Defaults to `false`. Serialized as
+    /// `track_updated = true`.
+    pub track_updated: Option<bool>,
     /// How bracket status markers (`[ ]`, `[x]`, `[!]`, ...) in task text are
     /// colored. `None` means off. Serialized as `status_markers = "fg"`.
     pub status_markers: Option<StatusMarkers>,
@@ -421,6 +426,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "filter_order" => c.filter_order = v.parse().ok(),
         "filter_sections" => c.filter_sections = FilterSection::parse_list(v),
         "status_markers" => c.status_markers = v.parse().ok(),
+        "track_updated" => c.track_updated = parse_bool(v),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -503,6 +509,7 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         ("show_future", c.show_future),
         ("show_blocked", c.show_blocked),
         ("relative_dates", c.relative_dates),
+        ("track_updated", c.track_updated),
     ] {
         set(root, key, v.map(Value::from));
     }
@@ -753,6 +760,12 @@ mod tests {
     }
 
     #[test]
+    fn track_updated_key_parses_and_defaults_off() {
+        assert_eq!(parse("track_updated = true\n").track_updated, Some(true));
+        assert_eq!(parse("").track_updated, None);
+    }
+
+    #[test]
     fn search_mode_parses_and_defaults_to_fuzzy() {
         assert_eq!(
             parse("search_mode = \"substring\"\n").search_mode,
@@ -824,6 +837,7 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            track_updated: Some(true),
             status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Alpha),
             filter_sections: vec![
@@ -1198,6 +1212,7 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            track_updated: Some(false),
             status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Count),
             filter_sections: Vec::new(),
@@ -1254,6 +1269,7 @@ search_mode = "substring"
 filter_order = "alpha"
 filter_sections = ["saved", "projects"]
 status_markers = "bg"
+track_updated = true
 link = { github = "https://github.com/o/r/issues/{}" }
 future_option = { nested = [1, 2] }
 
@@ -1295,6 +1311,7 @@ weekly = "report" # trailing comment
             ]
         );
         assert_eq!(c.status_markers, Some(StatusMarkers::Bg));
+        assert_eq!(c.track_updated, Some(true));
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(
             c.link_templates,
@@ -1330,6 +1347,7 @@ weekly = "report" # trailing comment
             "filter_order = alpha",
             "filter_sections = saved, projects",
             "status_markers = fg",
+            "track_updated = on",
         ] {
             assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
         }
@@ -1393,6 +1411,7 @@ weekly = "report" # trailing comment
             parse("status_markers = fg\n").status_markers,
             Some(StatusMarkers::Fg)
         );
+        assert_eq!(parse("track_updated = on\n").track_updated, Some(true));
         // One bare value sends the whole file through the legacy reader;
         // its valid lines still load.
         let c = parse("show_left = false\ntheme = Muted Slate\n");
@@ -1424,6 +1443,7 @@ search_mode = substring
 filter_order = alpha
 filter_sections = contexts, saved
 status_markers = fg
+track_updated = yes
 ";
         fs::write(&path, legacy).expect("write legacy");
         let loaded = Config::load_from(&path);
@@ -1444,6 +1464,7 @@ status_markers = fg
             ]
         );
         assert_eq!(loaded.status_markers, Some(StatusMarkers::Fg));
+        assert_eq!(loaded.track_updated, Some(true));
         assert_eq!(
             loaded.hooks.before_mutation,
             Some(PathBuf::from("/opt/tuxedo/guard"))
@@ -1467,6 +1488,7 @@ status_markers = fg
             "{body}"
         );
         assert!(body.contains("status_markers = \"fg\"\n"), "{body}");
+        assert!(body.contains("track_updated = true\n"), "{body}");
         assert!(
             body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
             "{body}"

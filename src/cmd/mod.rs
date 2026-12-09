@@ -106,6 +106,7 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
     let mut store = Store::open_sync_with_done(path, done, body, today);
     if is_mutating_command(&cmd) {
         store.set_hooks(cfg.hooks);
+        store.set_track_updated(cfg.track_updated.unwrap_or(false));
     }
 
     let json = args.json;

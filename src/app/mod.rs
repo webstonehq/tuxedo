@@ -250,6 +250,7 @@ impl App {
         // Read saved filters before `cfg` is moved into `Prefs::from_config`.
         let note_dir = note::notes_dir_from_config(cfg.notes_dir.as_deref());
         store.set_hooks(cfg.hooks.clone());
+        store.set_track_updated(cfg.track_updated.unwrap_or(false));
         let saved_filters = cfg
             .filters
             .iter()
@@ -321,8 +322,10 @@ impl App {
     pub fn open_file(&mut self, file_path: PathBuf, done_path: PathBuf, body: String) {
         let today = self.store.today().to_string();
         let hooks = self.store.hooks();
+        let track_updated = self.store.track_updated();
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
         self.store.set_hooks(hooks);
+        self.store.set_track_updated(track_updated);
         self.file_path = file_path;
         self.cursor = 0;
         self.recompute_visible();
@@ -870,6 +873,8 @@ impl App {
     /// layout changes take effect immediately.
     pub fn reload_config(&mut self, new_cfg: Config) {
         self.store.set_hooks(new_cfg.hooks.clone());
+        self.store
+            .set_track_updated(new_cfg.track_updated.unwrap_or(false));
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters

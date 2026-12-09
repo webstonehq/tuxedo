@@ -5,24 +5,24 @@ expression: buffer_to_text(&buf)
  FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  15 tas DETAIL                           
                                                                                                     
  SAVED                     (2)  PRIORITY A  ────────────────────── priority  (A)                    
-   errands           4      1 ▸ (A) Finish Q2 board deck +work @la created   2026-05-01             
-                            2   (A) Call dentist to reschedule cle due       2026-05-06  today      
+   errands           4      1 ▸ (A) Finish Q2 board deck +work @l… created   2026-05-01             
+                            2   (A) Call dentist to reschedule cl… due       2026-05-06  today      
  CONTEXTS                  (3)  PRIORITY B  ────────────────────── projects  +work                  
-   @errands          4      3   (B) Review pull requests for auth  contexts  @laptop                
-   @home             4      4   (B) Renew passport before summer t                                  
-   @laptop           4      5   (B) Draft hiring rubric for senior RAW                              
+   @errands          4      3   (B) Review pull requests for auth… contexts  @laptop                
+   @home             4      4   (B) Renew passport before summer …                                  
+   @laptop           4      5   (B) Draft hiring rubric for senio… RAW                              
    @phone            3     (2)  PRIORITY C  ──────────────────────                                  
-                            6   (C) Pay quarterly estimated taxes  (A) 2026-05-01 Finish Q2 board   
- PROJECTS                   7   (C) Order new running shoes +healt deck +work @laptop               
+                            6   (C) Pay quarterly estimated taxes… (A) 2026-05-01 Finish Q2 board   
+ PROJECTS                   7   (C) Order new running shoes +heal… deck +work @laptop               
    +finance          2     (8)  NO PRIORITY  ───────────────────── due:2026-05-06                   
-   +health           3      8       Migrate analytics to new pipel                                  
-   +home             1      9       Pay rent due:2026-05-15 rec:+1                                  
+   +health           3      8       Migrate analytics to new pipe…                                  
+   +home             1      9       Pay rent due:2026-05-15 rec:+…                                  
    +learning         1     10       Pick up dry cleaning @errands                                   
-   +personal         1     11       Schedule annual physical @phon                                  
-   +travel           1     12       Read "Designing Data-Intensive                                  
-   +work             4     13       Send thank-you note to mentor                                   
-                           14       Plan Saturday hike with K. @ph                                  
-                           15       Replace bathroom faucet washer                                  
+   +personal         1     11       Schedule annual physical @pho…                                  
+   +travel           1     12       Read "Designing Data-Intensiv…                                  
+   +work             4     13       Send thank-you note to mentor…                                  
+                           14       Plan Saturday hike with K. @p…                                  
+                           15       Replace bathroom faucet washe…                                  
                                                                                                     
                                                                                                     
                                                                                                     

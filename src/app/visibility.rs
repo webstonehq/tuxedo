@@ -189,7 +189,7 @@ impl App {
                 match grouping {
                     GroupBy::Priority => GroupKey::ListPriority(tasks[i].priority),
                     GroupBy::Due => {
-                        GroupKey::ListDue(filter::due_bucket(&tasks[i], today, &self.week_start))
+                        GroupKey::ListDue(filter::due_bucket(&tasks[i], today, &self.prefs.week_start))
                     }
                     _ => GroupKey::None,
                 }

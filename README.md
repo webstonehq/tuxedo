@@ -12,6 +12,7 @@ brew install tuxedo
 [![Release](https://img.shields.io/github/v/release/webstonehq/tuxedo?logo=github)](https://github.com/webstonehq/tuxedo/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-2024-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![tuxedo on The Terminal Index](https://cli.masoko.net/badge/tuxedo.svg)](https://cli.masoko.net/tools/tuxedo/)
 
 ![tuxedo demo](docs/demo.gif)
 
@@ -115,6 +116,30 @@ another theme is skipped with a warning at startup.
 | `done` | completed tasks |
 | `selected` | selected-row background (visual mode) and the active filter |
 | `matched` | search-match highlight |
+
+**Per-element overrides** (optional). Each base field above colors many UI
+elements at once. To recolor a single element, add its dotted key; any
+element you leave out keeps falling back to the base field shown.
+
+| Element key | Colors | Falls back to |
+| --- | --- | --- |
+| `autocomplete.bg` / `autocomplete.fg` | completion popup row | `panel` / `fg` |
+| `autocomplete.sel_bg` / `autocomplete.sel_fg` | selected completion row | `accent` / `bg` |
+| `autocomplete.sigil_sel` | `+`/`@` on the selected completion row | `autocomplete.sel_fg` |
+| `mode.normal_bg` `mode.insert_bg` `mode.search_bg` `mode.visual_bg` | mode chip in that mode | `mode_bg` |
+| `dialog.title` / `dialog.border` | title / border of dialogs and overlays (task editor, command palette, themes, help, share, welcome) | `accent` / `border` |
+| `dialog.prompt` | `›` prompt in the task editor | `accent` |
+| `filters.projects_heading` / `filters.contexts_heading` | filter panel headings | `project` / `context` |
+| `filters.saved_heading` / `filters.saved` | SAVED heading / saved filter names | `accent` |
+| `filters.marker` | `▸` on the active filter | `accent` |
+| `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
+| `header.sort` | `sort:` label | `accent` |
+| `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+
+```toml
+mode.insert_bg = "#b26fc1"
+autocomplete.sigil_sel = "#262626"
+```
 
 </details>
 
@@ -298,13 +323,11 @@ begin_prompt_project = "+"
 
 # Filtering, sort, view
 begin_search        = "/"
-arm_f               = "f"        # leader for the fp / fc / ff / fs / fg chords
+arm_f               = "f"        # leader for the fp / fc / ff / fs chords
 pick_project        = "fp"
 pick_context        = "fc"
 pick_saved_filter   = "ff"
 save_current_filter = "fs"
-pick_grouping       = "fg"
-toggle_group        = "Enter"
 cycle_sort          = "S"
 toggle_visual       = "v"
 toggle_selected     = "space"
@@ -332,15 +355,17 @@ escape_stack         = "Esc"
 quit                 = "q"
 ```
 
-Custom bindings take precedence over defaults, including chord prefixes and
-second keys. Help and command-palette labels show reachable bindings and
-aliases. Help and inline-editor controls use fixed bindings.
-
-Action names are snake_case, matching the command palette where possible:
-`toggle_complete`, `pick_project`, `open_theme_picker`, and so on. Key names
-can be single characters, two-key chords like `ZZ`, modifier forms like
-`Ctrl-n` / `Alt-x`, named keys like `Esc`, `Enter`, `Tab`, arrows,
-`Page-Up`, `Page-Down`, or `F1` through `F24`.
+Custom bindings are checked before the defaults. The default bindings remain
+available unless the same key or two-key chord is bound to another action in
+the file. A custom single key also shadows a default chord that starts or ends
+with it, and a custom two-key chord shadows the default single key it starts
+with. The help overlay (`?`), the command palette, the status-bar hints and the
+empty-list hints show the keys that actually fire, including your aliases. A
+bare `+` or `-` is a valid key. Action names are snake_case, matching the
+names in the command palette where possible: `toggle_complete`, `pick_project`,
+`open_theme_picker`, and so on. Key names can be single characters, two-key
+chords like `ZZ`, modifier forms like `Ctrl-n` / `Alt-x`, named keys like
+`Esc`, `Enter`, `Tab`, arrows, `Page-Up`, `Page-Down`, or `F1` through `F24`.
 
 ### Recurrence builder keys
 
@@ -366,10 +391,10 @@ chord here is ignored rather than bound to a key that could never fire.
 
 | Key | Action |
 | --- | --- |
-| `j` / `↓` | next task or group header |
-| `k` / `↑` | previous task or group header |
-| `gg` | first row |
-| `G` | last row |
+| `j` / `↓` | next task |
+| `k` / `↑` | previous task |
+| `gg` | first task |
+| `G` | last task |
 | `Ctrl-d` / `Ctrl-u` | half-page down / up |
 
 ### Editing
@@ -390,18 +415,16 @@ chord here is ignored rather than bound to a key that could never fire.
 | `u` | undo (50 levels) |
 
 Movement preserves the active sort: priority mode requires matching priority
-and due date, due mode requires matching due date, and file mode allows
-movement within the current group (or the whole flat list). Visual selections
-move in one undoable operation and must be fully visible within one group and
-sort tie.
+and due date, due mode requires matching due date and priority, and file mode
+allows unrestricted movement. Visual selections move in one undoable operation and
+must be fully visible within one sort tie.
 
 ### Edit dialog
 
-The edit dialog uses Vim-style modal editing, with the profile and mode in
-its title. Press `i` to edit in **Insert mode**, or `e` for **Normal mode**.
-The add prompt (`n`) starts in Insert mode. Long drafts scroll to keep the
-cursor visible; mode and save/cancel controls also work with the status bar
-hidden.
+The edit dialog uses vim-style modal editing. Press `i` to edit the current task
+starting in **Insert mode** — start typing immediately. Press `e` to start in
+**Normal mode** so you can navigate before changing anything. The add prompt
+(`n`) also opens directly in Insert mode.
 
 The modal keys below apply in Normal mode:
 
@@ -426,14 +449,12 @@ The modal keys below apply in Normal mode:
 
 | Key | Action |
 | --- | --- |
-| `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)) |
+| `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
 | `fp` | filter by project (`j` / `k` cycles, `Esc` clears) |
 | `fc` | filter by context (`j` / `k` cycles, `Esc` clears) |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
 | `S` | cycle sort: priority → due → file order |
-| `fg` | choose [grouping](#grouping-tasks) (`j` / `k`, `Enter` keeps, `Esc` cancels) |
-| `Enter` on a group header | collapse / expand its tasks |
 | `v` | enter visual / multi-select; `space` toggles a row |
 | `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
@@ -443,16 +464,6 @@ The modal keys below apply in Normal mode:
 | `H` | toggle showing done tasks in the main list |
 | `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
 | `O` | create the current task's note if needed, then open it |
-
-Enter on a header toggles `[-]` expanded / `[+]` collapsed; counts include
-collapsed tasks. Headers remain navigable when every group is collapsed.
-Collapsing clears only selections it hides and reports the count; expansion
-does not restore them. Collapse resets on restart or a grouping change, but
-survives sort changes within the same effective grouping. Task actions on a
-header show a notice. Bulk actions reject selections hidden by filters.
-
-Selected tasks are checked and counted. Search input, selection counts,
-pending chords and notices remain visible with the status bar hidden.
 
 While a `+project` or `@context` filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
@@ -478,10 +489,7 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | `,` | settings overlay |
 | `q` | quit |
 
-In help, scroll with `j` / `k`, arrows or Page Up / Page Down; close with
-`Esc`, `?` or `q`.
-
-Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`, `fg`) show
+Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`) show
 a `g…` / `d…` / `y…` / `f…` indicator in the status-bar mode chip while the
 leader is armed; the window is 600 ms.
 
@@ -616,9 +624,9 @@ if a producer must be serialized with the TUI drain.
 ## Configuration
 
 Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling
-theme, density, sort or grouping, and toggling sidebars / line-numbers /
-done-visibility all update the file. Unknown keys are ignored, so older
-binaries don't break on newer files.
+theme, density, or sort, and toggling sidebars / line-numbers / done-visibility
+all update the file. Unknown keys are ignored, so older binaries don't break
+on newer files.
 
 **Hot-reload.** Edits to `config.toml` are picked up while the TUI is running —
 change the theme, density, sort, layout, saved filters, or any other field and
@@ -644,7 +652,7 @@ small Markdown template and appends the generated `note:<path>` token to the
 task; `o` only opens an existing linked note.
 
 ```toml
-notes_dir = ~/notes
+notes_dir = "~/notes"
 ```
 
 ### Recurrence builder
@@ -665,23 +673,6 @@ complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
 
-### Grouping tasks
-
-Choose with `fg`, settings or the command palette. The saved `group_by` setting
-controls sections; `sort` orders tasks within them.
-
-| Value | Sections |
-| --- | --- |
-| `auto` (default) | Follow sort: priority or due sections; flat under file sort |
-| `none` | Flat list |
-| `priority` | A–Z, then NO PRIORITY |
-| `due` | OVERDUE, TODAY, THIS WEEK, NEXT WEEK, LATER, NO DUE DATE |
-
-For example, `group_by = priority` with `sort = due` keeps priority sections
-and orders each by deadline. Grouped completed tasks appear only in DONE when
-shown. Due buckets use `week_start`. Grouping leaves task files and CLI
-ordering unchanged.
-
 ### Hiding `key:value` tags
 
 Some `key:value` extensions are for machines, not eyes — e.g. a `uid:` you
@@ -689,7 +680,7 @@ sync against. Add a comma-separated `hide_keys` line to `config.toml` and
 those keys' tokens are dropped from the task rows (list and archive views):
 
 ```toml
-hide_keys = uid, sync
+hide_keys = "uid, sync"
 ```
 
 Matching is case-insensitive. Hiding is purely visual — the tags stay on

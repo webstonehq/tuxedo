@@ -111,8 +111,6 @@ pub struct App {
     pub chord: Chord,
     /// Bindings shared by input dispatch and action guidance.
     pub keybinds: crate::keybinds::KeyBindings,
-    /// Help viewport, clamped by rendering after terminal resizes.
-    pub help_scroll: Cell<u16>,
     pub file_path: PathBuf,
     /// Config path set by the binary, shared by preference saves, reloads and
     /// the settings display. `None` uses the XDG default for preference saves.
@@ -165,7 +163,6 @@ pub struct App {
     /// Theme index captured when the theme picker opened, so cancel
     /// can restore it.
     theme_pick_orig: usize,
-    pub week_start: WeekStart,
 }
 
 impl App {
@@ -211,7 +208,6 @@ impl App {
             flash_state: Flash::default(),
             chord: Chord::default(),
             keybinds: crate::keybinds::KeyBindings::default(),
-            help_scroll: Cell::new(0),
             file_path,
             config_path: None,
             should_quit: false,
@@ -233,9 +229,7 @@ impl App {
             notes_dir: note_dir,
             pending_editor_path: None,
             theme_pick_orig: 0,
-            week_start: WeekStart::Sunday,
         };
-        app.week_start = app.prefs.week_start;
         app.recompute_visible();
         if let Some(row) = app
             .display_rows
@@ -673,7 +667,6 @@ impl App {
                 query: query.clone(),
             })
             .collect();
-        self.week_start = new_cfg.week_start.unwrap_or(WeekStart::Sunday);
         self.recompute_visible();
     }
 

@@ -20,6 +20,13 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::action::{Action, RecAction};
 use crate::app::Chord;
 
+/// The built-in quit keys: `q` and `Ctrl-c`. Overlays that close or quit on
+/// these share this check with the task-list resolver.
+pub fn is_exit_key(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('q')
+        || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedKey {
     Action(Action),
@@ -141,9 +148,7 @@ impl KeyBindings {
             None => {}
         }
 
-        if key.code == KeyCode::Char('q')
-            || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)
-        {
+        if is_exit_key(key) {
             return Some(Action::Quit);
         }
 

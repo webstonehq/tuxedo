@@ -232,10 +232,25 @@ pub fn serialize(tasks: &[Task]) -> String {
 }
 
 /// Atomically write `body` to `path` (write to .tmp sibling, rename).
+/// If `path` is a symlink, resolves it to its real target first, so the
+/// write stays atomic while preserving the link.
 pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let target = if path.is_symlink() {
+        match std::fs::canonicalize(path) {
+            Ok(target) => target,
+            // Dangling link: the target doesn't exist yet, so there's nothing
+            // to replace atomically. Write through the link to create it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return std::fs::write(path, body);
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let tmp = target.with_extension("tmp");
     std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)?;
+    std::fs::rename(&tmp, target)?;
     Ok(())
 }
 
@@ -519,6 +534,50 @@ fn is_meta_token(tok: &str) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn symlink_scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tuxedo-symlink-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_symlink_and_updates_target() {
+        let dir = symlink_scratch("live");
+        let target = dir.join("real.txt");
+        let link = dir.join("todo.txt");
+        std::fs::write(&target, "old\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_atomic(&link, "new\n").unwrap();
+
+        assert!(link.is_symlink(), "link must survive the write");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        assert!(
+            !dir.join("real.tmp").exists(),
+            "tmp file must be renamed away"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_through_dangling_symlink_creates_target() {
+        let dir = symlink_scratch("dangling");
+        let target = dir.join("real.txt");
+        let link = dir.join("done.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_atomic(&link, "x done\n").unwrap();
+
+        assert!(link.is_symlink(), "link must survive the write");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "x done\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parse_line_empty_returns_err() {

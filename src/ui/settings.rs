@@ -90,6 +90,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 keys(Action::ToggleLineNum)
             )),
         ),
+        ("  task count", Some(on(app.prefs.layout.task_count).into())),
         ("  status bar", Some(on(app.prefs.layout.status_bar).into())),
         (
             "  filter sidebar",

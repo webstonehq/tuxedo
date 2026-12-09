@@ -135,7 +135,7 @@ fn explicit_due_group_order_uses_effective_week_start() {
     app.prefs.group_by = GroupBy::Due;
     app.prefs.sort = Sort::File;
     app.prefs.show_done = true;
-    app.week_start = WeekStart::Sunday;
+    app.prefs.week_start = WeekStart::Sunday;
     app.recompute_visible();
     assert_eq!(app.visible_indices(), &[5, 4, 3, 2, 1, 0, 6]);
     let headers: Vec<_> = app

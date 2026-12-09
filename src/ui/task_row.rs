@@ -1,10 +1,10 @@
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::link;
 use crate::search::{SearchMode, match_ci};
-use crate::theme::Theme;
-use crate::todo::{Task, body_after_priority};
+use crate::theme::{Ink, InkStyle, Theme};
+use crate::todo::{Task, body_after_priority, split_due};
 
 #[derive(Clone, Copy, Default)]
 pub struct RowOpts<'a> {
@@ -18,12 +18,19 @@ pub struct RowOpts<'a> {
     /// How `match_term` is matched for highlighting; see `Prefs::search_mode`.
     pub search_mode: SearchMode,
     pub today: &'a str,
+    /// Wall-clock `HH:MM`; a timed `due:` today turns overdue once this is
+    /// past its time.
+    pub now: &'a str,
     /// `key:value` tokens whose key is in this list are omitted from the
     /// rendered body. Empty (the common case) means render everything,
     /// byte-for-byte as before.
     pub hidden_keys: &'a [String],
     /// True when an undone task carries a `p:` pointing at this task's `id:`.
     pub blocked: bool,
+    /// Render `due:`/`t:` dates as relative labels (see `relative_date_label`).
+    pub relative_dates: bool,
+    /// Validated `date_format` for the `due:` token; `None` shows it as stored.
+    pub date_format: Option<&'a str>,
 }
 
 pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<'a> {
@@ -34,7 +41,7 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         let num_color = if opts.cursor { theme.fg } else { theme.dim };
         spans.push(Span::styled(
             format!("{:>3} ", opts.idx_label + 1),
-            Style::default().fg(num_color),
+            Style::default().ink(num_color),
         ));
     }
     if opts.multi_mode {
@@ -44,7 +51,7 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         } else {
             theme.dim
         };
-        spans.push(Span::styled(mark, Style::default().fg(c)));
+        spans.push(Span::styled(mark, Style::default().ink(c)));
     }
 
     // status glyph + priority box
@@ -61,19 +68,19 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     } else {
         theme.list_cursor_marker()
     };
-    let mut glyph_style = Style::default().fg(glyph_color);
+    let mut glyph_style = Style::default().ink(glyph_color);
     if opts.cursor {
         glyph_style = glyph_style.add_modifier(Modifier::BOLD);
     }
     spans.push(Span::styled(glyph, glyph_style));
 
     if task.done {
-        spans.push(Span::styled("    ", Style::default().fg(theme.done)));
+        spans.push(Span::styled("    ", Style::default().ink(theme.done)));
     } else if let Some(p) = task.priority {
         spans.push(Span::styled(
             format!("({}) ", p),
             Style::default()
-                .fg(theme.priority_color(p))
+                .ink(theme.priority_color(p))
                 .add_modifier(Modifier::BOLD),
         ));
     } else {
@@ -141,12 +148,23 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     }
     let line_style = if opts.cursor {
         // handles the background highligh and serves as a fallback.
-        Style::default().bg(theme.cursor).fg(theme.fg)
+        Style::default()
+            .bg(theme.cursor.color)
+            .ink(theme.list_cursor_fg())
     } else if opts.selected {
-        Style::default().bg(theme.selected).fg(theme.fg)
+        Style::default().bg(theme.selected.color).ink(theme.fg)
     } else {
         Style::default()
     };
+    // An explicit `list.cursor_fg` wins over every token color on the cursor
+    // row, so no palette color can blend into the cursor background.
+    if opts.cursor
+        && let Some(fg) = theme.el.list_cursor_fg
+    {
+        for span in &mut spans {
+            span.style = span.style.ink(fg);
+        }
+    }
     Line::from(spans).style(line_style.add_modifier(if opts.blocked {
         Modifier::DIM
     } else {
@@ -164,13 +182,31 @@ fn push_token_spans<'a>(
     theme: &Theme,
 ) {
     if let Some(c) = sigil_token_color(token, task, theme) {
-        spans.push(Span::styled(token, Style::default().fg(c)));
+        spans.push(Span::styled(token, Style::default().ink(c)));
         return;
     }
     if let Some(rest) = token.strip_prefix("due:") {
+        let style = due_token_style(task.done, rest, opts.today, opts.now, theme);
+        let (date, time) = split_due(rest);
+        let shown = format_due(
+            date,
+            time,
+            opts.today,
+            opts.relative_dates,
+            opts.date_format,
+        );
+        match shown {
+            Some(s) => spans.push(Span::styled(format!("due:{s}"), style)),
+            None => spans.push(Span::styled(token, style)),
+        }
+        return;
+    }
+    if let Some(rest) = token.strip_prefix("t:")
+        && let Some(label) = relative_token(opts, rest)
+    {
         spans.push(Span::styled(
-            token,
-            due_token_style(task.done, rest, opts.today, theme),
+            format!("t:{label}"),
+            Style::default().ink(theme.dim),
         ));
         return;
     }
@@ -191,7 +227,7 @@ fn push_token_spans<'a>(
         && k.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        spans.push(Span::styled(token, Style::default().fg(theme.dim)));
+        spans.push(Span::styled(token, Style::default().ink(theme.dim)));
         return;
     }
 
@@ -200,12 +236,12 @@ fn push_token_spans<'a>(
     let base_color = if task.done && !opts.cursor {
         theme.done
     } else {
-        theme.fg
+        overdue_text(task, opts.today, opts.now, theme).unwrap_or(theme.fg)
     };
-    let base_style = apply_dim(Style::default().fg(base_color), task.done);
+    let base_style = apply_dim(Style::default().ink(base_color), task.done);
     let hl_style = Style::default()
-        .fg(theme.bg)
-        .bg(theme.matched)
+        .ink(theme.bg)
+        .bg(theme.matched.color)
         .add_modifier(Modifier::BOLD);
 
     let token_end = token_offset_in_body + token.len();
@@ -258,7 +294,7 @@ fn is_hidden_kv(token: &str, hidden_keys: &[String]) -> bool {
 pub(crate) fn url_token_style(task_done: bool, theme: &Theme) -> Style {
     let color = if task_done { theme.done } else { theme.accent };
     let mut style = Style::default()
-        .fg(color)
+        .ink(color)
         .add_modifier(Modifier::UNDERLINED);
     if task_done {
         style = style.add_modifier(Modifier::DIM);
@@ -266,7 +302,7 @@ pub(crate) fn url_token_style(task_done: bool, theme: &Theme) -> Style {
     style
 }
 
-fn sigil_token_color(token: &str, task: &Task, theme: &Theme) -> Option<Color> {
+fn sigil_token_color(token: &str, task: &Task, theme: &Theme) -> Option<Ink> {
     if !token.starts_with('+') && !token.starts_with('@') {
         return None;
     }
@@ -278,6 +314,14 @@ fn sigil_token_color(token: &str, task: &Task, theme: &Theme) -> Option<Color> {
     } else {
         Some(theme.context)
     }
+}
+
+/// The theme's `list.overdue_text` ink when `task` is open and overdue;
+/// `None` keeps the default body color.
+fn overdue_text(task: &Task, today: &str, now: &str, theme: &Theme) -> Option<Ink> {
+    let ink = theme.el.list_overdue_text?;
+    let due = crate::todo::join_due(task.due.as_deref()?, task.due_time.as_deref());
+    (!task.done && matches!(due_status(&due, today, now), DueStatus::Overdue)).then_some(ink)
 }
 
 fn apply_dim(style: Style, dim: bool) -> Style {
@@ -297,12 +341,16 @@ enum DueStatus {
     None,
 }
 
-fn due_status(due: &str, today: &str) -> DueStatus {
+/// Status of a raw `due:` value (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`)
+/// against `today` and the wall-clock `now` (`HH:MM`).
+fn due_status(due: &str, today: &str, now: &str) -> DueStatus {
+    let (due, time) = split_due(due);
     if due.len() != 10 || today.len() != 10 {
         return DueStatus::None;
     }
     match due.cmp(today) {
         std::cmp::Ordering::Less => DueStatus::Overdue,
+        std::cmp::Ordering::Equal if time.is_some_and(|t| now > t) => DueStatus::Overdue,
         std::cmp::Ordering::Equal => DueStatus::Today,
         std::cmp::Ordering::Greater => {
             // within 2 days?
@@ -330,8 +378,14 @@ fn day_diff(a: &str, b: &str) -> Option<i64> {
     Some(da.signed_duration_since(db).num_days())
 }
 
-pub(crate) fn due_token_style(task_done: bool, due: &str, today: &str, theme: &Theme) -> Style {
-    let status = due_status(due, today);
+pub(crate) fn due_token_style(
+    task_done: bool,
+    due: &str,
+    today: &str,
+    now: &str,
+    theme: &Theme,
+) -> Style {
+    let status = due_status(due, today, now);
     let c = if task_done {
         theme.done
     } else {
@@ -342,33 +396,83 @@ pub(crate) fn due_token_style(task_done: bool, due: &str, today: &str, theme: &T
             DueStatus::Later | DueStatus::None => theme.dim,
         }
     };
-    let mut style = Style::default().fg(c);
+    let mut style = Style::default().ink(c);
     if matches!(status, DueStatus::Overdue | DueStatus::Today) {
         style = style.add_modifier(Modifier::BOLD);
     }
     style
 }
 
-pub fn due_label(due: &str, today: &str) -> String {
-    if let Some(d) = day_diff(due, today) {
-        if d < 0 {
-            return if d == -1 {
-                "overdue 1d".into()
-            } else {
-                format!("overdue {}d", -d)
-            };
-        }
-        if d == 0 {
-            return "today".into();
-        }
-        if d == 1 {
-            return "tomorrow".into();
-        }
-        if d < 7 {
-            return format!("in {}d", d);
-        }
+/// Short countdown for the detail pane's due row (`overdue 3d`, `today`,
+/// `tomorrow`, `in 4d`). A timed due today reads `overdue` once `now` is
+/// past its time. `None` a week or more out, or for a malformed date, where
+/// the date shown beside it already says enough.
+pub fn due_label(due: &str, time: Option<&str>, today: &str, now: &str) -> Option<String> {
+    let d = day_diff(due, today)?;
+    Some(match d {
+        -1 => "overdue 1d".into(),
+        _ if d < 0 => format!("overdue {}d", -d),
+        0 if time.is_some_and(|t| now > t) => "overdue".into(),
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        _ if d < 7 => format!("in {d}d"),
+        _ => return None,
+    })
+}
+
+/// Relative label for a `YYYY-MM-DD` date when `opts.relative_dates` is on.
+fn relative_token(opts: RowOpts<'_>, date: &str) -> Option<String> {
+    if opts.relative_dates {
+        relative_date_label(date, opts.today)
+    } else {
+        None
     }
-    due.to_string()
+}
+
+/// A due date (and optional `HH:MM` time) as shown on screen: the relative
+/// label inside its window when `relative` is on, otherwise the date in
+/// `date_format`, followed by ` HH:MM` when timed. `None` when neither
+/// applies, so callers can keep the stored text.
+pub fn format_due(
+    date: &str,
+    time: Option<&str>,
+    today: &str,
+    relative: bool,
+    date_format: Option<&str>,
+) -> Option<String> {
+    let shown = relative
+        .then(|| relative_date_label(date, today))
+        .flatten()
+        .or_else(|| match crate::config::display_date(date, date_format) {
+            std::borrow::Cow::Owned(d) => Some(d),
+            std::borrow::Cow::Borrowed(_) => None,
+        })?;
+    Some(match time {
+        Some(t) => format!("{shown} {t}"),
+        None => shown,
+    })
+}
+
+/// Days either side of today that get a relative label; dates further out
+/// keep their absolute form so long-range plans stay unambiguous.
+const RELATIVE_WINDOW_DAYS: i64 = 14;
+
+/// Human label for `date` relative to `today` (both `YYYY-MM-DD`):
+/// `today`, `tomorrow`, `yesterday`, `in Nd`, `Nd ago`. `None` when either
+/// date is malformed or `date` is more than two weeks away.
+pub fn relative_date_label(date: &str, today: &str) -> Option<String> {
+    if date.len() != 10 || today.len() != 10 {
+        return None;
+    }
+    let d = day_diff(date, today)?;
+    Some(match d {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        2..=RELATIVE_WINDOW_DAYS => format!("in {d}d"),
+        _ if (-RELATIVE_WINDOW_DAYS..=-2).contains(&d) => format!("{}d ago", -d),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -377,6 +481,7 @@ mod tests {
     use super::*;
     use crate::theme::MUTED;
     use crate::todo::parse_line;
+    use ratatui::style::Color;
 
     #[test]
     fn build_line_does_not_panic_on_unicode_with_match_term() {
@@ -395,8 +500,11 @@ mod tests {
             match_term: Some("a"),
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
+            date_format: None,
         };
         // Build must not panic; we don't assert on the rendered spans.
         let _ = build_line(&task, opts, &MUTED);
@@ -418,15 +526,18 @@ mod tests {
             match_term: Some("cade"),
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         let highlight_bg = MUTED.matched;
         let highlighted: String = line
             .spans
             .iter()
-            .filter(|s| s.style.bg == Some(highlight_bg))
+            .filter(|s| s.style.bg == Some(highlight_bg.color))
             .map(|s| s.content.as_ref())
             .collect();
         assert_eq!(highlighted, "Cade");
@@ -448,8 +559,11 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: hidden,
             blocked: false,
+            relative_dates: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         line.spans
@@ -517,8 +631,11 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -531,7 +648,7 @@ mod tests {
             "URL span must carry Modifier::UNDERLINED; got {:?}",
             url_span.style,
         );
-        assert_eq!(url_span.style.fg, Some(MUTED.accent));
+        assert_eq!(url_span.style.fg, Some(MUTED.accent.color));
     }
 
     #[test]
@@ -550,8 +667,11 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -561,7 +681,7 @@ mod tests {
             .expect("URL span");
         assert_ne!(
             url_span.style.fg,
-            Some(MUTED.dim),
+            Some(MUTED.dim.color),
             "URL must not pick up the dim key-value color",
         );
     }
@@ -577,6 +697,27 @@ mod tests {
     }
 
     #[test]
+    fn due_token_uses_configured_date_format() {
+        let task = parse_line("Pay rent due:2026-05-15").unwrap();
+        let render = |date_format| {
+            let opts = RowOpts {
+                today: "2026-05-06",
+                date_format,
+                ..RowOpts::default()
+            };
+            build_line(&task, opts, &MUTED)
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        assert!(render(Some("%d.%m.%Y")).ends_with("Pay rent due:15.05.2026"));
+        assert!(render(None).ends_with("Pay rent due:2026-05-15"));
+        // Display-only: the task line itself is untouched.
+        assert_eq!(task.raw, "Pay rent due:2026-05-15");
+    }
+
+    #[test]
     fn blocked_row_is_dimmed() {
         let task = parse_line("Blocked task +project").unwrap();
         let opts = RowOpts {
@@ -589,13 +730,261 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            now: "12:00",
             hidden_keys: &[],
             blocked: true,
+            relative_dates: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         assert!(
             line.style.add_modifier.contains(Modifier::DIM),
             "blocked row line style must carry DIM"
         );
+    }
+
+    #[test]
+    fn timed_due_turns_overdue_once_its_time_passes() {
+        let today = "2026-05-06";
+        let overdue =
+            |due: &str, now: &str| matches!(due_status(due, today, now), DueStatus::Overdue);
+        assert!(!overdue("2026-05-06T14:30", "14:30"));
+        assert!(overdue("2026-05-06T14:30", "14:31"));
+        // Date-only today never goes overdue mid-day.
+        assert!(!overdue("2026-05-06", "23:59"));
+        assert!(overdue("2026-05-05T23:00", "00:00"));
+        assert!(!overdue("2026-05-07T00:00", "23:59"));
+        assert!(matches!(
+            due_status("2026-05-06T14:30", today, "09:00"),
+            DueStatus::Today
+        ));
+        let label = |due, time, now| due_label(due, Some(time), today, now);
+        assert_eq!(
+            label("2026-05-06", "14:30", "15:00").as_deref(),
+            Some("overdue")
+        );
+        assert_eq!(
+            label("2026-05-06", "14:30", "09:00").as_deref(),
+            Some("today")
+        );
+        assert_eq!(
+            label("2026-05-07", "08:00", "09:00").as_deref(),
+            Some("tomorrow")
+        );
+    }
+
+    #[test]
+    fn relative_date_label_boundaries() {
+        let today = "2026-05-06";
+        let l = |d| relative_date_label(d, today);
+        assert_eq!(l("2026-05-06").as_deref(), Some("today"));
+        assert_eq!(l("2026-05-07").as_deref(), Some("tomorrow"));
+        assert_eq!(l("2026-05-05").as_deref(), Some("yesterday"));
+        assert_eq!(l("2026-05-08").as_deref(), Some("in 2d"));
+        assert_eq!(l("2026-05-20").as_deref(), Some("in 14d"));
+        assert_eq!(l("2026-05-21"), None);
+        assert_eq!(l("2026-05-04").as_deref(), Some("2d ago"));
+        assert_eq!(l("2026-04-22").as_deref(), Some("14d ago"));
+        assert_eq!(l("2026-04-21"), None);
+        // Month/year rollover uses calendar days.
+        assert_eq!(
+            relative_date_label("2027-01-01", "2026-12-31").as_deref(),
+            Some("tomorrow")
+        );
+        assert_eq!(l("2026-02-30"), None);
+        assert_eq!(l("soon"), None);
+    }
+
+    fn rendered(raw: &str, relative_dates: bool) -> String {
+        let task = parse_line(raw).unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            relative_dates,
+            ..RowOpts::default()
+        };
+        build_line(&task, opts, &MUTED)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn relative_dates_render_only_when_enabled() {
+        let raw = "Pay rent due:2026-05-07 t:2026-05-04 due:2027-01-01";
+        let off = rendered(raw, false);
+        assert!(off.ends_with("Pay rent due:2026-05-07 t:2026-05-04 due:2027-01-01"));
+        let on = rendered(raw, true);
+        assert!(on.ends_with("Pay rent due:tomorrow t:2d ago due:2027-01-01"));
+    }
+
+    #[test]
+    fn relative_label_wins_in_window_and_date_format_applies_outside() {
+        let render = |raw: &str, relative_dates, date_format| {
+            let task = parse_line(raw).unwrap();
+            let opts = RowOpts {
+                today: "2026-05-06",
+                relative_dates,
+                date_format,
+                ..RowOpts::default()
+            };
+            build_line(&task, opts, &MUTED)
+                .spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        let fmt = Some("%d.%m.%Y");
+        let raw = "Pay rent due:2026-05-07 due:2027-01-01";
+        assert!(render(raw, true, fmt).ends_with("Pay rent due:tomorrow due:01.01.2027"));
+        assert!(render(raw, false, fmt).ends_with("Pay rent due:07.05.2026 due:01.01.2027"));
+        // A due time follows the relative label or the formatted date; with
+        // neither applying, the stored token shows as is.
+        let timed = "Call due:2026-05-07T09:30 due:2027-01-01T18:00";
+        assert!(render(timed, true, fmt).ends_with("Call due:tomorrow 09:30 due:01.01.2027 18:00"));
+        assert!(
+            render(timed, false, fmt).ends_with("Call due:07.05.2026 09:30 due:01.01.2027 18:00")
+        );
+        assert!(
+            render(timed, false, None).ends_with("Call due:2026-05-07T09:30 due:2027-01-01T18:00")
+        );
+    }
+
+    #[test]
+    fn relative_due_keeps_due_color() {
+        let task = parse_line("Pay rent due:2026-05-06").unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            relative_dates: true,
+            ..RowOpts::default()
+        };
+        let line = build_line(&task, opts, &MUTED);
+        let span = line
+            .spans
+            .iter()
+            .find(|s| s.content == "due:today")
+            .unwrap();
+        assert_eq!(
+            span.style,
+            due_token_style(false, "2026-05-06", "2026-05-06", "", &MUTED)
+        );
+    }
+
+    fn row_spans(raw: &str, theme: &Theme) -> Line<'static> {
+        let task = Box::leak(Box::new(parse_line(raw).unwrap()));
+        let opts = RowOpts {
+            today: "2026-05-06",
+            ..RowOpts::default()
+        };
+        build_line(task, opts, theme)
+    }
+
+    fn span_style(line: &Line<'_>, text: &str) -> Style {
+        line.spans
+            .iter()
+            .find(|s| s.content == text)
+            .unwrap_or_else(|| panic!("no span {text:?}"))
+            .style
+    }
+
+    #[test]
+    fn themed_modifiers_apply_to_rendered_row() {
+        let mut theme = MUTED;
+        theme.fg.mods = Modifier::BOLD | Modifier::ITALIC;
+        theme.project.mods = Modifier::UNDERLINED;
+        let line = row_spans("Call mom +family", &theme);
+        let body = span_style(&line, "Call");
+        assert_eq!(body.fg, Some(MUTED.fg.color));
+        assert!(
+            body.add_modifier
+                .contains(Modifier::BOLD | Modifier::ITALIC)
+        );
+        let project = span_style(&line, "+family");
+        assert!(project.add_modifier.contains(Modifier::UNDERLINED));
+        assert!(!project.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn overdue_text_styles_only_overdue_tasks() {
+        let mut theme = MUTED;
+        let ink = Ink {
+            color: Color::Rgb(1, 2, 3),
+            mods: Modifier::BOLD,
+        };
+        theme.el.list_overdue_text = Some(ink);
+
+        let overdue = span_style(&row_spans("Pay rent due:2026-05-01", &theme), "Pay");
+        assert_eq!(overdue.fg, Some(ink.color));
+        assert!(overdue.add_modifier.contains(Modifier::BOLD));
+
+        for raw in [
+            "Pay rent due:2026-05-06",
+            "Pay rent due:2026-06-01",
+            "Pay rent",
+            "x 2026-05-02 Pay rent due:2026-05-01",
+        ] {
+            let style = span_style(&row_spans(raw, &theme), "Pay");
+            assert_ne!(style.fg, Some(ink.color), "{raw}");
+        }
+
+        // Unset: overdue tasks keep the default body color.
+        let plain = span_style(&row_spans("Pay rent due:2026-05-01", &MUTED), "Pay");
+        assert_eq!(plain.fg, Some(MUTED.fg.color));
+    }
+
+    #[test]
+    fn cursor_fg_override_recolors_every_cursor_span() {
+        use crate::theme::TERMINAL;
+        let task = parse_line("(A) Call mom +family @phone due:2026-05-01").unwrap();
+        let opts = |cursor| RowOpts {
+            idx_label: 0,
+            cursor,
+            multi_mode: false,
+            multi_checked: false,
+            selected: false,
+            show_line_num: true,
+            match_term: None,
+            search_mode: SearchMode::Fuzzy,
+            today: "2026-05-06",
+            now: "12:00",
+            hidden_keys: &[],
+            blocked: false,
+            relative_dates: false,
+            date_format: None,
+        };
+        let line = build_line(&task, opts(true), &TERMINAL);
+        assert_eq!(line.style.bg, Some(TERMINAL.cursor.color));
+        for span in &line.spans {
+            assert_eq!(span.style.fg, Some(Color::Black), "span {:?}", span.content);
+        }
+        // Off the cursor row, token colors are untouched.
+        let line = build_line(&task, opts(false), &TERMINAL);
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.fg == Some(TERMINAL.project.color))
+        );
+        // Without the override, the cursor row keeps its token colors.
+        let line = build_line(&task, opts(true), &MUTED);
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.fg == Some(MUTED.project.color))
+        );
+        // Style words on the override reach every cursor-row span.
+        let mut theme = TERMINAL;
+        theme.el.list_cursor_fg = Some(Ink {
+            color: Color::Black,
+            mods: Modifier::BOLD,
+        });
+        let line = build_line(&task, opts(true), &theme);
+        for span in &line.spans {
+            assert_eq!(span.style.fg, Some(Color::Black), "span {:?}", span.content);
+            assert!(
+                span.style.add_modifier.contains(Modifier::BOLD),
+                "span {:?}",
+                span.content
+            );
+        }
     }
 }

@@ -1,3 +1,4 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -9,7 +10,7 @@ use crate::ui::header;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.bg));
+    super::fill_bg(frame, area, Style::default().bg(theme.bg.color));
 
     let [header_area, _sp, body_area] = Layout::vertical([
         Constraint::Length(1),
@@ -80,6 +81,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             "  show blocked in list",
             Some(format!("{}  (B to toggle)", on(app.prefs.show_blocked))),
         ),
+        (
+            "  relative dates",
+            Some(format!("{}  (R to toggle)", on(app.prefs.relative_dates))),
+        ),
         ("", Some("".into())),
         ("BEHAVIOR", None),
         (
@@ -107,7 +112,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     Span::styled(
                         k.to_string(),
                         Style::default()
-                            .fg(theme.accent)
+                            .ink(theme.accent)
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]));
@@ -124,13 +129,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 }
                 lines.push(Line::from(vec![
                     Span::raw(" "),
-                    Span::styled(padded, Style::default().fg(theme.fg)),
-                    Span::styled(val.clone(), Style::default().fg(theme.dim)),
+                    Span::styled(padded, Style::default().ink(theme.fg)),
+                    Span::styled(val.clone(), Style::default().ink(theme.dim)),
                 ]));
             }
         }
     }
 
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.bg).fg(theme.fg));
+    let para = Paragraph::new(lines).style(Style::default().bg(theme.bg.color).ink(theme.fg));
     frame.render_widget(para, body_area);
 }

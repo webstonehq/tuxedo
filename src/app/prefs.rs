@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::types::{Density, GroupBy, Sort};
 use crate::app::WeekStart;
-use crate::config::{ArchiveAutocomplete, Config};
+use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT};
 use crate::search::SearchMode;
 use crate::theme::{self, Theme};
 
@@ -41,6 +41,8 @@ pub struct Prefs {
     pub show_done: bool,
     pub show_future: bool,
     pub show_blocked: bool,
+    /// Show `due:`/`t:` dates as relative labels. Display only.
+    pub relative_dates: bool,
     /// Metadata keys whose `key:value` tokens are hidden from task rows.
     /// Config-only (no in-app toggle); see `Config::hidden_keys`.
     pub hidden_keys: Vec<String>,
@@ -65,6 +67,12 @@ pub struct Prefs {
     /// How `/` search, saved filters and their counts match free text.
     /// Config-only; see `Config::search_mode`.
     pub search_mode: SearchMode,
+    /// Validated `date_format`; `None` displays ISO dates as stored.
+    /// Config-only; see `Config::date_format`.
+    pub date_format: Option<String>,
+    /// Why the configured `date_format` was rejected, if it was. The
+    /// caller surfaces it (flash + stderr); dates fall back to ISO.
+    pub date_format_error: Option<String>,
 }
 
 /// Ring used when the config names no usable priority letters.
@@ -77,6 +85,13 @@ impl Prefs {
             .as_deref()
             .and_then(|name| theme::all().iter().position(|t| t.name == name))
             .unwrap_or(0);
+        let (date_format, date_format_error) = match cfg.date_format {
+            Some(f) => match crate::config::validate_date_format(&f) {
+                Ok(()) => (Some(f), None),
+                Err(e) => (None, Some(format!("{e}; using {DEFAULT_DATE_FORMAT}"))),
+            },
+            None => (None, None),
+        };
         Self {
             theme_idx,
             density: cfg.density.unwrap_or(Density::Comfortable),
@@ -92,6 +107,7 @@ impl Prefs {
             show_done: cfg.show_done.unwrap_or(false),
             show_future: cfg.show_future.unwrap_or(false),
             show_blocked: cfg.show_blocked.unwrap_or(true),
+            relative_dates: cfg.relative_dates.unwrap_or(false),
             hidden_keys: cfg.hidden_keys,
             include_in_autocomplete: cfg.include_in_autocomplete,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
@@ -104,6 +120,8 @@ impl Prefs {
                 cfg.priorities
             },
             search_mode: cfg.search_mode.unwrap_or_default(),
+            date_format,
+            date_format_error,
         }
     }
 
@@ -121,6 +139,11 @@ impl Prefs {
     /// `cycle_theme` instead so the change persists with a flash message.
     pub fn set_theme_idx(&mut self, idx: usize) {
         self.theme_idx = idx % theme::all().len();
+    }
+
+    /// Render an ISO date for display with the configured `date_format`.
+    pub fn display_date<'a>(&self, iso: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::config::display_date(iso, self.date_format.as_deref())
     }
 
     pub fn sort_label(&self) -> &'static str {
@@ -174,6 +197,10 @@ impl Prefs {
         self.show_blocked = !self.show_blocked;
     }
 
+    pub fn toggle_relative_dates(&mut self) {
+        self.relative_dates = !self.relative_dates;
+    }
+
     pub fn cycle_week_start(&mut self) -> String {
         self.week_start = match self.week_start {
             WeekStart::Sunday => WeekStart::Monday,
@@ -198,6 +225,7 @@ impl Prefs {
         cfg.show_done = Some(self.show_done);
         cfg.show_future = Some(self.show_future);
         cfg.show_blocked = Some(self.show_blocked);
+        cfg.relative_dates = Some(self.relative_dates);
         cfg.hidden_keys = self.hidden_keys.clone();
         cfg.week_start = Some(self.week_start);
         cfg.save_to(path)
@@ -214,6 +242,28 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_date_format_falls_back_to_iso_with_a_warning() {
+        let p = Prefs::from_config(Config {
+            date_format: Some("%Q".into()),
+            ..Config::default()
+        });
+        assert_eq!(p.date_format, None);
+        assert!(
+            p.date_format_error
+                .as_deref()
+                .is_some_and(|e| e.contains("%Q"))
+        );
+        assert_eq!(p.display_date("2026-05-12"), "2026-05-12");
+
+        let p = Prefs::from_config(Config {
+            date_format: Some("%d.%m.%Y".into()),
+            ..Config::default()
+        });
+        assert_eq!(p.date_format_error, None);
+        assert_eq!(p.display_date("2026-05-12"), "12.05.2026");
+    }
 
     #[test]
     fn priority_presets_default_when_config_is_silent() {
@@ -245,5 +295,19 @@ mod tests {
             Prefs::from_config(cfg).priority_presets,
             vec!['A', 'B', 'C']
         );
+    }
+
+    #[test]
+    fn relative_dates_default_off_and_toggle_persists() {
+        let mut p = Prefs::from_config(Config::default());
+        assert!(!p.relative_dates);
+        p.toggle_relative_dates();
+        let path =
+            std::env::temp_dir().join(format!("tuxedo-relative-dates-{}.toml", std::process::id()));
+        p.save_to(&path).expect("save prefs");
+        let loaded = Config::load_from(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.relative_dates, Some(true));
+        assert!(Prefs::from_config(loaded).relative_dates);
     }
 }

@@ -418,6 +418,23 @@ mod tests {
     }
 
     #[test]
+    fn sort_priority_keeps_z_apart_from_unprioritized() {
+        let raw = "x\n(Z) z1\ny\n(Z) z2\n";
+        for group_by in [GroupBy::None, GroupBy::Priority] {
+            let mut app = build_app(raw);
+            app.prefs.sort = Sort::Priority;
+            app.prefs.group_by = group_by;
+            app.recompute_visible();
+            let order: Vec<&str> = app
+                .visible_indices()
+                .iter()
+                .map(|&i| app.tasks()[i].raw.as_str())
+                .collect();
+            assert_eq!(order, ["(Z) z1", "(Z) z2", "x", "y"], "{group_by:?}");
+        }
+    }
+
+    #[test]
     fn list_groups_bucket_due_dates_under_sort_due() {
         let raw = "a due:2026-05-04\n\
                    b due:2026-05-06\n\

@@ -48,7 +48,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
 
     // Paint full background.
-    frame.render_widget(Block::default().style(Style::default().bg(theme.bg)), area);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(theme.bg.color)),
+        area,
+    );
 
     // With the status bar hidden, the search line still pops in while typing
     // a search so the query and match count stay visible.

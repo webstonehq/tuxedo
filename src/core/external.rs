@@ -134,22 +134,14 @@ impl Store {
             return err(e.to_string());
         }
 
-        // Step 3: snapshot for undo, append, persist atomically.
-        self.push_history();
+        // Step 3: append and persist atomically as one undo step. A failed
+        // write rolls the append back; staging stays for the next retry.
         let merged = new_tasks.len();
-        self.tasks.extend(new_tasks);
-        let body = todo::serialize(&self.tasks);
-        match todo::write_atomic(&self.file_path, &body) {
-            Ok(()) => {
-                self.last_disk = body;
-                self.post_commit(HookEvent::Create);
-            }
-            Err(e) => {
-                // Roll back the in-memory append; leave staging for retry.
-                self.tasks.truncate(self.tasks.len() - merged);
-                self.history.pop();
-                return err(format!("inbox write failed: {e}"));
-            }
+        if let Err(e) = self.commit(HookEvent::Create, |store| {
+            store.tasks.extend(new_tasks);
+            Ok(())
+        }) {
+            return err(format!("inbox {e}"));
         }
 
         // Step 4: only after the write succeeds, delete staging.
@@ -174,7 +166,7 @@ mod tests {
     use super::*;
     use crate::core::Store;
     use crate::core::UndoOutcome;
-    use crate::core::test_support::{build_store, test_path};
+    use crate::core::test_support::{block_persist, build_store, test_path};
     use crate::hooks::{HookConfig, HookEvent};
 
     #[test]
@@ -388,5 +380,34 @@ mod tests {
         assert!(!dir.join("inbox.txt.tuxedo-staging").exists());
         store.undo();
         assert_ne!(store.tasks()[0].done, toggled);
+    }
+
+    #[test]
+    fn drain_write_failure_keeps_tasks_history_and_staging() {
+        let (mut store, dir, todo_path) = build_store_with_dir("a\n");
+        assert!(matches!(
+            store.delete(0),
+            crate::core::DeleteOutcome::Deleted { abs: 0 }
+        ));
+        std::fs::write(dir.join("inbox.txt"), "one\ntwo\n").unwrap();
+
+        let block = block_persist(&store);
+        let report = store.drain_inbox();
+        drop(block);
+        assert_eq!(report.merged, 0);
+        assert!(
+            report
+                .error
+                .is_some_and(|e| e.starts_with("inbox write failed"))
+        );
+        assert!(store.tasks().is_empty());
+        assert_eq!(store.history.len(), 1);
+        assert_eq!(std::fs::read_to_string(&todo_path).unwrap(), "");
+        assert!(dir.join("inbox.txt.tuxedo-staging").exists());
+
+        // The retry merges the staged lines as one more undo step.
+        assert_eq!(store.drain_inbox().merged, 2);
+        assert_eq!(store.history.len(), 2);
+        assert!(!dir.join("inbox.txt.tuxedo-staging").exists());
     }
 }

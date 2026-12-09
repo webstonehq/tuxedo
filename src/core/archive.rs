@@ -197,29 +197,22 @@ impl Store {
             combined.push('\n');
         }
         combined.push_str(&todo::serialize(&to_move));
-        // Write done.txt before truncating todo.txt so a failed archive can't
-        // lose data; if the todo write fails, roll done.txt back.
-        if let Err(e) = todo::write_atomic(&self.archive.path, &combined) {
-            return ArchiveOutcome::Error(StoreError::ArchiveIo(e));
-        }
-        let remaining: Vec<Task> = self.tasks.iter().filter(|t| !t.done).cloned().collect();
-        let remaining_body = todo::serialize(&remaining);
-        if let Err(e) = todo::write_atomic(&self.file_path, &remaining_body) {
-            let _ = todo::write_atomic(&self.archive.path, &previous_archive_body);
-            return ArchiveOutcome::Error(StoreError::Write(e));
-        }
-        let count = to_move.len();
-        self.push_history_with_done(DoneUndo {
+        let done = DoneUndo {
             before: previous_archive_body,
-            after: combined.clone(),
+            after: combined,
+        };
+        // done.txt gains the tasks, so it is written before todo.txt drops
+        // them and rolled back if the todo write fails.
+        let committed = self.commit_with_done(crate::hooks::HookEvent::Archive, done, |store| {
+            store.tasks.retain(|t| !t.done);
+            Ok(())
         });
-        self.tasks = remaining;
-        self.last_disk = remaining_body;
-        self.archive.tasks = todo::parse_file(&combined);
-        self.archive.last_disk = combined;
-        self.archive.loader = None;
-        self.post_commit(crate::hooks::HookEvent::Archive);
-        ArchiveOutcome::Archived { count }
+        match committed {
+            Ok(()) => ArchiveOutcome::Archived {
+                count: to_move.len(),
+            },
+            Err(e) => ArchiveOutcome::Error(e),
+        }
     }
 
     /// Move an archived task back into the live list. `archive_idx` indexes
@@ -253,29 +246,20 @@ impl Store {
             .filter(|(i, _)| *i != archive_idx)
             .map(|(_, t)| t.clone())
             .collect();
-        let archive_body = todo::serialize(&new_archive);
-        // Add to todo.txt before removing from done.txt, so a failed write
-        // leaves the task in both files rather than in neither.
-        self.push_history_with_done(DoneUndo {
+        let done = DoneUndo {
             before: self.archive.last_disk.clone(),
-            after: archive_body.clone(),
+            after: todo::serialize(&new_archive),
+        };
+        // todo.txt gains the task, so it is written before done.txt drops
+        // it: a failed write leaves the task in both files, never in neither.
+        let committed = self.commit_with_done(crate::hooks::HookEvent::Unarchive, done, |store| {
+            store.tasks.push(task);
+            Ok(())
         });
-        self.tasks.push(task);
-        if let Err(e) = self.persist() {
-            self.tasks.pop();
-            self.history.pop();
-            return UnarchiveOutcome::Error(e);
+        match committed {
+            Ok(()) => UnarchiveOutcome::Unarchived,
+            Err(e) => UnarchiveOutcome::Error(e),
         }
-        if let Err(e) = todo::write_atomic(&self.archive.path, &archive_body) {
-            self.tasks.pop();
-            self.history.pop();
-            let _ = self.persist();
-            return UnarchiveOutcome::Error(StoreError::ArchiveIo(e));
-        }
-        self.archive.tasks = new_archive;
-        self.archive.last_disk = archive_body;
-        self.post_commit(crate::hooks::HookEvent::Unarchive);
-        UnarchiveOutcome::Unarchived
     }
 
     /// Permanently remove an archived task from `done.txt`.
@@ -321,15 +305,6 @@ impl Store {
             }
             Err(e) => Err(StoreError::Write(e)),
         }
-    }
-
-    pub(crate) fn persist_with_hook(
-        &mut self,
-        event: crate::hooks::HookEvent,
-    ) -> Result<(), StoreError> {
-        self.persist()?;
-        self.post_commit(event);
-        Ok(())
     }
 }
 
@@ -747,6 +722,26 @@ mod tests {
             assert_eq!(read(&dir, "done.txt"), done, "blocked {blocked}");
             assert_eq!(store.tasks().len(), 1);
             assert!(store.history.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn failed_archive_changes_neither_file_nor_history() {
+        let todo = "open\nx 2026-05-05 2026-05-01 finished\n";
+        for blocked in ["todo.txt", "done.txt"] {
+            let tag = format!("archive-fail-{blocked}");
+            let (mut store, dir) = store_with_done(&tag, todo, OLD_DONE);
+            block_writes(&dir, blocked);
+            assert!(matches!(
+                store.archive_completed(),
+                ArchiveOutcome::Error(_)
+            ));
+            assert_eq!(read(&dir, "todo.txt"), todo, "blocked {blocked}");
+            assert_eq!(read(&dir, "done.txt"), OLD_DONE, "blocked {blocked}");
+            assert_eq!(store.tasks().len(), 2, "blocked {blocked}");
+            assert_eq!(store.archive.len(), 1, "blocked {blocked}");
+            assert!(store.history.is_empty(), "blocked {blocked}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

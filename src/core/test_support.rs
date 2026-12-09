@@ -18,3 +18,22 @@ pub(crate) fn build_store(raw: &str) -> Store {
     std::fs::write(&path, raw).unwrap();
     Store::open_sync(path, raw.to_string(), "2026-05-06".into())
 }
+
+/// Makes every `todo.txt` write of a store fail until dropped:
+/// `write_atomic` stages through `<todo>.tmp`, and a directory there can't
+/// be written as a file.
+pub(crate) struct PersistBlock(std::path::PathBuf);
+
+pub(crate) fn block_persist(store: &Store) -> PersistBlock {
+    let tmp = store.file_path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir(&tmp).unwrap();
+    PersistBlock(tmp)
+}
+
+impl Drop for PersistBlock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}

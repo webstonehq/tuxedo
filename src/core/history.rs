@@ -23,14 +23,6 @@ pub(crate) struct DoneUndo {
     pub(crate) after: String,
 }
 
-impl DoneUndo {
-    /// True when undoing puts tasks back into `done.txt` (undoing an
-    /// unarchive) rather than taking them out (undoing an archive).
-    fn done_grows(&self) -> bool {
-        self.before.lines().count() > self.after.lines().count()
-    }
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct History {
     stack: VecDeque<Step>,
@@ -54,18 +46,10 @@ fn push_bounded(stack: &mut VecDeque<Step>, step: Step) {
 }
 
 impl History {
-    pub fn push(&mut self, tasks: Vec<Task>) {
-        self.push_step(Step { tasks, done: None });
-    }
-
     /// Record a new mutation; it invalidates anything that could be redone.
     fn push_step(&mut self, step: Step) {
         self.redo.clear();
         push_bounded(&mut self.stack, step);
-    }
-
-    pub fn pop(&mut self) -> Option<Step> {
-        self.stack.pop_back()
     }
 
     pub fn clear(&mut self) {
@@ -101,17 +85,63 @@ impl History {
 }
 
 impl Store {
-    pub(crate) fn push_history(&mut self) {
-        self.history.push(self.tasks.clone());
+    /// Apply `mutate` to the live list and write `todo.txt` as one undo
+    /// step. Callers run [`Store::pre_commit`] first, so a veto changes
+    /// nothing. When `mutate` or the write fails, `self.tasks` is restored
+    /// to its state before the call and no undo step is recorded (the redo
+    /// stack is kept); on success the pre-mutation tasks become the undo
+    /// step, redo is cleared and `event` is queued for the after hook.
+    pub(crate) fn commit<T>(
+        &mut self,
+        event: HookEvent,
+        mutate: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.commit_step(event, None, mutate)
     }
 
-    /// Snapshot `self.tasks` together with `done.txt` before and after a
-    /// mutation that rewrote both files.
-    pub(crate) fn push_history_with_done(&mut self, done: DoneUndo) {
-        self.history.push_step(Step {
-            tasks: self.tasks.clone(),
-            done: Some(done),
+    /// [`Store::commit`] for a mutation that also rewrites `done.txt` from
+    /// `done.before` to `done.after` (archive, unarchive), with the same
+    /// all-or-nothing guarantee for memory and history. On disk, the file
+    /// that gains tasks is written first and rolled back if the other write
+    /// fails; should that rollback fail too, a moved task is left in both
+    /// files, never in neither.
+    pub(crate) fn commit_with_done<T>(
+        &mut self,
+        event: HookEvent,
+        done: DoneUndo,
+        mutate: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.commit_step(event, Some(done), mutate)
+    }
+
+    fn commit_step<T>(
+        &mut self,
+        event: HookEvent,
+        done: Option<DoneUndo>,
+        mutate: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let previous = self.tasks.clone();
+        let written = mutate(self).and_then(|value| {
+            match &done {
+                None => self.persist()?,
+                Some(d) => self.write_pair(&d.after, &d.before, &previous)?,
+            }
+            Ok(value)
         });
+        match written {
+            Ok(value) => {
+                self.history.push_step(Step {
+                    tasks: previous,
+                    done,
+                });
+                self.post_commit(event);
+                Ok(value)
+            }
+            Err(e) => {
+                self.tasks = previous;
+                Err(e)
+            }
+        }
     }
 
     pub fn undo(&mut self) -> UndoOutcome {
@@ -188,23 +218,35 @@ impl Store {
     }
 
     /// Persist the restored `self.tasks`, and `done.txt` when the step
-    /// touched it. The file that gains tasks is written first, so a failure
-    /// part-way leaves a task in both files, never in neither; on failure
-    /// whatever was written is rolled back to `current` / `done.after`.
+    /// touched it, rolling back to `current` / `done.after` on failure.
     fn write_undo(&mut self, done: Option<&DoneUndo>, current: &[Task]) -> Result<(), StoreError> {
-        let Some(d) = done else {
-            return self.persist();
-        };
-        if d.done_grows() {
-            self.write_done(&d.before)?;
+        match done {
+            None => self.persist(),
+            Some(d) => self.write_pair(&d.before, &d.after, current),
+        }
+    }
+
+    /// Write `self.tasks` to `todo.txt` and `done` to `done.txt`. The file
+    /// that gains tasks is written first, so a failure part-way leaves a
+    /// task in both files, never in neither. When the second write fails,
+    /// the first is rolled back (best effort) to `done_rollback` /
+    /// `todo_rollback`.
+    fn write_pair(
+        &mut self,
+        done: &str,
+        done_rollback: &str,
+        todo_rollback: &[Task],
+    ) -> Result<(), StoreError> {
+        if done.lines().count() > done_rollback.lines().count() {
+            self.write_done(done)?;
             if let Err(e) = self.persist() {
-                let _ = self.write_done(&d.after);
+                let _ = self.write_done(done_rollback);
                 return Err(e);
             }
         } else {
             self.persist()?;
-            if let Err(e) = self.write_done(&d.before) {
-                let body = todo::serialize(current);
+            if let Err(e) = self.write_done(done) {
+                let body = todo::serialize(todo_rollback);
                 if todo::write_atomic(&self.file_path, &body).is_ok() {
                     self.last_disk = body;
                 }
@@ -233,7 +275,10 @@ mod tests {
     fn history_evicts_fifo_at_undo_limit() {
         let mut store = build_store("a\n");
         for _ in 0..(UNDO_LIMIT + 5) {
-            store.push_history();
+            store.history.push_step(Step {
+                tasks: Vec::new(),
+                done: None,
+            });
         }
         assert_eq!(store.history.len(), UNDO_LIMIT);
     }

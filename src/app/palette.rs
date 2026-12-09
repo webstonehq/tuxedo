@@ -77,6 +77,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::Redo,
     },
     PaletteEntry {
+        label: "repeat last change",
+        action: Action::RepeatLast,
+    },
+    PaletteEntry {
         label: "cursor down",
         action: Action::CursorDown,
     },
@@ -522,6 +526,7 @@ mod tests {
             Action::OpenCommandPalette,
             Action::Undo,
             Action::Redo,
+            Action::RepeatLast,
             Action::ToggleVisual,
             Action::ToggleSelected,
             Action::GoList,

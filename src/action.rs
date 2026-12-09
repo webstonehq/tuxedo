@@ -78,6 +78,10 @@ pub enum Action {
     /// when the editor exits. No default key (command palette, or bind
     /// `edit_file` in keybinds.toml).
     EditFile,
+    /// `.` — replay the last repeatable change (project, context, GitHub
+    /// issue, priority, complete, delete) on the cursor task or the Visual
+    /// selection.
+    RepeatLast,
 }
 
 impl Action {
@@ -143,6 +147,7 @@ impl Action {
             "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
             "launch_editor" => Some(Self::LaunchEditor),
             "edit_file" => Some(Self::EditFile),
+            "repeat_last" | "repeat" => Some(Self::RepeatLast),
             _ => None,
         }
     }
@@ -221,6 +226,14 @@ mod tests {
         assert_eq!(
             Action::from_keybind_name("reschedule"),
             Some(Action::Reschedule)
+        );
+    }
+
+    #[test]
+    fn repeat_last_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("repeat_last"),
+            Some(Action::RepeatLast)
         );
     }
 

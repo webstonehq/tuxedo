@@ -25,6 +25,7 @@ mod mutations;
 pub mod palette;
 mod picker;
 mod prefs;
+mod repeat;
 mod saved;
 mod selection;
 mod types;
@@ -228,6 +229,8 @@ pub struct App {
     /// Theme index captured when the theme picker opened, so cancel
     /// can restore it.
     theme_pick_orig: usize,
+    /// Last change `.` replays; `None` until a repeatable change is made.
+    last_change: Option<repeat::Repeatable>,
 }
 
 impl App {
@@ -312,6 +315,7 @@ impl App {
             pending_link: None,
             pending_editor_task: None,
             theme_pick_orig: 0,
+            last_change: None,
         };
         app.recompute_visible();
         app

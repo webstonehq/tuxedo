@@ -384,7 +384,7 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
             if let Some(d) = t.due {
                 spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
                 spans.push(Span::styled(
-                    format!("due {d} "),
+                    format!("due {} ", app.prefs.display_date(&d)),
                     Style::default().ink(theme.due),
                 ));
             }

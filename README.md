@@ -988,6 +988,23 @@ include_in_autocomplete = "+garden, @errands"
 
 The setting is config-only and hot-reloads.
 
+### Date format
+
+Dates show as ISO `YYYY-MM-DD` by default. Set `date_format` to any
+[chrono strftime](https://docs.rs/chrono/latest/chrono/format/strftime/index.html)
+pattern to change how they are displayed:
+
+```toml
+date_format = "%d.%m.%Y"   # 15.05.2026
+date_format = "%a %b %e"   # Fri May 15
+```
+
+It applies to `due:` dates in task rows, the detail pane's created / due /
+done dates, archive date headers, and the add/edit dialog's due preview.
+Display-only: `todo.txt` and the text you type stay ISO. An invalid pattern
+(e.g. an unknown `%Q`, or a time field like `%H`) falls back to ISO and is
+reported in the status bar and on stderr when tuxedo exits. Hot-reloads.
+
 ### Hiding `key:value` tags
 
 Some `key:value` extensions are for machines, not eyes — e.g. a `uid:` you

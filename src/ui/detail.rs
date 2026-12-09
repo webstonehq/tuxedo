@@ -8,6 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, FilterTarget};
+use crate::config::display_date;
 use crate::link;
 use crate::theme::{InkStyle, Theme};
 use crate::todo::Task;
@@ -21,7 +22,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let task = app.cur_task();
     // Leave one cell each for left padding and the right margin.
     let wrap_w = usize::from(area.width).saturating_sub(2);
-    let (lines, token_index) = build_lines(theme, task, app.today(), wrap_w);
+    let (lines, token_index) = build_lines(
+        theme,
+        task,
+        app.today(),
+        app.prefs.date_format.as_deref(),
+        wrap_w,
+    );
     app.detail_token_index.replace(token_index);
     let para = Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg));
     frame.render_widget(para, area);
@@ -37,6 +44,7 @@ fn build_lines<'a>(
     theme: &Theme,
     task: Option<&'a Task>,
     today: &'a str,
+    date_format: Option<&str>,
     wrap_w: usize,
 ) -> (Vec<Line<'a>>, TokenIndex) {
     let mut rows: Vec<Line> = Vec::new();
@@ -79,7 +87,10 @@ fn build_lines<'a>(
         vec![
             Span::styled(" created   ", Style::default().ink(theme.dim)),
             Span::styled(
-                t.created_date.as_deref().unwrap_or("—"),
+                match t.created_date.as_deref() {
+                    Some(d) => display_date(d, date_format),
+                    None => "—".into(),
+                },
                 Style::default().ink(theme.fg),
             ),
         ],
@@ -89,7 +100,10 @@ fn build_lines<'a>(
             theme,
             vec![
                 Span::styled(" due       ", Style::default().ink(theme.dim)),
-                Span::styled(due.as_str(), Style::default().ink(theme.fg)),
+                Span::styled(
+                    display_date(due, date_format),
+                    Style::default().ink(theme.fg),
+                ),
                 Span::raw("  "),
                 Span::styled(due_label(due, today), Style::default().ink(theme.overdue)),
             ],
@@ -139,7 +153,7 @@ fn build_lines<'a>(
             vec![
                 Span::styled(" done      ", Style::default().ink(theme.dim)),
                 Span::styled(
-                    t.done_date.as_deref().unwrap_or(""),
+                    display_date(t.done_date.as_deref().unwrap_or(""), date_format),
                     Style::default().ink(theme.done),
                 ),
             ],
@@ -379,7 +393,7 @@ mod tests {
     #[test]
     fn raw_continuation_inherits_the_original_token_style() {
         let task = parse_line("(A) 中文测试 +研究计划 @工作 due:2026-12-01").unwrap();
-        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", 6);
+        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", None, 6);
         let raw = lines
             .iter()
             .skip_while(|line| line_text(&line.spans) != " RAW")
@@ -404,6 +418,29 @@ mod tests {
                     .any(|s| s.style.fg == Some(MUTED.project.color)))
                 .count(),
             2
+        );
+    }
+
+    #[test]
+    fn dates_use_configured_format_but_raw_stays_iso() {
+        let task = parse_line("x 2026-05-14 2026-05-01 Pay rent due:2026-05-15").unwrap();
+        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-05-10", Some("%d.%m.%Y"), 80);
+        let text: Vec<String> = lines.iter().map(|l| line_text(&l.spans)).collect();
+        assert!(
+            text.iter().any(|l| l == " created   01.05.2026"),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l.starts_with(" due       15.05.2026")),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l == " done      14.05.2026"),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l.contains("due:2026-05-15")),
+            "{text:?}"
         );
     }
 

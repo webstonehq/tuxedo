@@ -204,7 +204,10 @@ fn view(app: &App) -> Section {
             ),
             (keys(app, &[OpenThemePicker]), "theme picker".into()),
             (keys(app, &[CycleDensity]), "cycle density".into()),
-            (keys(app, &[ToggleLineNum]), "toggle line numbers".into()),
+            (
+                keys(app, &[ToggleLineNum, ToggleRelativeDates]),
+                "line nums / rel dates".into(),
+            ),
         ],
     )
 }

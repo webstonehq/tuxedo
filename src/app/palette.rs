@@ -189,6 +189,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::ToggleLineNum,
     },
     PaletteEntry {
+        label: "toggle relative dates",
+        action: Action::ToggleRelativeDates,
+    },
+    PaletteEntry {
         label: "open help",
         action: Action::OpenHelp,
     },
@@ -532,6 +536,7 @@ mod tests {
             Action::ToggleShowDone,
             Action::ToggleShowFuture,
             Action::ToggleShowBlocked,
+            Action::ToggleRelativeDates,
             Action::CopyLine,
             Action::CopyBody,
             Action::EscapeStack,

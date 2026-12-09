@@ -128,6 +128,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 hidden_keys: &app.prefs.hidden_keys,
                 date_format: app.prefs.date_format.as_deref(),
                 blocked,
+                relative_dates: app.prefs.relative_dates,
             };
             if row == app.cursor {
                 cursor_line = Some(lines.len());

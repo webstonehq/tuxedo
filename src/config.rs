@@ -76,6 +76,8 @@ pub struct Config {
     pub show_done: Option<bool>,
     pub show_future: Option<bool>,
     pub show_blocked: Option<bool>,
+    /// Render `due:`/`t:` dates as relative labels (`today`, `in 3d`, …).
+    pub relative_dates: Option<bool>,
     /// 64-character lowercase-hex token gating the in-TUI capture server.
     /// Persisted across sessions so phone bookmarks survive a relaunch.
     /// Stored on disk; only meaningful for LAN access, but flagged here
@@ -337,6 +339,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "show_done" => c.show_done = parse_bool(v),
         "show_future" => c.show_future = parse_bool(v),
         "show_blocked" => c.show_blocked = parse_bool(v),
+        "relative_dates" => c.relative_dates = parse_bool(v),
         // Reject anything that isn't a valid hex token so we don't
         // carry forward a corrupt value that the server would later
         // refuse to compare against.
@@ -447,6 +450,7 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         ("show_done", c.show_done),
         ("show_future", c.show_future),
         ("show_blocked", c.show_blocked),
+        ("relative_dates", c.relative_dates),
     ] {
         set(root, key, v.map(Value::from));
     }
@@ -713,6 +717,7 @@ mod tests {
             show_done: Some(true),
             show_future: Some(true),
             show_blocked: Some(true),
+            relative_dates: Some(true),
             share_token: Some("a".repeat(64)),
             share_port: Some(18080),
             filters: vec![
@@ -1049,6 +1054,7 @@ mod tests {
             show_done: Some(true),
             show_future: Some(false),
             show_blocked: Some(false),
+            relative_dates: Some(false),
             share_token: None,
             share_port: None,
             filters: vec![("errand".into(), "@errand".into())],
@@ -1109,6 +1115,7 @@ notes_dir = 'C:\notes'
 search_parent_dirs = true
 color_mode = 256
 date_format = '%d.%m.%Y'
+relative_dates = true
 link = { github = "https://github.com/o/r/issues/{}" }
 future_option = { nested = [1, 2] }
 
@@ -1138,6 +1145,7 @@ weekly = "report" # trailing comment
         assert_eq!(c.search_parent_dirs, Some(true));
         assert_eq!(c.color_mode, Some(ColorMode::Ansi256));
         assert_eq!(c.date_format.as_deref(), Some("%d.%m.%Y"));
+        assert_eq!(c.relative_dates, Some(true));
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(
             c.link_templates,
@@ -1168,6 +1176,7 @@ weekly = "report" # trailing comment
             "hook.after_mutation = /opt/tuxedo/hook",
             "hook.before_mutation = /opt/tuxedo/guard",
             "date_format = %d.%m.%Y",
+            "relative_dates = yes",
         ] {
             assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
         }
@@ -1210,6 +1219,7 @@ weekly = "report" # trailing comment
             parse("date_format = %d.%m.%Y\n").date_format.as_deref(),
             Some("%d.%m.%Y")
         );
+        assert_eq!(parse("relative_dates = yes\n").relative_dates, Some(true));
         // One bare value sends the whole file through the legacy reader;
         // its valid lines still load.
         let c = parse("show_left = false\ntheme = Muted Slate\n");
@@ -1236,6 +1246,7 @@ share_port = 18080
 search_parent_dirs = true
 color_mode = 256
 date_format = %a %b %e
+relative_dates = on
 ";
         fs::write(&path, legacy).expect("write legacy");
         let loaded = Config::load_from(&path);
@@ -1244,6 +1255,7 @@ date_format = %a %b %e
         assert_eq!(loaded.search_parent_dirs, Some(true));
         assert_eq!(loaded.color_mode, Some(ColorMode::Ansi256));
         assert_eq!(loaded.date_format.as_deref(), Some("%a %b %e"));
+        assert_eq!(loaded.relative_dates, Some(true));
         assert_eq!(
             loaded.hooks.before_mutation,
             Some(PathBuf::from("/opt/tuxedo/guard"))
@@ -1259,6 +1271,7 @@ date_format = %a %b %e
         assert!(body.contains("search_parent_dirs = true\n"), "{body}");
         assert!(body.contains("color_mode = \"256\"\n"), "{body}");
         assert!(body.contains("date_format = \"%a %b %e\"\n"), "{body}");
+        assert!(body.contains("relative_dates = true\n"), "{body}");
         assert!(
             body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
             "{body}"

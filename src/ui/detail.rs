@@ -7,7 +7,7 @@ use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::App;
+use crate::app::{App, FilterTarget};
 use crate::theme::Theme;
 use crate::todo::Task;
 use crate::ui::task_row::{due_label, due_token_style, is_url_token, url_token_style};
@@ -15,22 +15,31 @@ use crate::ui::task_row::{due_label, due_token_style, is_url_token, url_token_st
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     super::fill_bg(frame, area, Style::default().bg(theme.panel));
+    app.detail_rect.set(area);
 
     let task = app.cur_task();
     // Leave one cell each for left padding and the right margin.
     let wrap_w = usize::from(area.width).saturating_sub(2);
-    let lines = build_lines(theme, task, app.today(), wrap_w);
+    let (lines, token_index) = build_lines(theme, task, app.today(), wrap_w);
+    app.detail_token_index.replace(token_index);
     let para = Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg));
     frame.render_widget(para, area);
 }
+
+/// `(line, col_start, col_end, target)` per `+project`/`@context` token,
+/// alongside the lines built. Kept as a return value (not written straight
+/// into `App`) so this stays a pure function the way it was before mouse
+/// support existed.
+type TokenIndex = Vec<(usize, u16, u16, FilterTarget)>;
 
 fn build_lines<'a>(
     theme: &Theme,
     task: Option<&'a Task>,
     today: &'a str,
     wrap_w: usize,
-) -> Vec<Line<'a>> {
+) -> (Vec<Line<'a>>, TokenIndex) {
     let mut rows: Vec<Line> = Vec::new();
+    let mut tokens: TokenIndex = Vec::new();
     rows.push(line_panel(
         theme,
         vec![Span::styled(
@@ -44,7 +53,7 @@ fn build_lines<'a>(
             theme,
             vec![Span::styled(" (no task)", Style::default().fg(theme.dim))],
         ));
-        return rows;
+        return (rows, tokens);
     };
 
     let priority_value = if let Some(p) = t.priority {
@@ -85,33 +94,25 @@ fn build_lines<'a>(
             ],
         ));
     }
-    rows.push(line_panel(
+    rows.push(token_line(
+        &mut tokens,
+        rows.len(),
         theme,
-        vec![
-            Span::styled(" projects  ", Style::default().fg(theme.dim)),
-            Span::styled(
-                t.projects
-                    .iter()
-                    .map(|p| format!("+{p}"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                Style::default().fg(theme.project),
-            ),
-        ],
+        " projects  ",
+        &t.projects,
+        '+',
+        theme.project,
+        FilterTarget::Project,
     ));
-    rows.push(line_panel(
+    rows.push(token_line(
+        &mut tokens,
+        rows.len(),
         theme,
-        vec![
-            Span::styled(" contexts  ", Style::default().fg(theme.dim)),
-            Span::styled(
-                t.contexts
-                    .iter()
-                    .map(|c| format!("@{c}"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                Style::default().fg(theme.context),
-            ),
-        ],
+        " contexts  ",
+        &t.contexts,
+        '@',
+        theme.context,
+        FilterTarget::Context,
     ));
 
     // Rendering notes line by line
@@ -160,7 +161,36 @@ fn build_lines<'a>(
         spans.insert(0, Span::raw(" "));
         rows.push(line_panel(theme, spans));
     }
-    rows
+    (rows, tokens)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn token_line<'a>(
+    tokens: &mut TokenIndex,
+    line: usize,
+    theme: &Theme,
+    label: &'static str,
+    values: &'a [String],
+    sigil: char,
+    color: ratatui::style::Color,
+    target: impl Fn(String) -> FilterTarget,
+) -> Line<'a> {
+    let label_span = Span::styled(label, Style::default().fg(theme.dim));
+    let mut col: u16 = label_span.width() as u16;
+    let mut spans = vec![label_span];
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            let sep = Span::raw(" ");
+            col += sep.width() as u16;
+            spans.push(sep);
+        }
+        let token = Span::styled(format!("{sigil}{value}"), Style::default().fg(color));
+        let width = token.width() as u16;
+        tokens.push((line, col, col + width, target(value.clone())));
+        col += width;
+        spans.push(token);
+    }
+    line_panel(theme, spans)
 }
 
 #[derive(Default)]
@@ -348,7 +378,7 @@ mod tests {
     #[test]
     fn raw_continuation_inherits_the_original_token_style() {
         let task = parse_line("(A) 中文测试 +研究计划 @工作 due:2026-12-01").unwrap();
-        let lines = build_lines(&MUTED, Some(&task), "2026-11-19", 6);
+        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", 6);
         let raw = lines
             .iter()
             .skip_while(|line| line_text(&line.spans) != " RAW")

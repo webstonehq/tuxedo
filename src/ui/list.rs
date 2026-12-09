@@ -35,7 +35,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         },
     );
 
+    app.view_body_rect[View::List.idx()].set(body_area);
+
     if app.tasks().is_empty() {
+        app.view_row_index[View::List.idx()].replace(Vec::new());
         // The welcome overlay covers the same ground on first run; drawing the
         // empty-state card underneath stacks two boxes on top of each other.
         if app.mode != Mode::Welcome {
@@ -56,6 +59,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let groups = app.visible_groups();
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor_line: Option<usize> = None;
+    let mut row_index: Vec<(usize, usize)> = Vec::new();
 
     if visible.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -97,6 +101,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             if i == app.cursor {
                 cursor_line = Some(lines.len());
             }
+            row_index.push((lines.len(), i));
             lines.push(task_row::build_line(task, opts, theme));
             if matches!(gk, GroupKey::None) && i != last {
                 for _ in 0..blank {
@@ -114,6 +119,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         lines.len(),
     );
     scroll_cell.set(scroll);
+    app.view_row_index[View::List.idx()].replace(row_index);
 
     let para = Paragraph::new(lines)
         .style(Style::default().bg(theme.bg).fg(theme.fg))

@@ -532,7 +532,10 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
 (A) 2026-04-28 Call dentist @phone +health due:2026-05-08
 ```
 
-- `(A)` — priority, A through Z (omit for none)
+- `(A)` — priority, A through Z (omit for none). Completing a task moves its
+  priority into a `pri:A` tag (a done `x` line carries no `(A)`); reactivating
+  it turns the tag back into `(A)`. Done tasks can't be re-prioritized: press
+  `x` in the TUI to reactivate first
 - `2026-04-28` — creation date in ISO 8601
 - `+project` — project tag
 - `@context` — context tag

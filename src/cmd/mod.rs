@@ -368,6 +368,7 @@ fn cmd_pri(store: &mut Store, pos: &[String], json: bool) -> i32 {
             0
         }
         PriorityOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
+        PriorityOutcome::TaskDone => err(format!("task {} is done; reactivate it first", abs + 1)),
         PriorityOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
         PriorityOutcome::Error(e) => store_error(json, "pri", e),
     }
@@ -400,6 +401,9 @@ fn cmd_depri(store: &mut Store, pos: &[String], json: bool) -> i32 {
                 }
             }
             PriorityOutcome::OutOfRange => code = err(format!("no task {}", abs + 1)),
+            PriorityOutcome::TaskDone => {
+                code = err(format!("task {} is done; reactivate it first", abs + 1))
+            }
             PriorityOutcome::Aborted(_) => code = err("file changed on disk; nothing changed"),
             PriorityOutcome::Error(e) => code = store_error(json, "depri", e),
         }

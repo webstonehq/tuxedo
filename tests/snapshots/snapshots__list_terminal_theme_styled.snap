@@ -1,0 +1,36 @@
+---
+source: tests/snapshots.rs
+expression: buffer_to_styled(&buf)
+---
+{fg=darkgray mod=bold} FILTERS{/}{fg=#dcdcdc}                  {/} {fg=cyan}▶{/}{fg=red}▮{/}{fg=cyan}◀{/} {fg=#dcdcdc mod=bold}/tmp/tuxedo-snapshot.txt{/}{fg=darkgray}  •  15 tas{/}{fg=darkgray mod=bold} DETAIL{/}{fg=#dcdcdc}                           {/}
+{fg=#dcdcdc}                          {/}                                        {fg=#dcdcdc}                                  {/}
+{fg=green mod=bold} PROJECTS{/}{fg=#dcdcdc}                  {/}{fg=darkgray}(2){/}{fg=#dcdcdc}  {/}{fg=red mod=bold}PRIORITY A{/}{fg=#dcdcdc}  {/}{fg=darkgray}────────────────────── priority  {/}{fg=red mod=bold}(A){/}{fg=#dcdcdc}                    {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=green}+work           {/}{fg=darkgray}  4{/}{fg=#dcdcdc}    {/}{fg=black bg=gray}  1 {/}{fg=black bg=gray mod=bold}▸ (A) {/}{fg=black bg=gray}Finish Q2 board deck +work @l…{/}{fg=darkgray} created   {/}{fg=#dcdcdc}2026-05-01             {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=green}+health         {/}{fg=darkgray}  3{/}{fg=#dcdcdc}    {/}{fg=darkgray}  2 {/}{fg=cyan}  {/}{fg=red mod=bold}(A) {/}{fg=#dcdcdc}Call dentist to reschedule cl…{/}{fg=darkgray} due       {/}{fg=#dcdcdc}2026-05-06  {/}{fg=red}today{/}{fg=#dcdcdc}      {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=green}+finance        {/}{fg=darkgray}  2{/}{fg=#dcdcdc}     {/}{fg=darkgray}(3){/}{fg=#dcdcdc}  {/}{fg=yellow mod=bold}PRIORITY B{/}{fg=#dcdcdc}  {/}{fg=darkgray}────────────────────── projects  {/}{fg=green}+work{/}{fg=#dcdcdc}                  {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=green}+home           {/}{fg=darkgray}  1{/}{fg=#dcdcdc}    {/}{fg=darkgray}  3 {/}{fg=cyan}  {/}{fg=yellow mod=bold}(B) {/}{fg=#dcdcdc}Review pull requests for auth…{/}{fg=darkgray} contexts  {/}{fg=yellow}@laptop{/}{fg=#dcdcdc}                {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=green}+learning       {/}{fg=darkgray}  1{/}{fg=#dcdcdc}    {/}{fg=darkgray}  4 {/}{fg=cyan}  {/}{fg=yellow mod=bold}(B) {/}{fg=#dcdcdc}Renew passport before summer …                                  {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=green}+personal       {/}{fg=darkgray}  1{/}{fg=#dcdcdc}    {/}{fg=darkgray}  5 {/}{fg=cyan}  {/}{fg=yellow mod=bold}(B) {/}{fg=#dcdcdc}Draft hiring rubric for senio…{/}{fg=darkgray mod=bold} RAW{/}{fg=#dcdcdc}                              {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=green}+travel         {/}{fg=darkgray}  1{/}{fg=#dcdcdc}     {/}{fg=darkgray}(2){/}{fg=#dcdcdc}  {/}{fg=green mod=bold}PRIORITY C{/}{fg=#dcdcdc}  {/}{fg=darkgray}──────────────────────{/}{fg=#dcdcdc}                                  {/}
+{fg=#dcdcdc}                          {/}{fg=darkgray}  6 {/}{fg=cyan}  {/}{fg=green mod=bold}(C) {/}{fg=#dcdcdc}Pay quarterly estimated taxes… {/}{fg=red mod=bold}(A){/}{fg=#dcdcdc} 2026-05-01 Finish Q2 board   {/}
+{fg=yellow mod=bold} CONTEXTS{/}{fg=#dcdcdc}                 {/}{fg=darkgray}  7 {/}{fg=cyan}  {/}{fg=green mod=bold}(C) {/}{fg=#dcdcdc}Order new running shoes {/}{fg=green}+heal…{/}{fg=#dcdcdc} deck {/}{fg=green}+work{/}{fg=#dcdcdc} {/}{fg=yellow}@laptop{/}{fg=#dcdcdc}               {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=yellow}@errands        {/}{fg=darkgray}  4{/}{fg=#dcdcdc}     {/}{fg=darkgray}(8){/}{fg=#dcdcdc}  {/}{fg=darkgray mod=bold}NO PRIORITY{/}{fg=#dcdcdc}  {/}{fg=darkgray}─────────────────────{/}{fg=#dcdcdc} {/}{fg=red mod=bold}due:2026-05-06{/}{fg=#dcdcdc}                   {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=yellow}@home           {/}{fg=darkgray}  4{/}{fg=#dcdcdc}    {/}{fg=darkgray}  8 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Migrate analytics to new pipe…                                  {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=yellow}@laptop         {/}{fg=darkgray}  4{/}{fg=#dcdcdc}    {/}{fg=darkgray}  9 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Pay rent {/}{fg=darkgray}due:2026-05-15{/}{fg=#dcdcdc} {/}{fg=darkgray}rec:+…{/}{fg=#dcdcdc}                                  {/}
+{fg=#dcdcdc} {/}{fg=cyan}  {/}{fg=yellow}@phone          {/}{fg=darkgray}  3{/}{fg=#dcdcdc}    {/}{fg=darkgray} 10 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Pick up dry cleaning {/}{fg=yellow}@errands{/}{fg=#dcdcdc}                                   {/}
+{fg=#dcdcdc}                          {/}{fg=darkgray} 11 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Schedule annual physical {/}{fg=yellow}@pho…{/}{fg=#dcdcdc}                                  {/}
+{fg=#dcdcdc}                          {/}{fg=darkgray} 12 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Read "Designing Data-Intensiv…                                  {/}
+{fg=#dcdcdc}                          {/}{fg=darkgray} 13 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Send thank-you note to mentor…                                  {/}
+{fg=#dcdcdc}                          {/}{fg=darkgray} 14 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Plan Saturday hike with K. {/}{fg=yellow}@p…{/}{fg=#dcdcdc}                                  {/}
+{fg=#dcdcdc}                          {/}{fg=darkgray} 15 {/}{fg=cyan}  {/}{fg=#dcdcdc}    Replace bathroom faucet washe…                                  {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=#dcdcdc}                                                                                                    {/}
+{fg=black bg=cyan mod=bold} NORMAL {/}  j/k · n new · r reschedule · x done · / search · ? {fg=darkgray}15 open · 2026-05-06 · tuxedo 2026.8.1 {/}

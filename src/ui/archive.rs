@@ -1,3 +1,4 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -9,7 +10,7 @@ use crate::ui::{header, keep_cursor_visible, task_row};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.bg));
+    super::fill_bg(frame, area, Style::default().bg(theme.bg.color));
 
     let [header_area, _sp, body_area] = Layout::vertical([
         Constraint::Length(1),
@@ -18,7 +19,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
-    let filter_label = header::filter_label(&app.filter);
+    let filter_label = header::filter_label(&app.filter, |d| app.display_day(d));
     header::render(
         frame,
         header_area,
@@ -48,9 +49,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         };
         let para = Paragraph::new(vec![Line::from(Span::styled(
             msg.to_string(),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ))])
-        .style(Style::default().bg(theme.bg).fg(theme.fg));
+        .style(Style::default().bg(theme.bg.color).ink(theme.fg));
         frame.render_widget(para, body_area);
         return;
     }
@@ -87,15 +88,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(
-                    date.to_string(),
+                    app.prefs.display_date(date).into_owned(),
                     Style::default()
-                        .fg(theme.accent)
+                        .ink(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::raw("  "),
                 Span::styled(
                     format!("{} completed", count),
-                    Style::default().fg(theme.dim),
+                    Style::default().ink(theme.dim),
                 ),
             ]));
             last_date = Some(date);
@@ -110,16 +111,24 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             selected: false,
             show_line_num: app.prefs.layout.line_num,
             match_term: None,
+            search_mode: app.prefs.search_mode,
             today: app.today(),
+            now: app.now_time(),
             hidden_keys: &app.prefs.hidden_keys,
+            status_markers: app.prefs.status_markers,
+            date_format: app.prefs.date_format.as_deref(),
             blocked: false,
+            relative_dates: app.prefs.relative_dates,
         };
         if i == app.cursor {
             cursor_line = Some(lines.len());
             cursor_header_line = header_line;
         }
         row_index.push((lines.len(), i));
-        lines.push(task_row::build_line(task, opts, theme));
+        lines.push(task_row::ellipsize(
+            task_row::build_line(task, opts, theme),
+            body_area.width,
+        ));
     }
 
     let scroll_cell = &app.view_scroll[View::Archive.idx()];
@@ -134,7 +143,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     app.view_row_index[View::Archive.idx()].replace(row_index);
 
     let para = Paragraph::new(lines)
-        .style(Style::default().bg(theme.bg).fg(theme.fg))
+        .style(Style::default().bg(theme.bg.color).ink(theme.fg))
         .scroll((scroll, 0));
     frame.render_widget(para, body_area);
 }

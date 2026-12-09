@@ -21,8 +21,8 @@ use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
 use tuxedo::app::{
-    App, BuilderField, CalendarState, CalendarTarget, Density, DraftOverlay, Mode,
-    PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
+    App, BuilderField, CalendarState, CalendarTarget, Density, DraftOverlay, FilterOrder,
+    FilterSection, Mode, PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
 };
 use tuxedo::config::Config;
 use tuxedo::recurrence::RecUnit;
@@ -244,6 +244,17 @@ fn list_default() {
 }
 
 #[test]
+fn list_terminal_theme() {
+    let mut app = make_app();
+    let idx = tuxedo::theme::all()
+        .iter()
+        .position(|t| t.name == "Terminal")
+        .expect("Terminal theme registered");
+    app.prefs.set_theme_idx(idx);
+    snapshot_app("list_terminal_theme", &app);
+}
+
+#[test]
 fn list_with_search() {
     let mut app = make_app();
     app.set_search("work".to_string());
@@ -290,6 +301,21 @@ fn list_sidebar_empty_hints() {
     app.config_path = Some(scratch_config_path());
     app.prefs.density = Density::Compact;
     snapshot_app("list_sidebar_empty_hints", &app);
+}
+
+#[test]
+fn list_sidebar_alpha_saved_first() {
+    // `filter_order = alpha` + `filter_sections = saved, contexts`: SAVED on
+    // top, CONTEXTS before PROJECTS, names alphabetical rather than by count.
+    let mut app = make_app();
+    app.reload_config(Config {
+        filters: vec![("errands".into(), "@errands".into())],
+        filter_order: Some(FilterOrder::Alpha),
+        filter_sections: FilterSection::parse_list("saved, contexts"),
+        ..Config::default()
+    });
+    app.prefs.density = Density::Compact;
+    snapshot_app("list_sidebar_alpha_saved_first", &app);
 }
 
 #[test]
@@ -389,6 +415,36 @@ fn insert_dialog() {
     snapshot_app("insert_dialog", &app);
 }
 
+/// A task longer than the dialog soft-wraps onto extra input rows (breaking
+/// after spaces) and the dialog grows to show all of it. The cursor sits at
+/// the start after `0`, drawn on the first wrapped row.
+#[test]
+fn insert_dialog_long_task_wraps() {
+    let mut app = make_app();
+    app.mode = Mode::Insert;
+    app.draft_set(
+        "(A) 2026-05-01 Renew the passport before the summer trip and book the visa \
+         appointment +travel @errands due:2026-06-15 id:pass sec:home zone:eu note:passport.md"
+            .to_string(),
+    );
+    app.draft_home();
+    snapshot_app("insert_dialog_long_task_wraps", &app);
+}
+
+/// The autocomplete popup anchors below the grown dialog, not over the
+/// wrapped input rows.
+#[test]
+fn insert_dialog_wrapped_autocomplete_anchors_below() {
+    let mut app = make_app();
+    app.mode = Mode::Insert;
+    app.draft_set_insert(
+        "Pick up the dry cleaning on the way home and drop the library books at the branch \
+         before it closes +fin"
+            .to_string(),
+    );
+    snapshot_app("insert_dialog_wrapped_autocomplete_anchors_below", &app);
+}
+
 #[test]
 fn insert_dialog_after_nl_parse() {
     // Type a prose buffer, press Enter once: the NL pre-pass rewrites the
@@ -441,6 +497,7 @@ fn insert_calendar_for_due() {
             target: CalendarTarget::Due,
             focused: chrono::NaiveDate::from_ymd_opt(2026, 5, 7).expect("static date"),
             anchor: None,
+            bulk: false,
         })));
     snapshot_app("insert_calendar_for_due", &app);
 }

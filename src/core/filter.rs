@@ -9,9 +9,9 @@ use std::cmp::Ordering;
 
 use chrono::{Datelike, Days, NaiveDate};
 
-use crate::app::{Filter, Sort, WeekStart};
+use crate::app::{Filter, FilterOrder, Sort, WeekStart};
 use crate::due_filter;
-use crate::search::subseq_match_ci;
+use crate::search::{SearchMode, match_ci};
 use crate::threshold;
 use crate::todo::{self, Task};
 
@@ -85,50 +85,55 @@ pub fn sort_by_prefs(idxs: &mut [usize], tasks: &[Task], sort: Sort) {
     }
 }
 
-/// A search string resolved once per query: the literal text to
-/// subsequence-match, plus an inclusive `due:` range if the query had a
+/// A search string resolved once per query: the literal text to match
+/// (per [`SearchMode`]), plus an inclusive `due:` range if the query had a
 /// parseable `due:` term. Building this is not free — a `due:` value can
 /// drive a business-day walk in [`crate::threshold`] — so callers resolve it
 /// once per search change via [`resolve_needle`] and reuse it across every
 /// task, rather than re-parsing per task inside [`passes_user_filter`].
 pub struct ResolvedNeedle {
-    /// Remaining free text to subsequence-match against the task body — the
+    /// Remaining free text to match against the task body — the
     /// original search with any parsed `due:` term removed. Equal to the
     /// original search string when no `due:` term parsed.
     pub text: String,
     due_range: Option<(String, String)>,
+    mode: SearchMode,
 }
 
 /// Resolve `needle` against `today`: pull the first parseable `due:` term out
 /// (if any) and compute its inclusive range, leaving the rest as literal
 /// search text. An unparseable `due:` term, or a second `due:` term, is left
 /// in place as literal text — only the first parseable one is honored.
-pub fn resolve_needle(needle: &str, today: &str) -> ResolvedNeedle {
+pub fn resolve_needle(needle: &str, today: &str, mode: SearchMode) -> ResolvedNeedle {
     match extract_due_range(needle, today) {
         Some((rest, range)) => ResolvedNeedle {
             text: rest,
             due_range: Some(range),
+            mode,
         },
         None => ResolvedNeedle {
             text: needle.to_string(),
             due_range: None,
+            mode,
         },
     }
 }
 
 /// Project / context / search predicate, shared by every view that honors
-/// user filters. `needle` matches as a case-insensitive subsequence of the
-/// task body — chars must appear in order, gaps allowed. When it carries a
-/// resolved `due:` range, that's matched against `t.due` instead; see
-/// [`resolve_needle`].
+/// user filters. A task must carry ANY selected project and ANY selected
+/// context (each check skipped when nothing is selected). `needle` matches
+/// the task body case-insensitively, as a subsequence or contiguous substring
+/// per its [`SearchMode`]. When it carries a resolved `due:` range, that's
+/// matched against `t.due` instead; see [`resolve_needle`].
 pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNeedle>) -> bool {
-    if let Some(p) = &filter.project
-        && !t.projects.iter().any(|x| x == p)
-    {
+    if !filter.projects.is_empty() && !t.projects.iter().any(|x| filter.projects.contains(x)) {
         return false;
     }
-    if let Some(c) = &filter.context
-        && !t.contexts.iter().any(|x| x == c)
+    if !filter.contexts.is_empty() && !t.contexts.iter().any(|x| filter.contexts.contains(x)) {
+        return false;
+    }
+    if let Some(d) = &filter.due
+        && t.due.as_deref() != Some(d.as_str())
     {
         return false;
     }
@@ -141,7 +146,7 @@ pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNee
         }
         if !needle.text.is_empty() {
             let body = todo::body_after_priority(&t.raw);
-            if subseq_match_ci(body, &needle.text).is_none() {
+            if match_ci(body, &needle.text, needle.mode).is_none() {
                 return false;
             }
         }
@@ -204,19 +209,18 @@ pub fn is_future_threshold(t: &Task, today: &str) -> bool {
     date.format("%Y-%m-%d").to_string().as_str() > today
 }
 
+/// Priority order: `(A)` first through `(Z)`, unprioritized after every
+/// letter so it never ties with `(Z)`.
+fn cmp_prio(a: Option<char>, b: Option<char>) -> Ordering {
+    (a.is_none(), a).cmp(&(b.is_none(), b))
+}
+
 /// Sort by priority asc (None last), tie-broken by due-date asc.
 fn cmp_priority(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
     |&a, &b| {
         let ta = &tasks[a];
         let tb = &tasks[b];
-        let pa = ta.priority.unwrap_or('Z');
-        let pb = tb.priority.unwrap_or('Z');
-        pa.cmp(&pb).then_with(|| {
-            ta.due
-                .as_deref()
-                .unwrap_or("z")
-                .cmp(tb.due.as_deref().unwrap_or("z"))
-        })
+        cmp_prio(ta.priority, tb.priority).then_with(|| due_sort_key(ta).cmp(&due_sort_key(tb)))
     }
 }
 
@@ -225,26 +229,35 @@ fn cmp_due(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
     |&a, &b| {
         let ta = &tasks[a];
         let tb = &tasks[b];
-        let da = ta.due.as_deref().unwrap_or("z");
-        let db = tb.due.as_deref().unwrap_or("z");
-        da.cmp(db)
-            .then_with(|| ta.priority.unwrap_or('Z').cmp(&tb.priority.unwrap_or('Z')))
+        due_sort_key(ta)
+            .cmp(&due_sort_key(tb))
+            .then_with(|| cmp_prio(ta.priority, tb.priority))
     }
+}
+
+/// `(date, time)` ordering key: undated tasks sort last (`"z"`), and within
+/// a day timed tasks order by time ahead of date-only ones (`"~"` sorts
+/// after any digit).
+fn due_sort_key(t: &Task) -> (&str, &str) {
+    (
+        t.due.as_deref().unwrap_or("z"),
+        t.due_time.as_deref().unwrap_or("~"),
+    )
 }
 
 /// Order projects/contexts the same way the filter sidebar does:
 /// count descending, then name ascending. Used by both the picker and
 /// the sidebar so j/k advances visibly down the list.
-pub fn ordered_unique<F>(tasks: &[Task], pick: F) -> Vec<(String, usize)>
+pub fn ordered_unique<F>(tasks: &[Task], order: FilterOrder, pick: F) -> Vec<(String, usize)>
 where
     F: Fn(&Task) -> &Vec<String>,
 {
-    count_ordered(tasks.iter().filter(|t| !t.done), pick)
+    count_ordered(tasks.iter().filter(|t| !t.done), order, pick)
 }
 
 /// [`ordered_unique`] over an arbitrary task set, counting every task given
 /// (the archive view counts done.txt, where every task is done).
-pub fn count_ordered<'a, I, F>(tasks: I, pick: F) -> Vec<(String, usize)>
+pub fn count_ordered<'a, I, F>(tasks: I, order: FilterOrder, pick: F) -> Vec<(String, usize)>
 where
     I: IntoIterator<Item = &'a Task>,
     F: Fn(&Task) -> &Vec<String>,
@@ -257,15 +270,19 @@ where
         }
     }
     let mut out: Vec<(String, usize)> = counts.into_iter().collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    match order {
+        FilterOrder::Count => out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))),
+        // Case-insensitive; the raw name breaks ties so `Work`/`work` stay stable.
+        FilterOrder::Alpha => out.sort_by_cached_key(|(n, _)| (n.to_lowercase(), n.clone())),
+    }
     out
 }
 
-pub fn unique_values<F>(tasks: &[Task], pick: F) -> Vec<String>
+pub fn unique_values<F>(tasks: &[Task], order: FilterOrder, pick: F) -> Vec<String>
 where
     F: Fn(&Task) -> &Vec<String>,
 {
-    ordered_unique(tasks, pick)
+    ordered_unique(tasks, order, pick)
         .into_iter()
         .map(|(n, _)| n)
         .collect()
@@ -295,15 +312,96 @@ mod tests {
     }
 
     #[test]
+    fn cmp_priority_ranks_unprioritized_after_z() {
+        let raw = "none a\n(Z) z1\n(A) a\nnone b\n(Z) z2\n";
+        let tasks = crate::todo::parse_file(raw);
+        let mut idxs: Vec<usize> = (0..tasks.len()).collect();
+        idxs.sort_by(cmp_priority(&tasks));
+        let order: Vec<&str> = idxs.iter().map(|&i| tasks[i].raw.as_str()).collect();
+        assert_eq!(order, ["(A) a", "(Z) z1", "(Z) z2", "none a", "none b"]);
+    }
+
+    #[test]
+    fn cmp_due_breaks_date_ties_with_z_before_unprioritized() {
+        let raw = "none due:2026-06-01\n(Z) z due:2026-06-01\nnone2 due:2026-06-01\n";
+        let tasks = crate::todo::parse_file(raw);
+        let mut idxs: Vec<usize> = (0..tasks.len()).collect();
+        idxs.sort_by(cmp_due(&tasks));
+        let order: Vec<&str> = idxs.iter().map(|&i| tasks[i].raw.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "(Z) z due:2026-06-01",
+                "none due:2026-06-01",
+                "none2 due:2026-06-01"
+            ]
+        );
+    }
+
+    #[test]
+    fn cmp_due_orders_timed_tasks_by_time_ahead_of_date_only() {
+        let raw = "(A) all day due:2026-06-01\n(C) late due:2026-06-01T17:00\nnext day due:2026-06-02T08:00\n(B) early due:2026-06-01T09:30\n";
+        let tasks = crate::todo::parse_file(raw);
+        let mut idxs: Vec<usize> = (0..tasks.len()).collect();
+        idxs.sort_by(cmp_due(&tasks));
+        let order: Vec<&str> = idxs.iter().map(|&i| tasks[i].raw.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "(B) early due:2026-06-01T09:30",
+                "(C) late due:2026-06-01T17:00",
+                "(A) all day due:2026-06-01",
+                "next day due:2026-06-02T08:00",
+            ]
+        );
+    }
+
+    #[test]
+    fn due_range_search_matches_timed_tasks_by_date() {
+        let raw = "timed due:2026-08-04T23:59\nout due:2026-08-05T00:00\n";
+        let tasks = crate::todo::parse_file(raw);
+        let needle = resolved("due:+1w", "2026-07-28");
+        let hits: Vec<bool> = tasks
+            .iter()
+            .map(|t| passes_user_filter(t, &Filter::default(), Some(&needle)))
+            .collect();
+        assert_eq!(hits, [true, false]);
+    }
+
+    #[test]
+    fn due_bucket_uses_date_part_of_timed_due() {
+        let tasks = crate::todo::parse_file("a due:2026-07-28T08:00\n");
+        assert_eq!(
+            due_bucket(&tasks[0], "2026-07-28", &WeekStart::Monday),
+            ListDueBucket::Today
+        );
+    }
+
+    #[test]
     fn unique_values_dedups_and_sorts() {
         let raw = "(A) 2026-05-01 a +work +health\n2026-05-01 b +work\n2026-05-01 c +health\n";
         let tasks = crate::todo::parse_file(raw);
-        let projects = unique_values(&tasks, |t| &t.projects);
+        let projects = unique_values(&tasks, FilterOrder::Count, |t| &t.projects);
         assert_eq!(projects, vec!["health".to_string(), "work".to_string()]);
     }
 
+    #[test]
+    fn ordered_unique_count_vs_alpha() {
+        let raw = "a +zeta\nb +zeta\nc +Beta\nd +alpha\ne +beta\nx done +omega\n";
+        let tasks = crate::todo::parse_file(raw);
+        let names = |order| -> Vec<String> {
+            ordered_unique(&tasks, order, |t| &t.projects)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        assert_eq!(names(FilterOrder::Count), ["zeta", "Beta", "alpha", "beta"]);
+        // Case-insensitive: `Beta` and `beta` sit together, not split by ASCII case.
+        assert_eq!(names(FilterOrder::Alpha), ["alpha", "Beta", "beta", "zeta"]);
+    }
+
     fn resolved(needle: &str, today: &str) -> ResolvedNeedle {
-        resolve_needle(needle, today)
+        resolve_needle(needle, today, SearchMode::Fuzzy)
     }
 
     #[test]
@@ -392,6 +490,72 @@ mod tests {
         let needle = resolved("due:+1w groceries", "2026-07-28");
         assert!(passes_user_filter(&tasks[0], &filter, Some(&needle)));
         assert!(!passes_user_filter(&tasks[1], &filter, Some(&needle)));
+    }
+
+    #[test]
+    fn search_mode_applies_on_top_of_multi_value_tag_filters() {
+        let raw = "weekly sync +work @office
+write weekend plan +home @office
+weekly review +garden @office
+weekly call +work @phone
+";
+        let tasks = crate::todo::parse_file(raw);
+        let filter = Filter {
+            projects: vec!["work".into(), "home".into()],
+            contexts: vec!["office".into()],
+            ..Filter::default()
+        };
+        let hits = |needle: &str, mode| {
+            let needle = resolve_needle(needle, "2026-07-28", mode);
+            tasks
+                .iter()
+                .map(|t| passes_user_filter(t, &filter, Some(&needle)))
+                .collect::<Vec<_>>()
+        };
+        // Either mode: the tag lists still drop +garden and @phone.
+        assert_eq!(hits("week", SearchMode::Fuzzy), [true, true, false, false]);
+        assert_eq!(
+            hits("week", SearchMode::Substring),
+            [true, true, false, false]
+        );
+        // Only fuzzy finds the gappy "wkly"; substring needs a contiguous run.
+        assert_eq!(hits("wkly", SearchMode::Fuzzy), [true, false, false, false]);
+        assert_eq!(hits("wkly", SearchMode::Substring), [false; 4]);
+    }
+
+    #[test]
+    fn substring_mode_requires_contiguous_free_text() {
+        let raw = "Write Ledger-CLI Booking Script
+Weekly Meeting
+";
+        let tasks = crate::todo::parse_file(raw);
+        let filter = Filter::default();
+        let sub = resolve_needle("week", "2026-07-28", SearchMode::Substring);
+        assert!(!passes_user_filter(&tasks[0], &filter, Some(&sub)));
+        assert!(passes_user_filter(&tasks[1], &filter, Some(&sub)));
+        let fuzzy = resolve_needle("week", "2026-07-28", SearchMode::Fuzzy);
+        assert!(passes_user_filter(&tasks[0], &filter, Some(&fuzzy)));
+        assert!(passes_user_filter(&tasks[1], &filter, Some(&fuzzy)));
+    }
+
+    #[test]
+    fn due_range_with_free_text_works_in_both_modes() {
+        let raw = "buy groceries due:2026-08-01
+buy groceries due:2026-09-01
+big rocks due:2026-08-01
+";
+        let tasks = crate::todo::parse_file(raw);
+        let filter = Filter::default();
+        for mode in [SearchMode::Fuzzy, SearchMode::Substring] {
+            let needle = resolve_needle("due:+1w groc", "2026-07-28", mode);
+            assert!(passes_user_filter(&tasks[0], &filter, Some(&needle)));
+            assert!(!passes_user_filter(&tasks[1], &filter, Some(&needle)));
+        }
+        // "groc" is a subsequence of "big rocks" but not a substring.
+        let fuzzy = resolve_needle("due:+1w groc", "2026-07-28", SearchMode::Fuzzy);
+        assert!(passes_user_filter(&tasks[2], &filter, Some(&fuzzy)));
+        let sub = resolve_needle("due:+1w groc", "2026-07-28", SearchMode::Substring);
+        assert!(!passes_user_filter(&tasks[2], &filter, Some(&sub)));
     }
 
     #[test]

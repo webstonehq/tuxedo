@@ -22,6 +22,7 @@ use std::ops::Range;
 use super::App;
 use crate::recurrence::{self, RecSpec, RecUnit};
 use crate::threshold::{self, ThresholdSpec};
+use crate::todo;
 
 // ---------------------------------------------------------------------------
 // Catalog
@@ -115,6 +116,9 @@ pub struct CalendarState {
     /// the empty literal before writing the chosen value. `None` for slash-
     /// menu opens; accept then uses `apply_kv` directly.
     pub anchor: Option<usize>,
+    /// Opened by Visual `r`: accept/clear write `due:` to every selected task
+    /// instead of the draft, and accept/clear/cancel return to Visual.
+    pub bulk: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,7 +439,7 @@ impl App {
             CalendarTarget::Threshold => find_kv_value(self.draft.text(), "t"),
         };
         let focused = existing
-            .and_then(|v| NaiveDate::parse_from_str(&v, "%Y-%m-%d").ok())
+            .and_then(|v| NaiveDate::parse_from_str(todo::split_due(&v).0, "%Y-%m-%d").ok())
             .or_else(|| NaiveDate::parse_from_str(self.store.today(), "%Y-%m-%d").ok())
             .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).expect("static date"));
         self.draft
@@ -443,7 +447,33 @@ impl App {
                 target,
                 focused,
                 anchor,
+                bulk: false,
             })));
+    }
+
+    /// Visual `r`: open the due-date calendar for the whole selection,
+    /// focused on the cursor task's due date (else today). The dialog shows
+    /// the cursor task for reference; its text is never saved.
+    pub fn begin_reschedule_selected(&mut self) {
+        let raw = self
+            .cur_abs()
+            .and_then(|i| self.task_raw(i))
+            .unwrap_or_default();
+        self.selection.exit_edit();
+        self.draft_set_insert(raw);
+        self.mode = super::types::Mode::Insert;
+        self.open_calendar(CalendarTarget::Due);
+        if let Some(DraftOverlay::Calendar(s)) = self.draft.overlay_mut() {
+            s.bulk = true;
+        }
+    }
+
+    /// End a bulk reschedule: close the dialog, back to Visual, then apply
+    /// `date` (`None` clears `due:`) to the selection.
+    fn finish_bulk_reschedule(&mut self, date: Option<&str>) {
+        self.draft_clear();
+        self.mode = super::types::Mode::Visual;
+        self.set_due_on_selected(date);
     }
 
     pub fn calendar_state(&self) -> Option<&CalendarState> {
@@ -507,12 +537,26 @@ impl App {
         };
         let target = s.target;
         let anchor = s.anchor;
-        let date_str = s.focused.format("%Y-%m-%d").to_string();
+        let mut date_str = s.focused.format("%Y-%m-%d").to_string();
+        if s.bulk {
+            // Each selected task keeps its own `due:` time (see
+            // `set_due_on_selected`).
+            self.finish_bulk_reschedule(Some(&date_str));
+            return;
+        }
         self.draft.set_overlay(None);
         let key = match target {
             CalendarTarget::Due => "due",
             CalendarTarget::Threshold => "t",
         };
+        // Picking a new day keeps an existing `due:` time (read before the
+        // trigger strip so a time typed into the trigger token survives too).
+        if target == CalendarTarget::Due
+            && let Some(v) = find_kv_value(self.draft.text(), "due")
+            && let (_, Some(time)) = todo::split_due(&v)
+        {
+            date_str = todo::join_due(&date_str, Some(time));
+        }
         if let Some(a) = anchor {
             // Auto-trigger: remove the just-typed `KEY:` literal (and its
             // leading space) so apply_kv finds/replaces the canonical token
@@ -531,6 +575,10 @@ impl App {
         };
         let target = s.target;
         let anchor = s.anchor;
+        if s.bulk {
+            self.finish_bulk_reschedule(None);
+            return;
+        }
         self.draft.set_overlay(None);
         let key = match target {
             CalendarTarget::Due => "due",
@@ -546,6 +594,11 @@ impl App {
     /// autocomplete model where Esc dismisses the popup but keeps any literal
     /// the user has typed so they can finish it by hand.
     pub fn calendar_cancel(&mut self) {
+        if self.calendar_state().is_some_and(|s| s.bulk) {
+            self.draft_clear();
+            self.mode = super::types::Mode::Visual;
+            return;
+        }
         self.draft.set_overlay(None);
     }
 
@@ -580,7 +633,7 @@ impl App {
                 .split(|c: char| c.is_ascii_whitespace())
                 .next()
                 .unwrap_or("");
-            NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+            NaiveDate::parse_from_str(todo::split_due(value).0, "%Y-%m-%d").ok()
         };
         if let Some(date) = parsed_date
             && let Some(DraftOverlay::Calendar(s)) = self.draft.overlay_mut()
@@ -926,6 +979,25 @@ fn find_kv_value(text: &str, key: &str) -> Option<String> {
     tok.split_once(':').map(|(_, v)| v.to_string())
 }
 
+/// `text` with its `key:value` token set to `value` (replaced in place, or
+/// appended), or removed when `value` is `None`. The line-level counterpart
+/// of [`App::apply_kv`], used for bulk edits that never touch the draft.
+pub(super) fn with_kv(text: &str, key: &str, value: Option<&str>) -> String {
+    let mut tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+    let existing = find_kv_token_range(text, key)
+        .map(|range| &text[range])
+        .and_then(|tok| tokens.iter().position(|t| t == tok));
+    match (existing, value) {
+        (Some(i), Some(v)) => tokens[i] = format!("{key}:{v}"),
+        (Some(i), None) => {
+            tokens.remove(i);
+        }
+        (None, Some(v)) => tokens.push(format!("{key}:{v}")),
+        (None, None) => {}
+    }
+    tokens.join(" ")
+}
+
 /// Leading priority letter, if the line starts with `(X) `.
 fn find_priority(text: &str) -> Option<char> {
     let bytes = text.as_bytes();
@@ -1236,6 +1308,20 @@ mod tests {
         app.open_calendar(CalendarTarget::Due);
         app.calendar_clear();
         assert_eq!(app.draft.text(), "Buy milk");
+    }
+
+    #[test]
+    fn calendar_accept_keeps_existing_due_time() {
+        let mut app = build_app("");
+        app.draft_set("Standup due:2026-07-04T09:30 +work".into());
+        app.open_calendar(CalendarTarget::Due);
+        assert_eq!(
+            app.calendar_state().unwrap().focused,
+            NaiveDate::from_ymd_opt(2026, 7, 4).unwrap()
+        );
+        app.calendar_move(1, 0);
+        app.calendar_accept();
+        assert_eq!(app.draft.text(), "Standup due:2026-07-05T09:30 +work");
     }
 
     #[test]

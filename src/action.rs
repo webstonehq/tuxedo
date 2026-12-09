@@ -27,6 +27,7 @@ pub enum Action {
     OpenSettings,
     OpenCommandPalette,
     Undo,
+    Redo,
     ToggleVisual,
     ToggleSelected,
     GoList,
@@ -35,6 +36,8 @@ pub enum Action {
     ArmF,
     PickProject,
     PickContext,
+    /// `fd` — open the due-date picker.
+    PickDueDate,
     /// `ff` — open the saved-search cycle picker.
     PickSavedFilter,
     /// `fs` — name the active `/`-search and persist it.
@@ -54,10 +57,10 @@ pub enum Action {
     ToggleShowDone,
     ToggleShowFuture,
     ToggleShowBlocked,
+    ToggleRelativeDates,
     CopyLine,
     CopyBody,
     OpenNote,
-    CreateOrOpenNote,
     EscapeStack,
     /// Open the phone-capture overlay (QR + URL). First invocation lazily
     /// binds the HTTP server; subsequent invocations just re-show the
@@ -77,6 +80,10 @@ pub enum Action {
     /// when the editor exits. No default key (command palette, or bind
     /// `edit_file` in keybinds.toml).
     EditFile,
+    /// `.` — replay the last repeatable change (project, context, GitHub
+    /// issue, priority, complete, delete) on the cursor task or the Visual
+    /// selection.
+    RepeatLast,
 }
 
 impl Action {
@@ -104,6 +111,7 @@ impl Action {
             "open_settings" | "settings" => Some(Self::OpenSettings),
             "open_command_palette" | "command_palette" => Some(Self::OpenCommandPalette),
             "undo" => Some(Self::Undo),
+            "redo" => Some(Self::Redo),
             "toggle_visual" => Some(Self::ToggleVisual),
             "toggle_selected" => Some(Self::ToggleSelected),
             "go_list" | "list" => Some(Self::GoList),
@@ -112,6 +120,7 @@ impl Action {
             "arm_f" => Some(Self::ArmF),
             "pick_project" => Some(Self::PickProject),
             "pick_context" => Some(Self::PickContext),
+            "pick_due_date" => Some(Self::PickDueDate),
             "pick_saved_filter" => Some(Self::PickSavedFilter),
             "save_current_filter" => Some(Self::SaveCurrentFilter),
             "cycle_sort" => Some(Self::CycleSort),
@@ -127,10 +136,12 @@ impl Action {
             "toggle_show_done" => Some(Self::ToggleShowDone),
             "toggle_show_future" => Some(Self::ToggleShowFuture),
             "toggle_show_blocked" => Some(Self::ToggleShowBlocked),
+            "toggle_relative_dates" => Some(Self::ToggleRelativeDates),
             "copy_line" => Some(Self::CopyLine),
             "copy_body" => Some(Self::CopyBody),
-            "open_note" | "note" => Some(Self::OpenNote),
-            "create_or_open_note" | "create_note" => Some(Self::CreateOrOpenNote),
+            // `create_or_open_note` / `create_note` named the old `O` action,
+            // now folded into `o`; keep accepting them in keybinds.toml.
+            "open_note" | "note" | "create_or_open_note" | "create_note" => Some(Self::OpenNote),
             "escape_stack" | "escape" => Some(Self::EscapeStack),
             "open_share" | "share" => Some(Self::OpenShare),
             "open_theme_picker" | "theme_picker" => Some(Self::OpenThemePicker),
@@ -139,6 +150,7 @@ impl Action {
             "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
             "launch_editor" => Some(Self::LaunchEditor),
             "edit_file" => Some(Self::EditFile),
+            "repeat_last" | "repeat" => Some(Self::RepeatLast),
             _ => None,
         }
     }
@@ -221,6 +233,14 @@ mod tests {
     }
 
     #[test]
+    fn repeat_last_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("repeat_last"),
+            Some(Action::RepeatLast)
+        );
+    }
+
+    #[test]
     fn open_theme_picker_is_rebindable() {
         assert_eq!(
             Action::from_keybind_name("open_theme_picker"),
@@ -241,11 +261,11 @@ mod tests {
         assert_eq!(Action::from_keybind_name("note"), Some(Action::OpenNote));
         assert_eq!(
             Action::from_keybind_name("create_or_open_note"),
-            Some(Action::CreateOrOpenNote)
+            Some(Action::OpenNote)
         );
         assert_eq!(
             Action::from_keybind_name("create_note"),
-            Some(Action::CreateOrOpenNote)
+            Some(Action::OpenNote)
         );
     }
 

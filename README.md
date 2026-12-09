@@ -314,6 +314,7 @@ toggle_archive_view = "a"
 archive_completed   = "A"
 toggle_show_done    = "H"
 toggle_show_future  = "F"
+toggle_show_blocked = "B"
 
 # Layout & theme
 toggle_left_pane  = "["
@@ -435,6 +436,7 @@ The modal keys below apply in Normal mode:
 | `l` | list (default) view |
 | `a` | toggle archive view |
 | `A` | archive completed tasks → `done.txt` |
+| `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
 | `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
 | `O` | create the current task's note if needed, then open it |
@@ -519,6 +521,36 @@ Recurring example:
 
 Pressing `x` on the line above marks the original complete *and* inserts
 `2026-05-09 Pay rent due:2026-06-15 rec:+1m`. `u` undoes both at once.
+
+### Dependencies
+
+tuxedo follows [topydo](https://github.com/topydo/topydo)'s convention, so
+files stay interchangeable:
+
+- `id:N` goes on the task that has dependencies. Only the first `id:` on a
+  line counts.
+- `p:N` goes on each task it depends on. A task can carry several `p:` tags
+  when it is a prerequisite of more than one task.
+- A task is **blocked** while any task that is not done carries a `p:`
+  pointing at its `id:`. Completing (or deleting) the last one unblocks it.
+
+IDs are short: an integer or a slug you write yourself.
+
+```
+Ship release id:1
+Write changelog p:1
+Tag the build p:1 p:2
+Publish docs id:2
+```
+
+Here `Ship release` stays blocked until both `Write changelog` and `Tag the
+build` are done, and `Publish docs` until `Tag the build` is done.
+
+Blocked tasks show dimmed in the list. Press `B` (or set
+`show_blocked = false` in the [config](#configuration)) to hide them
+instead. Tasks in a dependency cycle (`A id:1 p:2`, `B id:2 p:1`) block
+each other, so with `show_blocked = false` every task in the cycle is
+hidden until you complete one of them.
 
 ## Natural-language add
 
@@ -661,6 +693,17 @@ Matching is case-insensitive. Hiding is purely visual — the tags stay on
 disk untouched, still serialize, and still show in the detail pane's **RAW**
 section (a deliberate escape hatch). Searches still match hidden text; the
 hidden characters just aren't drawn.
+
+### Blocked tasks
+
+Tasks blocked by an undone [dependency](#dependencies) are shown dimmed by
+default. To hide them from the main list, set:
+
+```toml
+show_blocked = false
+```
+
+`B` toggles the setting in-app and writes it back to `config.toml`.
 
 ## Development
 

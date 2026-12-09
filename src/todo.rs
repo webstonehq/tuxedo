@@ -56,10 +56,13 @@ pub struct Task {
     /// filter parses it on demand via `crate::threshold`.
     pub threshold: Option<String>,
     pub notes: Vec<String>,
-    /// Raw value of the `id:` tag if present.
+    /// Value of the first `id:` tag, if present. Dependency target: this task
+    /// is blocked while any undone task carries a matching `p:` (topydo
+    /// convention). Later `id:` tags are ignored.
     pub id: Option<String>,
-    /// Raw value of the `needs:` tag if present.
-    pub needs: Option<String>,
+    /// Values of every `p:` tag, in order. Each names the `id:` of a task
+    /// that waits on this one.
+    pub parents: Vec<String>,
 }
 
 pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
@@ -99,7 +102,7 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
     let threshold = find_kv(rest, "t");
     let notes = find_quoted_kv(rest, "note");
     let id = find_kv(rest, "id");
-    let needs = find_kv(rest, "needs");
+    let parents = find_kv_all(rest, "p");
     let clean_raw = body_after_quoted_kv(line);
 
     Ok(Task {
@@ -116,7 +119,7 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
         threshold,
         notes,
         id,
-        needs,
+        parents,
     })
 }
 
@@ -178,17 +181,19 @@ fn collect_tokens(s: &str, sigil: char) -> Vec<String> {
 /// Find the value of `key:value` for a specific key. Returns the first hit;
 /// later duplicates are ignored.
 fn find_kv(s: &str, key: &str) -> Option<String> {
-    for tok in s.split_whitespace() {
-        if let Some((k, v)) = tok.split_once(':')
-            && is_valid_key(k)
-            && !v.is_empty()
-            && !v.starts_with('"')
-            && k == key
-        {
-            return Some(v.to_string());
-        }
-    }
-    None
+    kv_values(s, key).next().map(str::to_string)
+}
+
+/// Every value of `key:value` for a specific key, in order of appearance.
+fn find_kv_all(s: &str, key: &str) -> Vec<String> {
+    kv_values(s, key).map(str::to_string).collect()
+}
+
+fn kv_values<'a>(s: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    s.split_whitespace().filter_map(move |tok| {
+        let (k, v) = tok.split_once(':')?;
+        (is_valid_key(k) && !v.is_empty() && !v.starts_with('"') && k == key).then_some(v)
+    })
 }
 
 /// Find the value of `key:"value" where value can contain spaces and is enclosed in double quotes.
@@ -683,9 +688,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_id_and_needs() {
-        let t = parse_line("Build wall id:wall needs:foundation").unwrap();
-        assert_eq!(t.id.as_deref(), Some("wall"));
-        assert_eq!(t.needs.as_deref(), Some("foundation"));
+    fn parses_id_and_every_p_value() {
+        let t = parse_line("Pour foundation id:1 p:2 p:wall").unwrap();
+        assert_eq!(t.id.as_deref(), Some("1"));
+        assert_eq!(t.parents, vec!["2".to_string(), "wall".to_string()]);
     }
 }

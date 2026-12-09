@@ -117,6 +117,9 @@ pub struct App {
     /// `Sort::File`; priority/due bucket keys under other List sorts; date
     /// keys for Archive. Renderers read this to draw section headers.
     visible_groups: Vec<crate::app::visibility::GroupKey>,
+    /// Parallel to `visible_cache`: `visible_blocked[i]` is true when the row
+    /// is blocked by an undone `p:` child. Always false in Archive.
+    visible_blocked: Vec<bool>,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `CARGO_PKG_VERSION` to
@@ -205,6 +208,7 @@ impl App {
             should_quit: false,
             visible_cache: Vec::new(),
             visible_groups: Vec::new(),
+            visible_blocked: Vec::new(),
             latest_version: None,
             update_check: None,
             saved_filters,

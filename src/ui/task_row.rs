@@ -19,8 +19,7 @@ pub struct RowOpts<'a> {
     /// rendered body. Empty (the common case) means render everything,
     /// byte-for-byte as before.
     pub hidden_keys: &'a [String],
-    /// True when this task has a `needs:` reference pointing to an existing
-    /// undone task.
+    /// True when an undone task carries a `p:` pointing at this task's `id:`.
     pub blocked: bool,
 }
 

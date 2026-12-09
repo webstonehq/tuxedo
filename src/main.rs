@@ -2401,6 +2401,16 @@ mod tests {
     }
 
     #[test]
+    fn cycle_priority_on_done_task_flashes_and_keeps_line() {
+        let raw = "x 2026-05-05 2026-05-01 report pri:A";
+        let mut app = build_app_with_raw(&format!("{raw}\n"));
+        apply_action(&mut app, Action::ToggleShowDone);
+        apply_action(&mut app, Action::CyclePriority);
+        assert_eq!(app.flash_active(), Some("press x to reactivate first"));
+        assert_eq!(app.tasks()[0].raw, raw);
+    }
+
+    #[test]
     fn archive_mutations_flash_readonly() {
         let mut app = build_app_with_archive("a\n", Some("x 2026-05-02 2026-04-02 done one\n"));
         app.set_view(View::Archive);

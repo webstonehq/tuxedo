@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::app::WeekStart;
 use crate::app::{Density, GroupBy, Sort};
 use crate::hooks::HookConfig;
+use crate::search::SearchMode;
 
 /// Archive (done.txt) tags offered by autocomplete.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +118,9 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// How `/` search, saved filters and `tuxedo ls` terms match free text.
+    /// `None` means fuzzy. Serialized as `search_mode = "substring"`.
+    pub search_mode: Option<SearchMode>,
 }
 
 impl Config {
@@ -250,6 +254,7 @@ fn parse(s: &str) -> Config {
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
+            "search_mode" => c.search_mode = v.parse().ok(),
             "include_in_autocomplete" => {
                 c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
             }
@@ -365,6 +370,9 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
     }
+    if let Some(v) = c.search_mode {
+        let _ = writeln!(out, "search_mode = {}", quote(v.as_str()));
+    }
     match &c.include_in_autocomplete {
         None => {}
         Some(ArchiveAutocomplete::All) => {
@@ -471,6 +479,21 @@ mod tests {
     }
 
     #[test]
+    fn search_mode_parses_and_defaults_to_fuzzy() {
+        assert_eq!(
+            parse("search_mode = \"substring\"\n").search_mode,
+            Some(SearchMode::Substring)
+        );
+        assert_eq!(
+            parse("search_mode = fuzzy\n").search_mode,
+            Some(SearchMode::Fuzzy)
+        );
+        assert_eq!(parse("search_mode = regex\n").search_mode, None);
+        let prefs = crate::app::Prefs::from_config(Config::default());
+        assert_eq!(prefs.search_mode, SearchMode::Fuzzy);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
@@ -504,6 +527,7 @@ mod tests {
             recurrence_builder: Some(false),
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
+            search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
         };
 
@@ -796,6 +820,7 @@ mod tests {
             recurrence_builder: Some(false),
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
+            search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
         };
         written.save_to(&path).expect("save should succeed");

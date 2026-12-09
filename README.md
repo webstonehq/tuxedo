@@ -25,7 +25,7 @@ For a more in-depth walkthrough, please watch [this video](https://www.youtube.c
 - **Natural-language add.** Type prose into the add prompt — `Pay rent monthly on the first, show 3 days before due, project home` — and tuxedo rewrites it to canonical todo.txt for you to review and save. Local, offline, no AI service.
 - **Phone capture.** Press `s` for a QR pointing at a tiny PWA on your machine's LAN — type tasks from your phone and they appear in the list. Captures land in a sibling `inbox.txt` first, so any tool that can append a line (shell, iOS Shortcuts, cron) is also a capture source.
 - **Vim keys, no surprises.** `j` / `k` to move, `dd` to delete, `gg` / `G` to jump (with vim counts: `5j`, `12G`, `5gg`), `u` to undo (50 levels), chord prompts (`gg`, `dd`, `fp`, `fc`) with a 600 ms window.
-- **Command palette.** `:` or `Ctrl-P` opens a fuzzy palette over every action — type a few letters, hit Enter. Same matcher as `/` search, ranked so start-of-label hits beat word-boundary hits beat mid-word hits.
+- **Command palette.** `:` or `Ctrl-P` opens a fuzzy palette over every action — type a few letters, hit Enter. Fuzzy like the default `/` search, ranked so start-of-label hits beat word-boundary hits beat mid-word hits.
 - **Atomic, sync-friendly writes.** Every change goes through write-temp-then-rename. If another process — Dropbox, an editor, a script — modifies the file, tuxedo reloads on the next keypress (or within ~250 ms while idle) and flashes a notice.
 - **Sibling-file archive.** `A` moves completed tasks to `done.txt` next to your file, atomically.
 - **Filter, sort, multi-select.** Cycle by `+project` or `@context`, sort by priority / due / file order, and bulk-complete or bulk-delete in visual mode.
@@ -794,6 +794,22 @@ recurrence_builder = false
 complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
+
+### Search mode
+
+`/` search, saved searches (and their sidebar counts) and `tuxedo ls` terms
+match free text fuzzily by default: the letters must appear in order, with
+gaps allowed, so `/week` also finds "**W**rit**e** L**e**dger-CLI Boo**k**ing".
+When a task contains the query as one contiguous run, that run is what gets
+highlighted. For plain case-insensitive substring matching, set:
+
+```toml
+search_mode = "substring"
+```
+
+A `due:` term still filters by date range in either mode. The command palette
+always matches fuzzily. The setting is config-only (shown in the `,` settings
+screen) and hot-reloads like every other field.
 
 ### Mouse
 

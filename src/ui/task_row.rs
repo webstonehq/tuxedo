@@ -2,7 +2,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::link;
-use crate::search::subseq_match_ci;
+use crate::search::{SearchMode, match_ci};
 use crate::theme::Theme;
 use crate::todo::{Task, body_after_priority};
 
@@ -15,6 +15,8 @@ pub struct RowOpts<'a> {
     pub selected: bool,
     pub show_line_num: bool,
     pub match_term: Option<&'a str>,
+    /// How `match_term` is matched for highlighting; see `Prefs::search_mode`.
+    pub search_mode: SearchMode,
     pub today: &'a str,
     /// `key:value` tokens whose key is in this list are omitted from the
     /// rendered body. Empty (the common case) means render everything,
@@ -82,8 +84,9 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     // straight from `task.raw`, so most rows allocate only for the format!()
     // calls above.
     let body = body_after_priority(&task.clean_raw);
-    let body_match_positions: Option<Vec<usize>> =
-        opts.match_term.and_then(|n| subseq_match_ci(body, n));
+    let body_match_positions: Option<Vec<usize>> = opts
+        .match_term
+        .and_then(|n| match_ci(body, n, opts.search_mode));
     let body_start = body.as_ptr() as usize;
     let mut rest = body;
     // Whether any visible body token has been emitted yet. Drives the
@@ -192,7 +195,7 @@ fn push_token_spans<'a>(
         return;
     }
 
-    // plain word — highlight each matched subsequence char inside this token.
+    // plain word — highlight each matched char inside this token.
     // makes the task body text visible on the cursor row
     let base_color = if task.done && !opts.cursor {
         theme.done
@@ -390,6 +393,7 @@ mod tests {
             selected: false,
             show_line_num: false,
             match_term: Some("a"),
+            search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
@@ -412,6 +416,7 @@ mod tests {
             selected: false,
             show_line_num: false,
             match_term: Some("cade"),
+            search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
@@ -441,6 +446,7 @@ mod tests {
             selected: false,
             show_line_num: false,
             match_term: None,
+            search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
             hidden_keys: hidden,
             blocked: false,
@@ -509,6 +515,7 @@ mod tests {
             selected: false,
             show_line_num: false,
             match_term: None,
+            search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
@@ -541,6 +548,7 @@ mod tests {
             selected: false,
             show_line_num: false,
             match_term: None,
+            search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
@@ -579,6 +587,7 @@ mod tests {
             selected: false,
             show_line_num: false,
             match_term: None,
+            search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: true,

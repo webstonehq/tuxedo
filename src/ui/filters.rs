@@ -82,7 +82,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             let active = app.filter().search == f.query;
             // Same predicate the list view uses, so a saved `due:` query
             // counts by date range instead of its own literal text.
-            let needle = filter::resolve_needle(&f.query, today);
+            let needle = filter::resolve_needle(&f.query, today, app.prefs.search_mode);
             let count = app
                 .tasks()
                 .iter()

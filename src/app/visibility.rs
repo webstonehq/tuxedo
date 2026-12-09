@@ -86,7 +86,7 @@ impl App {
         // Resolved once, not per task — a `due:` term can drive a
         // business-day walk in `threshold::shift`.
         let needle = (!self.filter.search.is_empty())
-            .then(|| filter::resolve_needle(&self.filter.search, today));
+            .then(|| filter::resolve_needle(&self.filter.search, today, self.prefs.search_mode));
 
         let blocked = blocked_flags(tasks);
 

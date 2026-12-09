@@ -104,6 +104,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             selected: false,
             show_line_num: app.prefs.layout.line_num,
             match_term: None,
+            search_mode: crate::search::SearchMode::Fuzzy,
             today: app.today(),
             hidden_keys: &app.prefs.hidden_keys,
             blocked: false,

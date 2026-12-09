@@ -90,6 +90,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             "  group by",
             Some(format!("{} (fg to choose)", app.prefs.group_by.label())),
         ),
+        (
+            "  search mode",
+            Some(format!("{} (config: search_mode)", app.prefs.search_mode)),
+        ),
         ("", Some("".into())),
         ("KEYBINDINGS", None),
         ("  ", Some("press ? for the full list".into())),

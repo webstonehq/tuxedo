@@ -50,7 +50,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     // Highlight only the free-text part — a `due:` term filters by date and
     // never appears verbatim in the body.
     let resolved_needle = (!app.filter.search.is_empty())
-        .then(|| filter::resolve_needle(&app.filter.search, app.today()));
+        .then(|| filter::resolve_needle(&app.filter.search, app.today(), app.prefs.search_mode));
     let match_term: Option<&str> = resolved_needle
         .as_ref()
         .and_then(|n| (!n.text.is_empty()).then_some(n.text.as_str()));
@@ -124,6 +124,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 selected: app.selection.is_selected(abs),
                 show_line_num: app.prefs.layout.line_num,
                 match_term,
+                search_mode: app.prefs.search_mode,
                 today: app.today(),
                 hidden_keys: &app.prefs.hidden_keys,
                 blocked,

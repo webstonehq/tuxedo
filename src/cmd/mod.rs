@@ -640,8 +640,10 @@ fn matching_indices(
 ) -> Vec<usize> {
     // Resolved once for the whole list rather than per task; see the same
     // hoist in `app::visibility::rebuild_list_cache`.
-    let needle =
-        (!filter.search.is_empty()).then(|| corefilter::resolve_needle(&filter.search, today));
+    let needle = (!filter.search.is_empty()).then(|| {
+        let mode = Config::load().search_mode.unwrap_or_default();
+        corefilter::resolve_needle(&filter.search, today, mode)
+    });
     let mut idxs: Vec<usize> = (0..tasks.len())
         .filter(|&i| {
             corefilter::passes_user_filter(&tasks[i], filter, needle.as_ref()) && extra(&tasks[i])

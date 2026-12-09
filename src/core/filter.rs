@@ -11,7 +11,7 @@ use chrono::{Datelike, Days, NaiveDate};
 
 use crate::app::{Filter, Sort, WeekStart};
 use crate::due_filter;
-use crate::search::subseq_match_ci;
+use crate::search::{SearchMode, match_ci};
 use crate::threshold;
 use crate::todo::{self, Task};
 
@@ -85,40 +85,43 @@ pub fn sort_by_prefs(idxs: &mut [usize], tasks: &[Task], sort: Sort) {
     }
 }
 
-/// A search string resolved once per query: the literal text to
-/// subsequence-match, plus an inclusive `due:` range if the query had a
+/// A search string resolved once per query: the literal text to match
+/// (per [`SearchMode`]), plus an inclusive `due:` range if the query had a
 /// parseable `due:` term. Building this is not free — a `due:` value can
 /// drive a business-day walk in [`crate::threshold`] — so callers resolve it
 /// once per search change via [`resolve_needle`] and reuse it across every
 /// task, rather than re-parsing per task inside [`passes_user_filter`].
 pub struct ResolvedNeedle {
-    /// Remaining free text to subsequence-match against the task body — the
+    /// Remaining free text to match against the task body — the
     /// original search with any parsed `due:` term removed. Equal to the
     /// original search string when no `due:` term parsed.
     pub text: String,
     due_range: Option<(String, String)>,
+    mode: SearchMode,
 }
 
 /// Resolve `needle` against `today`: pull the first parseable `due:` term out
 /// (if any) and compute its inclusive range, leaving the rest as literal
 /// search text. An unparseable `due:` term, or a second `due:` term, is left
 /// in place as literal text — only the first parseable one is honored.
-pub fn resolve_needle(needle: &str, today: &str) -> ResolvedNeedle {
+pub fn resolve_needle(needle: &str, today: &str, mode: SearchMode) -> ResolvedNeedle {
     match extract_due_range(needle, today) {
         Some((rest, range)) => ResolvedNeedle {
             text: rest,
             due_range: Some(range),
+            mode,
         },
         None => ResolvedNeedle {
             text: needle.to_string(),
             due_range: None,
+            mode,
         },
     }
 }
 
 /// Project / context / search predicate, shared by every view that honors
-/// user filters. `needle` matches as a case-insensitive subsequence of the
-/// task body — chars must appear in order, gaps allowed. When it carries a
+/// user filters. `needle` matches the task body case-insensitively, as a
+/// subsequence or contiguous substring per its [`SearchMode`]. When it carries a
 /// resolved `due:` range, that's matched against `t.due` instead; see
 /// [`resolve_needle`].
 pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNeedle>) -> bool {
@@ -141,7 +144,7 @@ pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNee
         }
         if !needle.text.is_empty() {
             let body = todo::body_after_priority(&t.raw);
-            if subseq_match_ci(body, &needle.text).is_none() {
+            if match_ci(body, &needle.text, needle.mode).is_none() {
                 return false;
             }
         }
@@ -293,7 +296,7 @@ mod tests {
     }
 
     fn resolved(needle: &str, today: &str) -> ResolvedNeedle {
-        resolve_needle(needle, today)
+        resolve_needle(needle, today, SearchMode::Fuzzy)
     }
 
     #[test]
@@ -382,6 +385,41 @@ mod tests {
         let needle = resolved("due:+1w groceries", "2026-07-28");
         assert!(passes_user_filter(&tasks[0], &filter, Some(&needle)));
         assert!(!passes_user_filter(&tasks[1], &filter, Some(&needle)));
+    }
+
+    #[test]
+    fn substring_mode_requires_contiguous_free_text() {
+        let raw = "Write Ledger-CLI Booking Script
+Weekly Meeting
+";
+        let tasks = crate::todo::parse_file(raw);
+        let filter = Filter::default();
+        let sub = resolve_needle("week", "2026-07-28", SearchMode::Substring);
+        assert!(!passes_user_filter(&tasks[0], &filter, Some(&sub)));
+        assert!(passes_user_filter(&tasks[1], &filter, Some(&sub)));
+        let fuzzy = resolve_needle("week", "2026-07-28", SearchMode::Fuzzy);
+        assert!(passes_user_filter(&tasks[0], &filter, Some(&fuzzy)));
+        assert!(passes_user_filter(&tasks[1], &filter, Some(&fuzzy)));
+    }
+
+    #[test]
+    fn due_range_with_free_text_works_in_both_modes() {
+        let raw = "buy groceries due:2026-08-01
+buy groceries due:2026-09-01
+big rocks due:2026-08-01
+";
+        let tasks = crate::todo::parse_file(raw);
+        let filter = Filter::default();
+        for mode in [SearchMode::Fuzzy, SearchMode::Substring] {
+            let needle = resolve_needle("due:+1w groc", "2026-07-28", mode);
+            assert!(passes_user_filter(&tasks[0], &filter, Some(&needle)));
+            assert!(!passes_user_filter(&tasks[1], &filter, Some(&needle)));
+        }
+        // "groc" is a subsequence of "big rocks" but not a substring.
+        let fuzzy = resolve_needle("due:+1w groc", "2026-07-28", SearchMode::Fuzzy);
+        assert!(passes_user_filter(&tasks[2], &filter, Some(&fuzzy)));
+        let sub = resolve_needle("due:+1w groc", "2026-07-28", SearchMode::Substring);
+        assert!(!passes_user_filter(&tasks[2], &filter, Some(&sub)));
     }
 
     #[test]

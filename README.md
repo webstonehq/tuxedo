@@ -726,6 +726,23 @@ complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
 
+### Autocomplete from the archive
+
+`+project` / `@context` autocomplete only suggests tags from `todo.txt` by
+default. To also offer tags from `done.txt`, set:
+
+```toml
+include_in_autocomplete = true
+```
+
+or list just the archived tags you still use, comma-separated:
+
+```toml
+include_in_autocomplete = +garden, @errands
+```
+
+The setting is config-only and hot-reloads.
+
 ### Hiding `key:value` tags
 
 Some `key:value` extensions are for machines, not eyes — e.g. a `uid:` you

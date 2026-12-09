@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::types::{Density, Sort};
 use crate::app::WeekStart;
-use crate::config::Config;
+use crate::config::{ArchiveAutocomplete, Config};
 use crate::theme::{self, Theme};
 
 #[derive(Debug, Clone)]
@@ -42,6 +42,9 @@ pub struct Prefs {
     /// Metadata keys whose `key:value` tokens are hidden from task rows.
     /// Config-only (no in-app toggle); see `Config::hidden_keys`.
     pub hidden_keys: Vec<String>,
+    /// done.txt tags offered by `+`/`@` autocomplete. Config-only; see
+    /// `Config::include_in_autocomplete`.
+    pub include_in_autocomplete: Option<ArchiveAutocomplete>,
     pub week_start: WeekStart,
     /// Whether the create/edit dialog opens the recurrence builder overlay
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
@@ -78,6 +81,7 @@ impl Prefs {
             show_future: cfg.show_future.unwrap_or(false),
             show_blocked: cfg.show_blocked.unwrap_or(true),
             hidden_keys: cfg.hidden_keys,
+            include_in_autocomplete: cfg.include_in_autocomplete,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
             priority_presets: if cfg.priorities.is_empty() {

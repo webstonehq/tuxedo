@@ -117,13 +117,21 @@ impl App {
         };
         let prefix_lc = target.prefix.to_lowercase();
         let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let (sigil, tags): (char, fn(&Task) -> &Vec<String>) = match target.kind {
+            TokenKind::Project => ('+', |t| &t.projects),
+            TokenKind::Context => ('@', |t| &t.contexts),
+        };
         for t in self.store.tasks() {
-            let source = match target.kind {
-                TokenKind::Project => &t.projects,
-                TokenKind::Context => &t.contexts,
-            };
-            for s in source {
-                seen.insert(s.as_str());
+            seen.extend(tags(t).iter().map(String::as_str));
+        }
+        if let Some(include) = &self.prefs.include_in_autocomplete {
+            for t in self.store.archive().tasks() {
+                seen.extend(
+                    tags(t)
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|name| include.includes(sigil, name)),
+                );
             }
         }
         let mut prefix_hits: Vec<&str> = Vec::new();
@@ -516,5 +524,54 @@ mod tests {
 
         app.autocomplete_accept();
         assert_eq!(app.draft.text(), "work");
+    }
+
+    fn app_with_archive(
+        todo: &str,
+        done: &str,
+        include: Option<crate::config::ArchiveAutocomplete>,
+    ) -> App {
+        let mut app = build_app(todo);
+        let path = app.archive().path().to_path_buf();
+        app.store.archive =
+            crate::app::Archive::for_test(crate::todo::parse_file(done), String::new(), path);
+        app.prefs.include_in_autocomplete = include;
+        app
+    }
+
+    const DONE: &str = "x 2026-05-01 old +archived +other @office @garage +shared\n";
+
+    #[test]
+    fn autocomplete_ignores_archive_by_default() {
+        let mut app = app_with_archive("a +active\n", DONE, None);
+        app.draft_set("Foo +".into());
+        assert_eq!(app.autocomplete_matches(), vec!["active"]);
+    }
+
+    #[test]
+    fn autocomplete_true_includes_all_archive_tags_deduped() {
+        use crate::config::ArchiveAutocomplete;
+        let mut app = app_with_archive("a +shared\n", DONE, Some(ArchiveAutocomplete::All));
+        app.draft_set("Foo +".into());
+        assert_eq!(
+            app.autocomplete_matches(),
+            vec!["archived", "other", "shared"]
+        );
+        app.draft_set("Foo @".into());
+        assert_eq!(app.autocomplete_matches(), vec!["garage", "office"]);
+    }
+
+    #[test]
+    fn autocomplete_list_includes_only_listed_archive_tags() {
+        use crate::config::ArchiveAutocomplete;
+        // `+office` names a context with the project sigil: it must not
+        // leak into either kind.
+        let include =
+            ArchiveAutocomplete::Tags(vec!["+archived".into(), "@garage".into(), "+office".into()]);
+        let mut app = app_with_archive("a +active @home\n", DONE, Some(include));
+        app.draft_set("Foo +".into());
+        assert_eq!(app.autocomplete_matches(), vec!["active", "archived"]);
+        app.draft_set("Foo @".into());
+        assert_eq!(app.autocomplete_matches(), vec!["garage", "home"]);
     }
 }

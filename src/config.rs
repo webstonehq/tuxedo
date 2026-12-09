@@ -14,6 +14,44 @@ use std::path::{Path, PathBuf};
 use crate::app::WeekStart;
 use crate::app::{Density, Sort};
 
+/// Archive (done.txt) tags offered by autocomplete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveAutocomplete {
+    /// Every project and context in done.txt.
+    All,
+    /// Only these sigil-prefixed tags (`+proj`, `@ctx`).
+    Tags(Vec<String>),
+}
+
+impl ArchiveAutocomplete {
+    /// `true`/`false` (and the other `parse_bool` spellings) or a
+    /// comma-separated list of `+project` / `@context` tags. Entries without
+    /// a sigil are ignored; an empty list means off.
+    fn parse(v: &str) -> Option<Self> {
+        if let Some(b) = parse_bool(v) {
+            return b.then_some(Self::All);
+        }
+        let tags: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|t| t.len() > 1 && (t.starts_with('+') || t.starts_with('@')))
+            .map(str::to_string)
+            .collect();
+        (!tags.is_empty()).then_some(Self::Tags(tags))
+    }
+
+    /// Whether the archive tag `name` (without sigil) of kind `sigil`
+    /// (`'+'` or `'@'`) should be offered.
+    pub fn includes(&self, sigil: char, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Tags(tags) => tags
+                .iter()
+                .any(|t| t.strip_prefix(sigil).is_some_and(|n| n == name)),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Config {
     pub theme: Option<String>,
@@ -49,6 +87,10 @@ pub struct Config {
     /// task rows (list + archive). The line is stored on disk untouched;
     /// this only affects display. Serialized as `hide_keys = a, b, c`.
     pub hidden_keys: Vec<String>,
+    /// Which done.txt projects/contexts feed `+`/`@` autocomplete. `None`
+    /// (the default) offers only todo.txt tags. Serialized as
+    /// `include_in_autocomplete = true` or `= +proj, @ctx`.
+    pub include_in_autocomplete: Option<ArchiveAutocomplete>,
     pub week_start: Option<WeekStart>,
     /// Whether typing `rec:` (or picking `/rec`) inside the create/edit
     /// dialog opens the recurrence builder overlay. `false` keeps the
@@ -189,6 +231,9 @@ fn parse(s: &str) -> Config {
             "priorities" => c.priorities = parse_priorities(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
+            "include_in_autocomplete" => {
+                c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
+            }
             // Saved searches: `filter.<name> = <query>`. The name is the
             // (trimmed) text after the `filter.` prefix; the query is the
             // (unquoted) value, which may itself contain `=`. A repeated
@@ -272,6 +317,15 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.recurrence_builder {
         let _ = writeln!(out, "recurrence_builder = {v}");
+    }
+    match &c.include_in_autocomplete {
+        None => {}
+        Some(ArchiveAutocomplete::All) => {
+            let _ = writeln!(out, "include_in_autocomplete = true");
+        }
+        Some(ArchiveAutocomplete::Tags(tags)) => {
+            let _ = writeln!(out, "include_in_autocomplete = {}", quote(&tags.join(", ")));
+        }
     }
     out
 }
@@ -383,6 +437,10 @@ mod tests {
             ],
             notes_dir: Some("~/notes".into()),
             hidden_keys: vec!["uid".into(), "sync".into()],
+            include_in_autocomplete: Some(ArchiveAutocomplete::Tags(vec![
+                "+proj".into(),
+                "@ctx".into(),
+            ])),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
             priorities: vec!['A', 'C', 'E'],
@@ -391,6 +449,31 @@ mod tests {
         let s = serialize(&c);
         let parsed = parse(&s);
         assert_eq!(parsed, c);
+    }
+
+    #[test]
+    fn include_in_autocomplete_parses_bool_and_tag_list() {
+        assert_eq!(parse("").include_in_autocomplete, None);
+        assert_eq!(
+            parse("include_in_autocomplete = false").include_in_autocomplete,
+            None
+        );
+        assert_eq!(
+            parse("include_in_autocomplete = true").include_in_autocomplete,
+            Some(ArchiveAutocomplete::All)
+        );
+        // Bare words without a sigil are dropped.
+        assert_eq!(
+            parse("include_in_autocomplete = +work , @home, misc").include_in_autocomplete,
+            Some(ArchiveAutocomplete::Tags(vec![
+                "+work".into(),
+                "@home".into()
+            ]))
+        );
+        assert_eq!(
+            parse("include_in_autocomplete = misc").include_in_autocomplete,
+            None
+        );
     }
 
     #[test]
@@ -613,6 +696,7 @@ mod tests {
             filters: vec![("errand".into(), "@errand".into())],
             notes_dir: Some("/tmp/notes".into()),
             hidden_keys: vec!["uid".into()],
+            include_in_autocomplete: Some(ArchiveAutocomplete::All),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
             priorities: vec!['A', 'C', 'E'],

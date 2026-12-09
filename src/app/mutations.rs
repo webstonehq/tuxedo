@@ -306,6 +306,11 @@ impl App {
         }
     }
 
+    /// Save the edit dialog's text over its task. When the store finds the
+    /// file changed on disk, the reload retargets the dialog (or marks it
+    /// stale) but this call saves nothing: like any key that triggers a
+    /// reload, the Enter is consumed, so the user sees the reloaded list
+    /// before the next Enter writes to the task's new line.
     pub fn save_edit(&mut self) -> AddOutcome {
         let Some(idx) = self.selection.editing() else {
             return AddOutcome::Invalid;

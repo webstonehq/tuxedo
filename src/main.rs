@@ -1446,19 +1446,21 @@ fn apply_action(app: &mut App, action: Action) {
             app.selection.exit_edit();
         }
         Action::AddSubtask => {
-            if let Some(parent) = app.cur_abs() {
+            if let Some(parent) = app.cur_abs()
+                && let Some(parent_raw) = app.task_raw(parent)
+            {
                 app.mode = Mode::Insert;
                 // Seeded like `n`; the `p:` link is added on save.
                 let seed = app.filter().tag_seed();
                 app.draft_set_insert(seed);
-                app.selection.enter_add_subtask(parent);
+                app.selection.enter_add_subtask(parent, parent_raw);
             }
         }
         Action::BeginEdit => {
             if let Some(abs) = app.cur_abs()
                 && let Some(raw) = app.task_raw(abs)
             {
-                app.selection.enter_edit(abs);
+                app.selection.enter_edit(abs, raw.clone());
                 app.draft_set(raw);
                 app.mode = Mode::Insert;
             }
@@ -1467,7 +1469,7 @@ fn apply_action(app: &mut App, action: Action) {
             if let Some(abs) = app.cur_abs()
                 && let Some(raw) = app.task_raw(abs)
             {
-                app.selection.enter_edit(abs);
+                app.selection.enter_edit(abs, raw.clone());
                 app.draft_set_insert(raw);
                 app.mode = Mode::Insert;
             }
@@ -1653,7 +1655,7 @@ fn apply_action(app: &mut App, action: Action) {
             } else if let Some(abs) = app.cur_abs()
                 && let Some(raw) = app.task_raw(abs)
             {
-                app.selection.enter_edit(abs);
+                app.selection.enter_edit(abs, raw.clone());
                 app.draft_set_insert(raw);
                 app.mode = Mode::Insert;
                 app.open_calendar(CalendarTarget::Due);
@@ -4037,36 +4039,118 @@ mod tests {
     }
 
     #[test]
-    fn external_reload_marks_edit_and_subtask_draft_stale_without_overwriting() {
+    fn external_reload_marks_draft_stale_when_target_line_is_ambiguous_or_gone() {
+        let externals = [
+            ("changed", "one two edited\nother +work @home\n"),
+            ("duplicated", "one two\nother +work @home\none two\n"),
+            ("deleted", "other +work @home\n"),
+        ];
         for trigger in ['i', 'N'] {
-            let mut f = DraftRecoveryFixture::new("stale-reload");
+            for (case, external) in externals {
+                let mut f = DraftRecoveryFixture::new("stale-reload");
+                f.keys(&trigger.to_string());
+                f.keys(" unsaved");
+                let kept = f.app.draft.text().to_string();
+
+                std::fs::write(f.dir.join("todo.txt"), external).expect("external edit");
+
+                // First Enter detects the reload, marks the edit stale, and
+                // keeps the draft open for recovery.
+                f.press(KeyCode::Enter);
+                assert_eq!(f.app.mode, Mode::Insert, "{trigger} {case}");
+                assert_eq!(f.app.draft.text(), kept, "{trigger} {case}");
+                assert!(f.app.selection.edit_stale(), "{trigger} {case}");
+                assert_eq!(f.disk(), external, "{trigger} {case}");
+
+                // Second Enter still refuses to guess which task was meant.
+                f.press(KeyCode::Enter);
+                assert_eq!(f.app.mode, Mode::Insert, "{trigger} {case}");
+                assert_eq!(f.app.draft.text(), kept, "{trigger} {case}");
+                assert_eq!(f.disk(), external, "{trigger} {case}");
+
+                // Cancelling clears the stale flag.
+                f.press(KeyCode::Esc);
+                f.press(KeyCode::Esc);
+                assert_eq!(f.app.mode, Mode::Normal, "{trigger} {case}");
+                assert!(!f.app.selection.edit_stale(), "{trigger} {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn external_reload_retargets_edit_and_subtask_to_the_moved_line() {
+        for trigger in ['i', 'N'] {
+            let mut f = DraftRecoveryFixture::new("retarget-reload");
             f.keys(&trigger.to_string());
             f.keys(" unsaved");
             let kept = f.app.draft.text().to_string();
 
-            let external = "reordered first\none two\nother +work @home\n";
+            let external = "inserted above\none two\nother +work @home\n";
             std::fs::write(f.dir.join("todo.txt"), external).expect("external edit");
 
-            // First Enter detects the reload, marks the edit stale, and keeps
-            // the draft open for recovery.
+            // The Enter that discovers the reload is consumed; the dialog now
+            // points at the task's new line.
             f.press(KeyCode::Enter);
             assert_eq!(f.app.mode, Mode::Insert);
             assert_eq!(f.app.draft.text(), kept);
-            assert!(f.app.selection.edit_stale());
-            assert_eq!(f.disk(), external);
-
-            // Second Enter still refuses to overwrite the shifted row index.
-            f.press(KeyCode::Enter);
-            assert_eq!(f.app.mode, Mode::Insert);
-            assert_eq!(f.app.draft.text(), kept);
-            assert_eq!(f.disk(), external);
-
-            // Cancelling clears the stale flag.
-            f.press(KeyCode::Esc);
-            f.press(KeyCode::Esc);
-            assert_eq!(f.app.mode, Mode::Normal);
             assert!(!f.app.selection.edit_stale());
+            let target = if trigger == 'i' {
+                f.app.selection.editing()
+            } else {
+                f.app.selection.subtask_of()
+            };
+            assert_eq!(target, Some(1));
+            assert_eq!(f.disk(), external);
+
+            f.press(KeyCode::Enter);
+            assert_eq!(f.app.mode, Mode::Normal);
+            let disk = f.disk();
+            let lines: Vec<&str> = disk.lines().collect();
+            assert_eq!(lines[0], "inserted above");
+            assert_eq!(lines[2], "other +work @home");
+            if trigger == 'i' {
+                assert_eq!(lines[1], kept);
+            } else {
+                let id = lines[1]
+                    .strip_prefix("one two id:")
+                    .expect("parent gets an id");
+                assert!(lines[3].ends_with(&format!("unsaved p:{id}")), "{disk}");
+            }
+
+            // One undo restores the externally edited file.
+            f.keys("u");
+            assert_eq!(f.disk(), external);
         }
+    }
+
+    /// A save that itself discovers the external change (the file changed
+    /// between the key's reconcile and the store write) retargets too. That
+    /// Enter saves nothing; the next one writes the task's new line.
+    #[test]
+    fn aborted_save_retargets_edit_and_next_enter_saves_moved_line() {
+        let mut f = DraftRecoveryFixture::new("retarget-abort");
+        f.keys("i");
+        f.keys(" unsaved");
+        let kept = f.app.draft.text().to_string();
+
+        let external = "inserted above\none two\nother +work @home\n";
+        std::fs::write(f.dir.join("todo.txt"), external).expect("external edit");
+
+        assert_eq!(f.app.save_edit(), AddOutcome::Invalid);
+        assert_eq!(f.app.mode, Mode::Insert);
+        assert_eq!(f.app.selection.editing(), Some(1));
+        assert!(!f.app.selection.edit_stale());
+        assert_eq!(f.disk(), external);
+
+        f.press(KeyCode::Enter);
+        assert_eq!(f.app.mode, Mode::Normal);
+        assert_eq!(
+            f.disk(),
+            format!("inserted above\n{kept}\nother +work @home\n")
+        );
+
+        f.keys("u");
+        assert_eq!(f.disk(), external);
     }
 
     #[test]

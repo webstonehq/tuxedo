@@ -858,6 +858,7 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char(']') => apply_action(app, Action::ToggleRightPane),
         KeyCode::Char('H') => apply_action(app, Action::ToggleShowDone),
         KeyCode::Char('F') => apply_action(app, Action::ToggleShowFuture),
+        KeyCode::Char('B') => apply_action(app, Action::ToggleShowBlocked),
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
         _ => {}
     }
@@ -1116,6 +1117,7 @@ fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> O
         KeyCode::Char('L') => Action::ToggleLineNum,
         KeyCode::Char('H') => Action::ToggleShowDone,
         KeyCode::Char('F') => Action::ToggleShowFuture,
+        KeyCode::Char('B') => Action::ToggleShowBlocked,
         KeyCode::Esc => Action::EscapeStack,
         KeyCode::Char('W') => Action::ChangeWeekStart,
         _ => return None,
@@ -1160,6 +1162,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::CycleSort
             | Action::ToggleShowDone
             | Action::ToggleShowFuture
+            | Action::ToggleShowBlocked
             | Action::Undo => {
                 app.flash("read-only in archive");
                 return;
@@ -1347,6 +1350,12 @@ fn apply_action(app: &mut App, action: Action) {
         }
         Action::ToggleShowFuture => {
             app.prefs.toggle_show_future();
+            app.cursor = 0;
+            app.recompute_visible();
+            app.save_prefs();
+        }
+        Action::ToggleShowBlocked => {
+            app.prefs.toggle_show_blocked();
             app.cursor = 0;
             app.recompute_visible();
             app.save_prefs();
@@ -1989,7 +1998,33 @@ mod tests {
         assert_eq!(app.cursor, 1);
 
         apply_action(&mut app, Action::MoveTaskDown);
-        assert_eq!(app.flash_active(), Some("edge of due-date group"));
+        assert_eq!(app.flash_active(), Some("edge of due/priority group"));
+    }
+
+    #[test]
+    fn task_movement_in_due_sort_stops_at_priority_boundary() {
+        let mut app = build_app_with_archive(
+            "(A) urgent due:2026-06-01\n(B) later due:2026-06-01\n",
+            None,
+        );
+        app.prefs.sort = Sort::Due;
+        app.recompute_visible();
+        apply_action(&mut app, Action::MoveTaskDown);
+        assert_eq!(
+            task_lines(&app),
+            ["(A) urgent due:2026-06-01", "(B) later due:2026-06-01"]
+        );
+        assert_eq!(app.cursor, 0);
+        assert_eq!(app.flash_active(), Some("edge of due/priority group"));
+
+        app.cursor = 1;
+        apply_action(&mut app, Action::MoveTaskUp);
+        assert_eq!(
+            task_lines(&app),
+            ["(A) urgent due:2026-06-01", "(B) later due:2026-06-01"]
+        );
+        assert_eq!(app.cursor, 1);
+        assert_eq!(app.flash_active(), Some("edge of due/priority group"));
     }
 
     #[test]

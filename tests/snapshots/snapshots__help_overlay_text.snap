@@ -15,17 +15,17 @@ expression: buffer_to_text(&buf)
      │    e / i             edit (normal / insert)    A                 archive completed     │rd   
  CONT│    r                 reschedule task           H                 show done in list     │     
    @e│    x                 toggle complete           F                 show future in list   │     
-   @h│    dd                delete task               [ / ]             toggle filter / detail│     
-   @l│    p                 cycle priority A→B→C→·    T                 theme picker          │     
-   @p│    J / K             move task down / up       D                 cycle density         │     
-     │    c                 add/remove context        L                 toggle line numbers   │     
-     │    +                 add project                                                       │     
-     │    yy / yb           copy line / body        SYSTEM                                    │     
-     │    u                 undo                      : / Ctrl-P        command palette       │     
-     │                                                s                 share capture QR      │     
-     │  RECURRENCE (rec:)                             ? / ,             help / settings       │     
-     │    j / k / Tab       next / prev field         q / Ctrl-c        quit                  │     
-     │    h / l / + / -     change value                                                      │     
+   @h│    dd                delete task               B                 show blocked in list  │     
+   @l│    p                 cycle priority A→B→C→·    [ / ]             toggle filter / detail│     
+   @p│    J / K             move task down / up       T                 theme picker          │     
+     │    c                 add/remove context        D                 cycle density         │     
+     │    +                 add project               L                 toggle line numbers   │     
+     │    yy / yb           copy line / body                                                  │     
+     │    u                 undo                    SYSTEM                                    │     
+     │                                                : / Ctrl-P        command palette       │     
+     │  RECURRENCE (rec:)                             s                 share capture QR      │     
+     │    j / k / Tab       next / prev field         ? / ,             help / settings       │     
+     │    h / l / + / -     change value              q / Ctrl-c        quit                  │     
      │    Enter / Esc       save / cancel                                                     │     
      │────────────────────────────────────────────────────────────────────────────────────────│     
      │  FORMAT                                                                                │     

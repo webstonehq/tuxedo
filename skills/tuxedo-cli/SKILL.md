@@ -79,6 +79,11 @@ Pass `--json` on mutating commands; they print a result object such as
 editor or prompt for input (e.g. `edit`); use `replace`, `append` or
 `prepend` to change task text instead.
 
+Priority belongs to open tasks. Completing a task moves its `(A)` into a
+trailing `pri:A` tag in `raw`; `pri`/`depri` on a completed task fails with
+`task N is done; reactivate it first`. Report that to the user rather than
+editing the tag.
+
 ### 6. Verify every mutation
 
 After every change, additions included, read the state again with

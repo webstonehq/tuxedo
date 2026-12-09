@@ -633,18 +633,22 @@ impl App {
         }
     }
 
-    /// Consume post-commit reports and display a hook failure warning.
-    pub fn apply_hook_reports(&mut self) {
-        let reports = self.store.take_hook_reports();
-        let failures: Vec<String> = reports
-            .iter()
-            .filter(|report| report.failed())
-            .map(|report| report.diagnostic())
-            .collect();
-        match failures.len() {
-            0 => {}
-            1 => self.flash(failures.into_iter().next().expect("one failure")),
-            count => self.flash(format!("{count} post-commit hooks failed")),
+    /// Run the post-mutation hook for whatever the last key (or inbox drain)
+    /// committed. If the hook rewrote the task files the store has already
+    /// taken the rewrite in, keeping undo history and without the "file
+    /// changed on disk" flash; refresh the view and drop the selection, whose
+    /// indices may now point at different tasks. A failed hook only flashes.
+    pub fn run_pending_hook(&mut self) {
+        let Some(run) = self.store.run_pending_hook() else {
+            return;
+        };
+        if run.adopted {
+            self.selection.clear();
+            self.recompute_visible();
+            self.clamp_cursor();
+        }
+        if run.report.failed() {
+            self.flash(run.report.diagnostic());
         }
     }
 
@@ -676,7 +680,7 @@ impl App {
         }
         let report = self.store.drain_inbox();
         self.apply_drain(report);
-        self.apply_hook_reports();
+        self.run_pending_hook();
         matches!(reconcile, Reconcile::Unchanged)
     }
 }

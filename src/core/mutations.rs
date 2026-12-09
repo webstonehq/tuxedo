@@ -101,9 +101,6 @@ impl Store {
         if abs >= self.tasks.len() {
             return PriorityOutcome::OutOfRange;
         }
-        if self.tasks[abs].priority == priority {
-            return PriorityOutcome::Unchanged;
-        }
         self.push_history();
         match self.tasks[abs].set_priority(priority) {
             Ok(()) => match self.persist_with_hook(HookEvent::Update) {
@@ -601,30 +598,30 @@ mod tests {
         });
 
         store.add_finalized("third");
-        let report = store.take_hook_reports().pop().expect("create report");
+        let report = store.run_pending_hook().expect("create report").report;
         assert_eq!(report.event, HookEvent::Create);
         assert_eq!(report.script, generic);
         assert_eq!(report.execution, HookExecution::SpawnFailed);
 
         store.append_at(0, "updated");
-        let report = store.take_hook_reports().pop().expect("update report");
+        let report = store.run_pending_hook().expect("update report").report;
         assert_eq!(report.event, HookEvent::Update);
 
         store.complete_many(&[0, 1]);
-        let report = store.take_hook_reports().pop().expect("complete report");
+        let report = store.run_pending_hook().expect("complete report").report;
         assert_eq!(report.event, HookEvent::Complete);
 
         store.toggle_complete(0);
-        let report = store.take_hook_reports().pop().expect("uncomplete report");
+        let report = store.run_pending_hook().expect("uncomplete report").report;
         assert_eq!(report.event, HookEvent::Uncomplete);
 
         store.delete_many(&[0, 1]);
-        let reports = store.take_hook_reports();
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].event, HookEvent::Delete);
+        let report = store.run_pending_hook().expect("hook run").report;
+        assert_eq!(report.event, HookEvent::Delete);
+        assert!(store.run_pending_hook().is_none(), "hook runs once");
 
         store.undo();
-        let report = store.take_hook_reports().pop().expect("undo report");
+        let report = store.run_pending_hook().expect("undo report").report;
         assert_eq!(report.event, HookEvent::Undo);
     }
 

@@ -616,8 +616,9 @@ press.
 ### Post-commit hooks
 
 Set `hook.after_mutation` to an absolute executable path. Tuxedo runs it
-synchronously after every successful durable task-file mutation, directly and
-without a shell.
+directly, without a shell, after task files change: once per CLI command
+(so `tuxedo done 1 2` runs it once, after both tasks are done) and once per
+key press in the TUI.
 
 ```toml
 hook.after_mutation = "/home/me/.config/tuxedo/hooks/todo-ledger-lint"
@@ -633,9 +634,19 @@ TUXEDO_TODO_FILE=/absolute/path/to/todo.txt
 TUXEDO_DONE_FILE=/absolute/path/to/done.txt
 ```
 
-Hook stdout and stderr are captured. A failing hook does not roll back the
+When several mutations happen in one command, `TUXEDO_HOOK_EVENT` is the last
+one's event.
+
+The hook's stdin, stdout and stderr are connected to `/dev/null`. Tuxedo waits
+for the hook process itself (not for jobs it starts in the background) for up
+to 5 seconds, then kills it. A failing or killed hook does not roll back the
 mutation: the TUI shows a warning, and a one-shot CLI command writes a
 diagnostic to stderr and exits with status `1`.
+
+A hook may rewrite `todo.txt` or `done.txt` (for example, a linter). Tuxedo
+loads the rewritten files right after the hook exits, without the "file
+changed on disk" reload, and undo history is kept: undo reverts your change
+together with the hook's rewrite of it.
 
 Saved searches (created with `fs`) are written one per line as
 `filter.<name> = <query>`, where `<query>` is the `/`-search needle. They

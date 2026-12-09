@@ -378,9 +378,9 @@ mod tests {
             store.archive_completed(),
             ArchiveOutcome::Archived { count: 1 }
         ));
-        let reports = store.take_hook_reports();
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].event, HookEvent::Archive);
+        let report = store.run_pending_hook().expect("hook run").report;
+        assert_eq!(report.event, HookEvent::Archive);
+        assert!(store.run_pending_hook().is_none(), "hook runs once");
     }
 
     #[test]
@@ -397,7 +397,7 @@ mod tests {
             after_mutation: Some(generic.clone()),
         });
         assert!(matches!(store.unarchive(0), UnarchiveOutcome::Unarchived));
-        let report = store.take_hook_reports().pop().expect("unarchive report");
+        let report = store.run_pending_hook().expect("unarchive report").report;
         assert_eq!(report.event, HookEvent::Unarchive);
         assert_eq!(report.script, generic);
 
@@ -411,9 +411,9 @@ mod tests {
             store.archive_delete(0),
             ArchiveDeleteOutcome::Deleted
         ));
-        let reports = store.take_hook_reports();
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].event, HookEvent::Delete);
+        let report = store.run_pending_hook().expect("hook run").report;
+        assert_eq!(report.event, HookEvent::Delete);
+        assert!(store.run_pending_hook().is_none(), "hook runs once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -26,13 +26,22 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(_) => return Reconcile::ReadError,
         };
-        if on_disk == self.last_disk {
+        if !self.adopt_todo_body(on_disk) {
             return Reconcile::Unchanged;
+        }
+        self.history.clear();
+        Reconcile::Reloaded
+    }
+
+    /// Make `on_disk` the live tasks and the reconcile baseline. Returns
+    /// `false` (and changes nothing) when it already is the baseline.
+    pub(crate) fn adopt_todo_body(&mut self, on_disk: String) -> bool {
+        if on_disk == self.last_disk {
+            return false;
         }
         self.tasks = todo::parse_file(&on_disk);
         self.last_disk = on_disk;
-        self.history.clear();
-        Reconcile::Reloaded
+        true
     }
 
     /// Merge any sibling `inbox.txt` (or recovered staging file from a previous
@@ -269,9 +278,9 @@ mod tests {
         std::fs::write(dir.join("inbox.txt"), "one\ntwo\n").unwrap();
 
         assert_eq!(store.drain_inbox().merged, 2);
-        let reports = store.take_hook_reports();
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].event, HookEvent::Create);
+        let report = store.run_pending_hook().expect("hook run").report;
+        assert_eq!(report.event, HookEvent::Create);
+        assert!(store.run_pending_hook().is_none(), "hook runs once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

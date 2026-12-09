@@ -1,7 +1,8 @@
 //! Post-commit hook configuration and shell-free process execution.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// A task mutation that can trigger a configured post-commit hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,10 @@ pub enum HookExecution {
     SpawnFailed,
     Exited(i32),
     Signaled,
+    /// Waiting on the started process failed.
+    WaitFailed,
+    /// The hook ran past the timeout and was killed.
+    TimedOut(Duration),
 }
 
 /// A presentation-free result queued by [`crate::core::Store`] after a hook
@@ -88,12 +93,38 @@ impl HookReport {
             HookExecution::Signaled => {
                 format!("post-commit hook {event} failed: {script} terminated by signal")
             }
+            HookExecution::WaitFailed => {
+                format!("post-commit hook {event} failed: could not wait for {script}")
+            }
+            HookExecution::TimedOut(limit) => format!(
+                "post-commit hook {event} failed: {script} killed after {}s timeout",
+                limit.as_secs_f32()
+            ),
         }
     }
 }
 
+/// How long a hook may run before tuxedo kills it. The TUI waits on the hook
+/// synchronously so it can pick up any rewrite of the task files, so a hung
+/// hook must not freeze it indefinitely.
+pub const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Execute one configured hook without invoking a shell or passing task data.
+/// Waits at most [`HOOK_TIMEOUT`].
 pub fn run(event: HookEvent, script: &Path, context: &HookContext) -> HookReport {
+    run_with_timeout(event, script, context, HOOK_TIMEOUT)
+}
+
+/// [`run`] with an explicit timeout. stdin, stdout and stderr are all null, so
+/// the hook can never read the TUI's terminal, and a job it backgrounds
+/// (`cmd &`) holds no pipe tuxedo waits on: only the hook process itself is
+/// awaited. On timeout the hook process is killed.
+pub fn run_with_timeout(
+    event: HookEvent,
+    script: &Path,
+    context: &HookContext,
+    timeout: Duration,
+) -> HookReport {
     let execution = if !script.is_absolute() {
         HookExecution::InvalidPath
     } else {
@@ -103,15 +134,12 @@ pub fn run(event: HookEvent, script: &Path, context: &HookContext) -> HookReport
             .env("TUXEDO_ROOT", &context.root)
             .env("TUXEDO_TODO_FILE", &context.todo_file)
             .env("TUXEDO_DONE_FILE", &context.done_file)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
         {
-            Ok(output) if output.status.success() => HookExecution::Succeeded,
-            Ok(output) => match output.status.code() {
-                Some(code) => HookExecution::Exited(code),
-                None => HookExecution::Signaled,
-            },
+            Ok(child) => wait_with_timeout(child, timeout),
             Err(_) => HookExecution::SpawnFailed,
         }
     };
@@ -120,6 +148,62 @@ pub fn run(event: HookEvent, script: &Path, context: &HookContext) -> HookReport
         script: script.to_path_buf(),
         execution,
     }
+}
+
+fn wait_with_timeout(mut child: Child, timeout: Duration) -> HookExecution {
+    let deadline = Instant::now() + timeout;
+    // Most hooks finish in a few milliseconds; back off from 1ms so quick
+    // hooks add almost no latency while slow ones don't spin.
+    let mut backoff = Duration::from_millis(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return HookExecution::Succeeded,
+            Ok(Some(status)) => {
+                return match status.code() {
+                    Some(code) => HookExecution::Exited(code),
+                    None => HookExecution::Signaled,
+                };
+            }
+            Ok(None) => {}
+            Err(_) => return HookExecution::WaitFailed,
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return HookExecution::TimedOut(timeout);
+        }
+        std::thread::sleep(backoff.min(deadline - now));
+        backoff = (backoff * 2).min(Duration::from_millis(50));
+    }
+}
+
+/// Fresh, canonicalized (`/var` → `/private/var` on macOS) temp directory so
+/// paths compare equal to what a hook observes via `$PWD`.
+#[cfg(all(test, unix))]
+pub(crate) fn test_dir(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tuxedo-hook-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create test directory");
+    dir.canonicalize().expect("canonicalize test directory")
+}
+
+/// Write an executable `#!/bin/sh` script named `hook` into `dir`.
+#[cfg(all(test, unix))]
+pub(crate) fn write_test_script(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("hook");
+    std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    let mut permissions = std::fs::metadata(&script)
+        .expect("script metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&script, permissions).expect("make script executable");
+    script
 }
 
 #[cfg(test)]
@@ -140,39 +224,28 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn runner_sets_only_the_documented_context() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!(
-            "tuxedo-hook-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create test directory");
-        let script = dir.join("hook");
-        let output = dir.join("context");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\nprintf '%s\\n%s\\n%s\\n%s\\n%s\\n' \"$PWD\" \"$TUXEDO_HOOK_EVENT\" \"$TUXEDO_ROOT\" \"$TUXEDO_TODO_FILE\" \"$TUXEDO_DONE_FILE\" > context\n",
-        )
-        .expect("write script");
-        let mut permissions = std::fs::metadata(&script)
-            .expect("script metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&script, permissions).expect("make script executable");
-        let context = HookContext {
-            root: dir.clone(),
+    fn context_for(dir: &Path) -> HookContext {
+        HookContext {
+            root: dir.to_path_buf(),
             todo_file: dir.join("todo.txt"),
             done_file: dir.join("done.txt"),
-        };
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runner_sets_only_the_documented_context() {
+        let dir = test_dir("context");
+        let script = write_test_script(
+            &dir,
+            "printf '%s\\n%s\\n%s\\n%s\\n%s\\n' \"$PWD\" \"$TUXEDO_HOOK_EVENT\" \"$TUXEDO_ROOT\" \"$TUXEDO_TODO_FILE\" \"$TUXEDO_DONE_FILE\" > context",
+        );
+        let context = context_for(&dir);
 
         let report = run(HookEvent::Archive, &script, &context);
         assert_eq!(report.execution, HookExecution::Succeeded);
         assert_eq!(
-            std::fs::read_to_string(output).expect("read hook context"),
+            std::fs::read_to_string(dir.join("context")).expect("read hook context"),
             format!(
                 "{}\narchive\n{}\n{}\n{}\n",
                 dir.display(),
@@ -181,6 +254,39 @@ mod tests {
                 context.done_file.display(),
             )
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backgrounded_job_does_not_delay_the_runner() {
+        let dir = test_dir("background");
+        let script = write_test_script(&dir, "sleep 3 &");
+
+        let started = Instant::now();
+        let report = run(HookEvent::Create, &script, &context_for(&dir));
+        assert_eq!(report.execution, HookExecution::Succeeded);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited {:?} for a backgrounded job",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hung_hook_is_killed_at_the_timeout() {
+        let dir = test_dir("timeout");
+        let script = write_test_script(&dir, "exec sleep 30");
+        let limit = Duration::from_millis(200);
+
+        let started = Instant::now();
+        let report = run_with_timeout(HookEvent::Update, &script, &context_for(&dir), limit);
+        assert_eq!(report.execution, HookExecution::TimedOut(limit));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(report.failed());
+        assert!(report.diagnostic().contains("killed after 0.2s timeout"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

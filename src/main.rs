@@ -1440,7 +1440,6 @@ fn apply_action(app: &mut App, action: Action) {
         Action::CopyLine => copy_current_task(app, false),
         Action::CopyBody => copy_current_task(app, true),
         Action::OpenNote => app.open_note_for_current(),
-        Action::CreateOrOpenNote => app.create_or_open_note_for_current(),
         Action::OpenShare => match app.ensure_share_started() {
             Ok(_) => {
                 app.mode = Mode::Share;

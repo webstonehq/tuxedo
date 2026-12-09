@@ -513,8 +513,7 @@ date, `Enter` writes it and `Esc` cancels.
 | `A` | archive completed tasks → `done.txt` |
 | `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
-| `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
-| `O` | create the current task's note if needed, then open it |
+| `o` | open the current task's `note:<path>` in `$VISUAL` / `$EDITOR`, creating it if needed |
 
 By default the list groups by the active sort: priority sort under
 `PRIORITY A`, `PRIORITY B`, … headers, due sort under due-date buckets, file
@@ -577,7 +576,7 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
 - `@context` — context tag
 - `key:value` — extension; `due:YYYY-MM-DD` is recognized for sort and
   due-bucket grouping in the list view. `note:<path>` is recognized by the
-  note actions (`o` / `O`): relative paths resolve under `notes_dir`, then
+  note action (`o`): relative paths resolve under `notes_dir`, then
   `$NOTES_DIR`, then `~/notes`. `link:<url>` is opened by `Ctrl-O` (see
   [Links](#links)). Keys you'd rather not see can be hidden from the rows via
   [`hide_keys`](#hiding-keyvalue-tags)
@@ -796,9 +795,9 @@ round-trip as plain text, so you can add, rename, or delete them by editing
 
 Task-note actions resolve relative `note:<path>` tokens under `notes_dir`.
 If `notes_dir` is not set, tuxedo falls back to `$NOTES_DIR` and then
-`~/notes`. `O` creates missing notes under `projects/tuxedo-tasks/` using a
-small Markdown template and appends the generated `note:<path>` token to the
-task; `o` only opens an existing linked note.
+`~/notes`. `o` opens the linked note; when the task has none, it creates one
+under `projects/tuxedo-tasks/` using a small Markdown template and appends the
+generated `note:<path>` token to the task.
 
 ```toml
 notes_dir = "~/notes"

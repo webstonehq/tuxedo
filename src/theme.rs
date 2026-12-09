@@ -48,6 +48,133 @@ impl Theme {
             _ => self.pri_other,
         }
     }
+
+    /// This theme with every color passed through `f`.
+    fn map_colors(&self, f: impl Fn(Color) -> Color) -> Theme {
+        Theme {
+            name: self.name,
+            bg: f(self.bg),
+            panel: f(self.panel),
+            border: f(self.border),
+            fg: f(self.fg),
+            dim: f(self.dim),
+            accent: f(self.accent),
+            cursor: f(self.cursor),
+            selection: f(self.selection),
+            statusbar: f(self.statusbar),
+            status_fg: f(self.status_fg),
+            mode_fg: f(self.mode_fg),
+            mode_bg: f(self.mode_bg),
+            pri_a: f(self.pri_a),
+            pri_b: f(self.pri_b),
+            pri_c: f(self.pri_c),
+            pri_d: f(self.pri_d),
+            pri_other: f(self.pri_other),
+            project: f(self.project),
+            context: f(self.context),
+            due: f(self.due),
+            overdue: f(self.overdue),
+            today: f(self.today),
+            done: f(self.done),
+            selected: f(self.selected),
+            matched: f(self.matched),
+            el: self.el.map(&f),
+        }
+    }
+}
+
+/// Requested color depth (`color_mode` in config.toml).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    /// Pick from the environment; see [`ColorMode::resolve`].
+    #[default]
+    Auto,
+    Truecolor,
+    Ansi256,
+}
+
+impl ColorMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ColorMode::Auto => "auto",
+            ColorMode::Truecolor => "truecolor",
+            ColorMode::Ansi256 => "256",
+        }
+    }
+
+    /// Whether colors must be downsampled to the xterm 256-color palette.
+    /// `auto` trusts `COLORTERM=truecolor|24bit`, otherwise downsamples only
+    /// for Apple Terminal (`TERM_PROGRAM=Apple_Terminal`), which lacks 24-bit
+    /// color on many macOS versions; every other terminal keeps truecolor.
+    pub fn use_256(self, colorterm: Option<&str>, term_program: Option<&str>) -> bool {
+        match self {
+            ColorMode::Truecolor => false,
+            ColorMode::Ansi256 => true,
+            ColorMode::Auto => {
+                !matches!(colorterm, Some("truecolor" | "24bit"))
+                    && term_program == Some("Apple_Terminal")
+            }
+        }
+    }
+
+    /// [`ColorMode::use_256`] against the process environment.
+    pub fn use_256_from_env(self) -> bool {
+        let colorterm = std::env::var("COLORTERM").ok();
+        let term_program = std::env::var("TERM_PROGRAM").ok();
+        self.use_256(colorterm.as_deref(), term_program.as_deref())
+    }
+}
+
+impl std::fmt::Display for ColorMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ColorMode {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(ColorMode::Auto),
+            "truecolor" | "24bit" => Ok(ColorMode::Truecolor),
+            "256" => Ok(ColorMode::Ansi256),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Map an RGB color to the nearest xterm-256 index, choosing between the
+/// 6x6x6 cube (16-231) and the gray ramp (232-255). The 16 system colors are
+/// skipped because terminals remap them. Non-RGB colors pass through.
+pub fn to_ansi256(c: Color) -> Color {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let Color::Rgb(r, g, b) = c else {
+        return c;
+    };
+    let nearest_level = |v: u8| -> usize {
+        (0..LEVELS.len())
+            .min_by_key(|&i| LEVELS[i].abs_diff(v))
+            .expect("non-empty")
+    };
+    let dist = |(r2, g2, b2): (u8, u8, u8)| -> u32 {
+        [(r, r2), (g, g2), (b, b2)]
+            .iter()
+            .map(|&(a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum()
+    };
+    let (ri, gi, bi) = (nearest_level(r), nearest_level(g), nearest_level(b));
+    let cube = (LEVELS[ri], LEVELS[gi], LEVELS[bi]);
+    let cube_idx = 16 + 36 * ri + 6 * gi + bi;
+    // Gray ramp: 24 steps, value 8 + 10*i.
+    let avg = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+    let gi_ramp = (avg.saturating_sub(3) / 10).min(23) as u8;
+    let gv = 8 + 10 * gi_ramp;
+    let idx = if dist((gv, gv, gv)) < dist(cube) {
+        232 + gi_ramp
+    } else {
+        cube_idx as u8
+    };
+    Color::Indexed(idx)
 }
 
 /// Declares the optional per-element color overrides. Each entry is
@@ -67,6 +194,10 @@ macro_rules! elements {
             /// Every element key accepted in a theme file.
             #[cfg(test)]
             pub const KEYS: &'static [&'static str] = &[$($key),*];
+
+            fn map(self, f: impl Fn(Color) -> Color) -> Elements {
+                Elements { $( $field: self.$field.map(&f), )* }
+            }
 
             fn slot(&mut self, key: &str) -> Option<&mut Option<Color>> {
                 match key {
@@ -136,6 +267,9 @@ elements! {
 
     /// `▸` / `✓` glyph on the cursor row of the task list.
     list_cursor_marker = "list.cursor_marker" => |t| t.accent;
+    /// Text on the cursor row of the task list. When set, it replaces every
+    /// token color on that row so the text always contrasts with `cursor`.
+    list_cursor_fg = "list.cursor_fg" => |t| t.fg;
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -270,7 +404,9 @@ pub const TERMINAL: Theme = Theme {
     fg: Color::Rgb(220, 220, 220),
     dim: Color::DarkGray,
     accent: Color::Cyan,
-    cursor: Color::DarkGray,
+    // ANSI white behind ANSI black: the cursor row stays readable on any
+    // palette, whatever the palette's DarkGray or accent colors look like.
+    cursor: Color::Gray,
     selection: Color::DarkGray,
     statusbar: Color::Reset,
     status_fg: Color::Reset,
@@ -289,7 +425,10 @@ pub const TERMINAL: Theme = Theme {
     done: Color::DarkGray,
     selected: Color::DarkGray,
     matched: Color::Yellow,
-    el: Elements::NONE,
+    el: Elements {
+        list_cursor_fg: Some(Color::Black),
+        ..Elements::NONE
+    },
 };
 
 pub const BUILT_IN: &[&Theme] = &[&MUTED, &DAWN, &NORD, &MATRIX, &TERMINAL];
@@ -305,12 +444,28 @@ static REGISTRY: OnceLock<Vec<&'static Theme>> = OnceLock::new();
 /// Must be called once at startup, before any call to `all()` that needs to
 /// see user themes. Subsequent calls are no-ops (the first init wins) so test
 /// binaries with multiple integration tests don't race.
-pub fn init(user_themes: Vec<Theme>) {
-    let mut v: Vec<&'static Theme> = BUILT_IN.to_vec();
-    for t in user_themes {
-        v.push(Box::leak(Box::new(t)));
+///
+/// With `use_256`, every RGB color of every theme is downsampled to the
+/// nearest xterm-256 index here, the single place themes enter the UI.
+pub fn init(user_themes: Vec<Theme>, use_256: bool) {
+    let _ = REGISTRY.set(registry(user_themes, use_256));
+}
+
+fn registry(user_themes: Vec<Theme>, use_256: bool) -> Vec<&'static Theme> {
+    if use_256 {
+        BUILT_IN
+            .iter()
+            .map(|t| **t)
+            .chain(user_themes)
+            .map(|t| &*Box::leak(Box::new(t.map_colors(to_ansi256))))
+            .collect()
+    } else {
+        let mut v: Vec<&'static Theme> = BUILT_IN.to_vec();
+        for t in user_themes {
+            v.push(Box::leak(Box::new(t)));
+        }
+        v
     }
-    let _ = REGISTRY.set(v);
 }
 
 /// All themes available for selection, in cycle order. If `init` was never
@@ -539,6 +694,75 @@ fn unquote(s: &str) -> &str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn color_mode_detection_matrix() {
+        let apple = Some("Apple_Terminal");
+        let iterm = Some("iTerm.app");
+        // auto: COLORTERM wins, then Apple Terminal downsamples, else truecolor.
+        assert!(!ColorMode::Auto.use_256(Some("truecolor"), apple));
+        assert!(!ColorMode::Auto.use_256(Some("24bit"), apple));
+        assert!(ColorMode::Auto.use_256(None, apple));
+        assert!(ColorMode::Auto.use_256(Some("8bit"), apple));
+        assert!(!ColorMode::Auto.use_256(None, iterm));
+        assert!(!ColorMode::Auto.use_256(None, None));
+        // Explicit modes ignore the environment.
+        assert!(ColorMode::Ansi256.use_256(Some("truecolor"), iterm));
+        assert!(!ColorMode::Truecolor.use_256(None, apple));
+    }
+
+    #[test]
+    fn to_ansi256_picks_nearest_index() {
+        assert_eq!(to_ansi256(rgb(0, 0, 0)), Color::Indexed(16));
+        assert_eq!(to_ansi256(rgb(255, 255, 255)), Color::Indexed(231));
+        assert_eq!(to_ansi256(rgb(255, 0, 0)), Color::Indexed(196));
+        assert_eq!(to_ansi256(rgb(0x5f, 0x87, 0xaf)), Color::Indexed(67));
+        // Near-grays land on the gray ramp, not the coarse cube.
+        assert_eq!(to_ansi256(rgb(0x1a, 0x1d, 0x23)), Color::Indexed(234));
+        assert_eq!(to_ansi256(rgb(0x80, 0x80, 0x80)), Color::Indexed(244));
+        // Reset and named/indexed colors are left alone.
+        assert_eq!(to_ansi256(Color::Reset), Color::Reset);
+        assert_eq!(to_ansi256(Color::Cyan), Color::Cyan);
+        assert_eq!(to_ansi256(Color::Indexed(42)), Color::Indexed(42));
+    }
+
+    #[test]
+    fn registry_downsamples_every_theme_in_256_mode() {
+        let mut user = MUTED;
+        user.name = "Custom";
+        user.el.header_logo = Some(rgb(0xff, 0x00, 0x00));
+        let reg = registry(vec![user], true);
+        assert_eq!(reg.len(), BUILT_IN.len() + 1);
+        for t in &reg {
+            let all = [
+                t.bg,
+                t.fg,
+                t.cursor,
+                t.accent,
+                t.pri_a,
+                t.matched,
+                t.header_logo(),
+            ];
+            assert!(
+                all.iter().all(|c| !matches!(c, Color::Rgb(..))),
+                "{} kept an RGB color",
+                t.name
+            );
+        }
+        assert_eq!(
+            reg[BUILT_IN.len()].el.header_logo,
+            Some(Color::Indexed(196))
+        );
+        let terminal = reg
+            .iter()
+            .find(|t| t.name == TERMINAL.name)
+            .expect("Terminal theme");
+        assert_eq!(terminal.bg, Color::Reset);
+        assert_eq!(terminal.pri_a, Color::Red);
+        // Truecolor keeps the built-ins untouched.
+        let reg = registry(Vec::new(), false);
+        assert_eq!(reg[0].bg, MUTED.bg);
+    }
+
     const FULL_THEME: &str = "\
 name = Solarized Dark
 bg = #002b36
@@ -692,6 +916,14 @@ matched = #b58900
             BUILT_IN.iter().any(|t| t.name == TERMINAL.name),
             "TERMINAL should be registered in BUILT_IN"
         );
+    }
+
+    #[test]
+    fn terminal_theme_cursor_row_is_black_on_white() {
+        assert_eq!(TERMINAL.cursor, Color::Gray);
+        assert_eq!(TERMINAL.list_cursor_fg(), Color::Black);
+        // Other built-ins keep their regular fg on the cursor row.
+        assert_eq!(MUTED.list_cursor_fg(), MUTED.fg);
     }
 
     #[test]

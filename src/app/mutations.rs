@@ -58,6 +58,7 @@ impl App {
             PriorityOutcome::Changed { abs, .. } => self.after_mutation(abs),
             PriorityOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             PriorityOutcome::OutOfRange => {}
+            PriorityOutcome::TaskDone => self.flash("press x to reactivate first"),
             PriorityOutcome::Error(e) => self.flash(format!("priority failed: {e}")),
         }
     }

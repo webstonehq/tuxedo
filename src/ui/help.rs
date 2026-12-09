@@ -3,6 +3,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
 use crate::action::{Action, RecAction};
@@ -10,13 +11,17 @@ use crate::app::App;
 use crate::theme::Theme;
 
 /// A help row: the key label and what it does.
-type Entry = (String, &'static str);
+type Entry = (String, Cow<'static, str>);
 type Section = (&'static str, Vec<Entry>);
 
 /// Width of the key column. Labels that would leave less than two spaces
 /// before the description wrap onto continuation rows, so custom aliases
 /// never push the description out of alignment.
 const KEY_W: usize = 18;
+
+/// Longest `p` description the help column fits. Past this the ring is
+/// dropped from the row rather than colliding with the next column.
+const PRIORITY_HINT_BUDGET: usize = 27;
 
 /// Effective task-list keys for one action. Aliases are comma-separated;
 /// an action with no reachable key shows `—`.
@@ -82,9 +87,18 @@ fn navigation(app: &App) -> Section {
     (
         "NAVIGATION",
         vec![
-            (keys(app, &[CursorDown, CursorUp]), "next / previous task"),
-            (keys(app, &[CursorTop, CursorBottom]), "first / last task"),
-            (keys(app, &[HalfPageDown, HalfPageUp]), "page down / up"),
+            (
+                keys(app, &[CursorDown, CursorUp]),
+                "next / previous task".into(),
+            ),
+            (
+                keys(app, &[CursorTop, CursorBottom]),
+                "first / last task".into(),
+            ),
+            (
+                keys(app, &[HalfPageDown, HalfPageUp]),
+                "page down / up".into(),
+            ),
         ],
     )
 }
@@ -94,23 +108,29 @@ fn editing(app: &App) -> Section {
     (
         "EDITING",
         vec![
-            (keys(app, &[BeginAdd]), "new task"),
+            (keys(app, &[BeginAdd]), "new task".into()),
             (
                 keys(app, &[BeginEdit, BeginEditInsert]),
-                "edit (normal / insert)",
+                "edit (normal / insert)".into(),
             ),
-            (keys(app, &[Reschedule]), "reschedule task"),
-            (keys(app, &[ToggleComplete]), "toggle complete"),
-            (keys(app, &[Delete]), "delete task"),
-            (keys(app, &[CyclePriority]), "cycle priority A→B→C→·"),
+            (keys(app, &[Reschedule]), "reschedule task".into()),
+            (keys(app, &[ToggleComplete]), "toggle complete".into()),
+            (keys(app, &[Delete]), "delete task".into()),
+            (
+                keys(app, &[CyclePriority]),
+                priority_hint(&app.prefs.priority_presets).into(),
+            ),
             (
                 keys(app, &[MoveTaskDown, MoveTaskUp]),
-                "move task down / up",
+                "move task down / up".into(),
             ),
-            (keys(app, &[BeginPromptContext]), "add/remove context"),
-            (keys(app, &[BeginPromptProject]), "add project"),
-            (keys(app, &[CopyLine, CopyBody]), "copy line / body"),
-            (keys(app, &[Undo]), "undo"),
+            (
+                keys(app, &[BeginPromptContext]),
+                "add/remove context".into(),
+            ),
+            (keys(app, &[BeginPromptProject]), "add project".into()),
+            (keys(app, &[CopyLine, CopyBody]), "copy line / body".into()),
+            (keys(app, &[Undo]), "undo".into()),
         ],
     )
 }
@@ -122,9 +142,15 @@ fn recurrence(app: &App) -> Section {
     (
         "RECURRENCE (rec:)",
         vec![
-            (rec_keys(app, &[FocusNext, FocusPrev]), "next / prev field"),
-            (rec_keys(app, &[ValuePrev, ValueNext]), "change value"),
-            (rec_keys(app, &[Accept, Cancel]), "save / cancel"),
+            (
+                rec_keys(app, &[FocusNext, FocusPrev]),
+                "next / prev field".into(),
+            ),
+            (
+                rec_keys(app, &[ValuePrev, ValueNext]),
+                "change value".into(),
+            ),
+            (rec_keys(app, &[Accept, Cancel]), "save / cancel".into()),
         ],
     )
 }
@@ -134,29 +160,29 @@ fn view(app: &App) -> Section {
     (
         "VIEW",
         vec![
-            (keys(app, &[BeginSearch]), "fuzzy search"),
+            (keys(app, &[BeginSearch]), "fuzzy search".into()),
             (
                 keys(app, &[PickProject, PickContext]),
-                "filter project/context",
+                "filter project/context".into(),
             ),
             (
                 keys(app, &[PickSavedFilter, SaveCurrentFilter]),
-                "saved filter pick/save",
+                "saved filter pick/save".into(),
             ),
-            (keys(app, &[CycleSort]), "cycle sort"),
-            (keys(app, &[ToggleVisual]), "visual / multi-select"),
-            (keys(app, &[GoList]), "list view"),
-            (keys(app, &[ToggleArchiveView]), "archive view"),
-            (keys(app, &[ArchiveCompleted]), "archive completed"),
-            (keys(app, &[ToggleShowDone]), "show done in list"),
-            (keys(app, &[ToggleShowFuture]), "show future in list"),
+            (keys(app, &[CycleSort]), "cycle sort".into()),
+            (keys(app, &[ToggleVisual]), "visual / multi-select".into()),
+            (keys(app, &[GoList]), "list view".into()),
+            (keys(app, &[ToggleArchiveView]), "archive view".into()),
+            (keys(app, &[ArchiveCompleted]), "archive completed".into()),
+            (keys(app, &[ToggleShowDone]), "show done in list".into()),
+            (keys(app, &[ToggleShowFuture]), "show future in list".into()),
             (
                 keys(app, &[ToggleLeftPane, ToggleRightPane]),
-                "toggle filter / detail",
+                "toggle filter / detail".into(),
             ),
-            (keys(app, &[OpenThemePicker]), "theme picker"),
-            (keys(app, &[CycleDensity]), "cycle density"),
-            (keys(app, &[ToggleLineNum]), "toggle line numbers"),
+            (keys(app, &[OpenThemePicker]), "theme picker".into()),
+            (keys(app, &[CycleDensity]), "cycle density".into()),
+            (keys(app, &[ToggleLineNum]), "toggle line numbers".into()),
         ],
     )
 }
@@ -166,10 +192,13 @@ fn system(app: &App) -> Section {
     (
         "SYSTEM",
         vec![
-            (keys(app, &[OpenCommandPalette]), "command palette"),
-            (keys(app, &[OpenShare]), "share capture QR"),
-            (keys(app, &[OpenHelp, OpenSettings]), "help / settings"),
-            (keys(app, &[Quit]), "quit"),
+            (keys(app, &[OpenCommandPalette]), "command palette".into()),
+            (keys(app, &[OpenShare]), "share capture QR".into()),
+            (
+                keys(app, &[OpenHelp, OpenSettings]),
+                "help / settings".into(),
+            ),
+            (keys(app, &[Quit]), "quit".into()),
         ],
     )
 }
@@ -221,7 +250,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let kb_height = u16::try_from(kb_lines.len()).unwrap_or(u16::MAX);
 
     let format_entries = |items: &[(&str, &'static str)]| -> Vec<Entry> {
-        items.iter().map(|&(k, d)| (k.to_string(), d)).collect()
+        items
+            .iter()
+            .map(|&(k, d)| (k.to_string(), d.into()))
+            .collect()
     };
     let (fmt_left, fmt_right) = FORMAT.1.split_at(FORMAT.1.len().div_ceil(2));
     let fmt_left_section: Section = (FORMAT.0, format_entries(fmt_left));
@@ -280,6 +312,19 @@ fn two_columns<'a>(
             spans.extend(r.spans.clone());
         }
         out.push(Line::from(spans));
+    }
+    out
+}
+
+fn priority_hint(presets: &[char]) -> String {
+    let mut out = String::from("cycle priority ");
+    for p in presets {
+        out.push(*p);
+        out.push('→');
+    }
+    out.push('·');
+    if out.chars().count() > PRIORITY_HINT_BUDGET {
+        return "cycle priority".to_string();
     }
     out
 }
@@ -383,5 +428,26 @@ fn pad_str(s: &str, w: usize) -> String {
         let mut o = s.to_string();
         o.push_str(&" ".repeat(w - len));
         o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priority_hint_renders_the_default_ring() {
+        assert_eq!(priority_hint(&['A', 'B', 'C']), "cycle priority A→B→C→·");
+    }
+
+    #[test]
+    fn priority_hint_renders_a_custom_ring() {
+        assert_eq!(priority_hint(&['A', 'C', 'E']), "cycle priority A→C→E→·");
+    }
+
+    #[test]
+    fn priority_hint_falls_back_when_the_ring_overruns_the_column() {
+        let long: Vec<char> = ('A'..='Z').collect();
+        assert_eq!(priority_hint(&long), "cycle priority");
     }
 }

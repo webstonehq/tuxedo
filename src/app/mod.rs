@@ -1,8 +1,10 @@
 use core::fmt;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::mpsc::{Receiver, TryRecvError};
+
+use ratatui::layout::Rect;
 
 use crate::config::Config;
 use crate::core::Store;
@@ -15,6 +17,7 @@ use crate::todo::Task;
 mod autocomplete;
 mod bulk;
 mod chord;
+mod count;
 mod draft;
 mod draft_overlay;
 mod flash;
@@ -35,6 +38,7 @@ pub use crate::core::History;
 pub use crate::core::filter::{ListDueBucket, ordered_unique};
 pub use autocomplete::{ActiveToken, AutocompleteTarget, TokenKind, active_token};
 pub use chord::Chord;
+pub use count::Count;
 pub use draft::{DialogInputMode, DraftCursor, DraftState};
 pub use draft_overlay::{
     BuilderField, CalendarState, CalendarTarget, DraftOverlay, OverlayKind, PriorityChooserState,
@@ -46,8 +50,8 @@ pub use palette::CommandPaletteState;
 pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
-    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, LEADER_WINDOW, Mode, SavedFilter,
-    Sort, UNDO_LIMIT, View,
+    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, LEADER_WINDOW, Mode,
+    SavedFilter, Sort, UNDO_LIMIT, View,
 };
 pub use visibility::GroupKey;
 
@@ -106,6 +110,7 @@ pub struct App {
     pub selection: Selection,
     flash_state: Flash,
     pub chord: Chord,
+    pub count: Count,
     pub file_path: PathBuf,
     /// Config path set by the binary, shared by preference saves, reloads and
     /// the settings display. `None` uses the XDG default for preference saves.
@@ -117,6 +122,9 @@ pub struct App {
     /// `Sort::File`; priority/due bucket keys under other List sorts; date
     /// keys for Archive. Renderers read this to draw section headers.
     visible_groups: Vec<crate::app::visibility::GroupKey>,
+    /// Parallel to `visible_cache`: `visible_blocked[i]` is true when the row
+    /// is blocked by an undone `p:` child. Always false in Archive.
+    visible_blocked: Vec<bool>,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `CARGO_PKG_VERSION` to
@@ -142,6 +150,29 @@ pub struct App {
     /// view, keyed by `View::idx()`. Updated at render time via `Cell` so the
     /// renderer can keep the cursor row visible without taking `&mut self`.
     pub(crate) view_scroll: [Cell<u16>; 2],
+    /// Screen rect of the last-rendered task-list body for the view at
+    /// `View::idx()`. Set at render time via `Cell` (same pattern as
+    /// `view_scroll`) so a later mouse click can be tested against where
+    /// rows actually landed on screen.
+    pub(crate) view_body_rect: [Cell<Rect>; 2],
+    /// Sparse `(rendered line, cursor index)` pairs recorded for the last
+    /// render of each view, keyed by `View::idx()`. Only lines that are
+    /// task rows appear — blank/group-header lines are absent. Mouse click
+    /// handling looks up the clicked line here to find which task it hit.
+    pub(crate) view_row_index: [RefCell<Vec<(usize, usize)>>; 2],
+    /// Screen rect of the last-rendered left sidebar (filters list), for
+    /// mapping a click back to the project/context row it landed on.
+    pub(crate) filters_rect: Cell<Rect>,
+    /// Sparse `(rendered line, target)` pairs for the sidebar's filter rows
+    /// — only project/context row lines appear. The sidebar doesn't scroll,
+    /// so a line index is directly a row offset from `filters_rect.y`.
+    pub(crate) filters_row_index: RefCell<Vec<(usize, FilterTarget)>>,
+    /// Screen rect of the last-rendered detail pane (right sidebar).
+    pub(crate) detail_rect: Cell<Rect>,
+    /// `(line, col_start, col_end, target)` for each `+project`/`@context`
+    /// token in the detail pane's last render, so a click on the token text
+    /// (not just its row) can be resolved back to a filter target.
+    pub(crate) detail_token_index: RefCell<Vec<(usize, u16, u16, FilterTarget)>>,
     /// Handle to the in-TUI capture server. `None` until the first time
     /// the user presses `s` (or invokes "show capture QR" from the
     /// palette). Once bound, the entry stays for the rest of the
@@ -156,6 +187,9 @@ pub struct App {
     /// URL queued for the system opener (`open` / `xdg-open` / `start`).
     /// Set by `Ctrl-O` and drained by the run loop.
     pending_link: Option<String>,
+    /// Task index and raw text queued for editing in $EDITOR. Set by
+    /// `LaunchEditor` and drained by the run loop after terminal restore.
+    pending_editor_task: Option<(usize, String)>,
     /// Theme index captured when the theme picker opened, so cancel
     /// can restore it.
     theme_pick_orig: usize,
@@ -180,9 +214,10 @@ impl App {
         Self::from_store(store, file_path, cfg)
     }
 
-    fn from_store(store: Store, file_path: PathBuf, cfg: Config) -> Self {
+    fn from_store(mut store: Store, file_path: PathBuf, cfg: Config) -> Self {
         // Read saved filters before `cfg` is moved into `Prefs::from_config`.
         let note_dir = note::notes_dir_from_config(cfg.notes_dir.as_deref());
+        store.set_hooks(cfg.hooks.clone());
         let saved_filters = cfg
             .filters
             .iter()
@@ -203,11 +238,13 @@ impl App {
             selection: Selection::default(),
             flash_state: Flash::default(),
             chord: Chord::default(),
+            count: Count::default(),
             file_path,
             config_path: None,
             should_quit: false,
             visible_cache: Vec::new(),
             visible_groups: Vec::new(),
+            visible_blocked: Vec::new(),
             latest_version: None,
             update_check: None,
             saved_filters,
@@ -215,10 +252,17 @@ impl App {
             saved_pick_idx: 0,
             command_palette: CommandPaletteState::default(),
             view_scroll: [Cell::new(0), Cell::new(0)],
+            view_body_rect: [Cell::new(Rect::default()), Cell::new(Rect::default())],
+            view_row_index: [RefCell::new(Vec::new()), RefCell::new(Vec::new())],
+            filters_rect: Cell::new(Rect::default()),
+            filters_row_index: RefCell::new(Vec::new()),
+            detail_rect: Cell::new(Rect::default()),
+            detail_token_index: RefCell::new(Vec::new()),
             share: None,
             notes_dir: note_dir,
             pending_editor_path: None,
             pending_link: None,
+            pending_editor_task: None,
             theme_pick_orig: 0,
         };
         app.recompute_visible();
@@ -233,7 +277,9 @@ impl App {
     /// chosen one. Resets the cursor and recomputes the visible cache.
     pub fn open_file(&mut self, file_path: PathBuf, done_path: PathBuf, body: String) {
         let today = self.store.today().to_string();
+        let hooks = self.store.hooks();
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
+        self.store.set_hooks(hooks);
         self.file_path = file_path;
         self.cursor = 0;
         self.recompute_visible();
@@ -460,6 +506,14 @@ impl App {
         self.pending_link.take()
     }
 
+    pub fn start_editor_edit(&mut self, idx: usize, raw: String) {
+        self.pending_editor_task = Some((idx, raw));
+    }
+
+    pub fn take_pending_editor_task(&mut self) -> Option<(usize, String)> {
+        self.pending_editor_task.take()
+    }
+
     /// True when at least one task is marked done. Used by the binary to
     /// decide whether `A` archives or just toggles the archive view.
     pub fn has_completed_tasks(&self) -> bool {
@@ -513,6 +567,90 @@ impl App {
     /// Active top-level view (List/Archive).
     pub fn view(&self) -> View {
         self.view
+    }
+
+    /// Map a terminal cell to the visible-list cursor index it landed on,
+    /// using the body rect and line map captured during the current view's
+    /// last render. `None` when the cell falls outside the list body or on a
+    /// blank/group-header line.
+    pub fn row_at(&self, col: u16, row: u16) -> Option<usize> {
+        let idx = self.view.idx();
+        let rect = self.view_body_rect[idx].get();
+        if col < rect.x || col >= rect.x + rect.width || row < rect.y || row >= rect.y + rect.height
+        {
+            return None;
+        }
+        let scroll = self.view_scroll[idx].get() as usize;
+        let line = scroll + (row - rect.y) as usize;
+        self.view_row_index[idx]
+            .borrow()
+            .iter()
+            .find(|&&(l, _)| l == line)
+            .map(|&(_, i)| i)
+    }
+
+    /// Map a terminal cell to the project/context row it landed on in the
+    /// left sidebar's filter list, using the rect and line map captured
+    /// during the sidebar's last render. `None` outside the sidebar body or
+    /// on a non-row line (section header, blank, hint).
+    pub fn filter_target_at(&self, col: u16, row: u16) -> Option<FilterTarget> {
+        let rect = self.filters_rect.get();
+        if col < rect.x || col >= rect.x + rect.width || row < rect.y || row >= rect.y + rect.height
+        {
+            return None;
+        }
+        // The sidebar renders as one unscrolled Paragraph, so the line index
+        // is just the row offset from the rect's top.
+        let line = (row - rect.y) as usize;
+        self.filters_row_index
+            .borrow()
+            .iter()
+            .find(|(l, _)| *l == line)
+            .map(|(_, target)| target.clone())
+    }
+
+    /// Map a terminal cell to the `+project`/`@context` token it landed on
+    /// in the detail pane, using the token map captured during the pane's
+    /// last render. `None` outside the pane or between/outside token spans.
+    pub fn detail_target_at(&self, col: u16, row: u16) -> Option<FilterTarget> {
+        let rect = self.detail_rect.get();
+        if col < rect.x || col >= rect.x + rect.width || row < rect.y || row >= rect.y + rect.height
+        {
+            return None;
+        }
+        let line = (row - rect.y) as usize;
+        let rel_col = col - rect.x;
+        self.detail_token_index
+            .borrow()
+            .iter()
+            .find(|(l, start, end, _)| *l == line && rel_col >= *start && rel_col < *end)
+            .map(|(_, _, _, target)| target.clone())
+    }
+
+    /// Screen rect of the last-rendered detail pane, if it was on screen.
+    pub fn detail_rect(&self) -> Rect {
+        self.detail_rect.get()
+    }
+
+    /// Apply `target`'s filter if it isn't already active, otherwise clear
+    /// it.The toggle behind both sidebar and detail-pane filter clicks.
+    pub fn toggle_filter_target(&mut self, target: FilterTarget) {
+        match target {
+            FilterTarget::Project(name) => {
+                if self.filter.project.as_deref() == Some(name.as_str()) {
+                    self.set_project_filter(None);
+                } else {
+                    self.set_project_filter(Some(name));
+                }
+            }
+            FilterTarget::Context(name) => {
+                if self.filter.context.as_deref() == Some(name.as_str()) {
+                    self.set_context_filter(None);
+                } else {
+                    self.set_context_filter(Some(name));
+                }
+            }
+        }
     }
 
     /// Switch top-level view. Recomputes the cache so the next frame reflects
@@ -642,11 +780,31 @@ impl App {
         }
     }
 
+    /// Run the post-mutation hook for whatever the last key (or inbox drain)
+    /// committed. If the hook rewrote the task files the store has already
+    /// taken the rewrite in, keeping undo history and without the "file
+    /// changed on disk" flash; refresh the view and drop the selection, whose
+    /// indices may now point at different tasks. A failed hook only flashes.
+    pub fn run_pending_hook(&mut self) {
+        let Some(run) = self.store.run_pending_hook() else {
+            return;
+        };
+        if run.adopted {
+            self.selection.clear();
+            self.recompute_visible();
+            self.clamp_cursor();
+        }
+        if run.report.failed() {
+            self.flash(run.report.diagnostic());
+        }
+    }
+
     /// Apply a freshly loaded [`Config`] at runtime — used by the hot-reload
     /// watcher. Rebuilds `prefs` and `saved_filters` from the new config
     /// values, then refreshes the visible task cache so theme/density/sort/
     /// layout changes take effect immediately.
     pub fn reload_config(&mut self, new_cfg: Config) {
+        self.store.set_hooks(new_cfg.hooks.clone());
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters
@@ -669,6 +827,7 @@ impl App {
         }
         let report = self.store.drain_inbox();
         self.apply_drain(report);
+        self.run_pending_hook();
         matches!(reconcile, Reconcile::Unchanged)
     }
 }

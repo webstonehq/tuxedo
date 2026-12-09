@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::hooks::{self, HookConfig, HookContext, HookEvent, HookExecution, HookReport};
 use crate::todo::{self, Task};
 
 mod archive;
@@ -22,8 +23,9 @@ pub use archive::Archive;
 pub use history::History;
 pub use outcome::{
     AddOutcome, ArchiveDeleteOutcome, ArchiveOutcome, BulkCompleteOutcome, BulkDeleteOutcome,
-    CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, MoveOutcome, PriorityOutcome,
-    Reconcile, RenameOutcome, StoreError, TagOutcome, UnarchiveOutcome, UndoOutcome,
+    CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, HookRun, MoveOutcome,
+    PriorityOutcome, Reconcile, RenameOutcome, StoreError, TagOutcome, UnarchiveOutcome,
+    UndoOutcome,
 };
 
 /// The durable task store. Owns the live task list, the sibling `done.txt`
@@ -37,6 +39,10 @@ pub struct Store {
     /// `reconcile` to detect external edits.
     pub(crate) last_disk: String,
     pub(crate) today: String,
+    hooks: HookConfig,
+    /// Event of the latest committed mutation whose hook hasn't run yet. See
+    /// [`Store::run_pending_hook`].
+    pending_hook: Option<HookEvent>,
 }
 
 impl Store {
@@ -87,6 +93,8 @@ impl Store {
             file_path,
             last_disk: body,
             today,
+            hooks: HookConfig::default(),
+            pending_hook: None,
         }
     }
 
@@ -104,6 +112,44 @@ impl Store {
 
     pub fn file_path(&self) -> &Path {
         &self.file_path
+    }
+
+    /// Replace the active post-commit hook settings. Invalid configured paths
+    /// are retained so the matching mutation can report a clear warning.
+    pub fn set_hooks(&mut self, hooks: HookConfig) {
+        self.hooks = hooks;
+    }
+
+    /// Clone the active settings when a caller needs to replace this store
+    /// while keeping the same process configuration.
+    pub fn hooks(&self) -> HookConfig {
+        self.hooks.clone()
+    }
+
+    /// Run the configured hook once for everything committed since the last
+    /// call, then adopt any rewrite it made to `todo.txt` / `done.txt` as the
+    /// new on-disk baseline. Unlike an external edit, adopting keeps undo
+    /// history (undo restores the pre-mutation tasks) because the rewrite is
+    /// the hook's reaction to our own write. Returns `None` when no mutation
+    /// committed or no hook is configured.
+    ///
+    /// Callers run this once per unit of work — the CLI after the whole
+    /// command, the TUI after each key — so a multi-task command fires a
+    /// single hook, and a hook that rewrites the file can't make the next
+    /// mutation in the same command abort as "file changed on disk".
+    pub fn run_pending_hook(&mut self) -> Option<HookRun> {
+        let event = self.pending_hook.take()?;
+        let script = self.hooks.after_mutation.clone()?;
+        let report = match hook_context(&self.file_path, self.archive.path()) {
+            Some(context) => hooks::run(event, &script, &context),
+            None => HookReport {
+                event,
+                script,
+                execution: HookExecution::SpawnFailed,
+            },
+        };
+        let adopted = self.adopt_hook_rewrite();
+        Some(HookRun { report, adopted })
     }
 
     /// Cloned `raw` for the task at `abs`, or `None` if out of range.
@@ -124,5 +170,149 @@ impl Store {
         }
         self.today = today;
         true
+    }
+
+    /// Note a committed mutation for the next [`Store::run_pending_hook`].
+    /// When several mutations commit before it runs, the hook receives the
+    /// latest one's event.
+    pub(crate) fn post_commit(&mut self, event: HookEvent) {
+        if self.hooks.after_mutation.is_some() {
+            self.pending_hook = Some(event);
+        }
+    }
+
+    /// Re-read both task files after a hook ran and take in whatever it
+    /// wrote, without touching undo history. Returns `true` when either file
+    /// differed from the last known body. An unreadable file is left for the
+    /// next `reconcile` to report.
+    fn adopt_hook_rewrite(&mut self) -> bool {
+        let mut adopted = match std::fs::read_to_string(&self.file_path) {
+            Ok(body) => self.adopt_todo_body(body),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.adopt_todo_body(String::new())
+            }
+            Err(_) => false,
+        };
+        // While the startup loader is still reading done.txt it owns the
+        // archive; `poll_archive` picks the rewrite up once it lands.
+        if self.archive.loader.is_none() {
+            let read = std::fs::read_to_string(self.archive.path());
+            adopted |= self.apply_archive_read(read);
+        }
+        adopted
+    }
+}
+
+fn hook_context(todo_path: &Path, done_path: &Path) -> Option<HookContext> {
+    let todo_file = absolute_path(todo_path)?;
+    let done_file = absolute_path(done_path)?;
+    let root = todo_file.parent()?.to_path_buf();
+    Some(HookContext {
+        root,
+        todo_file,
+        done_file,
+    })
+}
+
+fn absolute_path(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() {
+        Some(path.to_path_buf())
+    } else {
+        std::env::current_dir().ok().map(|cwd| cwd.join(path))
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+mod hook_tests {
+    use super::*;
+    use crate::hooks::{test_dir, write_test_script};
+
+    /// Store over `todo.txt` / `done.txt` in a fresh directory, with a hook
+    /// script whose body is `script_body`.
+    fn store_with_hook(body: &str, script_body: &str) -> (Store, PathBuf) {
+        let dir = test_dir("store");
+        let todo = dir.join("todo.txt");
+        std::fs::write(&todo, body).unwrap();
+        let script = write_test_script(&dir, script_body);
+        let mut store = Store::open_sync(todo, body.into(), "2026-05-06".into());
+        store.set_hooks(HookConfig {
+            after_mutation: Some(script),
+        });
+        (store, dir)
+    }
+
+    fn raws(store: &Store) -> Vec<&str> {
+        store.tasks().iter().map(|t| t.raw.as_str()).collect()
+    }
+
+    #[test]
+    fn hook_rewrite_is_adopted_and_undo_still_works() {
+        // A linter that rewrites todo.txt in place, idempotently.
+        let (mut store, dir) = store_with_hook(
+            "a\n",
+            r#"f="$TUXEDO_TODO_FILE"; awk '{ if ($0 !~ /[+]linted$/) $0 = $0 " +linted"; print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f""#,
+        );
+
+        assert!(matches!(
+            store.add_finalized("b"),
+            AddOutcome::Added { abs: 1 }
+        ));
+        let run = store.run_pending_hook().expect("hook ran");
+        assert_eq!(run.report.execution, HookExecution::Succeeded);
+        assert!(run.adopted);
+        assert_eq!(store.tasks().len(), 2);
+        assert!(raws(&store).iter().all(|raw| raw.ends_with(" +linted")));
+        // Our own hook's rewrite is the new baseline, not an external edit.
+        assert_eq!(store.reconcile(), Reconcile::Unchanged);
+
+        // Undo history survived: undo restores the pre-add tasks.
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a"]);
+        let run = store.run_pending_hook().expect("hook ran after undo");
+        assert!(run.adopted);
+        assert_eq!(raws(&store), ["a +linted"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hook_rewrite_of_done_file_is_adopted() {
+        let (mut store, dir) = store_with_hook(
+            "a\n",
+            r#"printf 'x 2026-05-06 2026-05-01 filed by hook\n' >> "$TUXEDO_DONE_FILE""#,
+        );
+
+        assert!(matches!(store.add_finalized("b"), AddOutcome::Added { .. }));
+        let run = store.run_pending_hook().expect("hook ran");
+        assert!(run.adopted);
+        assert_eq!(store.archive().len(), 1);
+        assert_eq!(
+            store.archive().tasks()[0].raw,
+            "x 2026-05-06 2026-05-01 filed by hook"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mutations_before_a_run_fire_one_hook_with_the_latest_event() {
+        let (mut store, dir) = store_with_hook(
+            "a\n",
+            r#"echo "$TUXEDO_HOOK_EVENT" >> "$TUXEDO_ROOT/events""#,
+        );
+
+        assert!(matches!(store.add_finalized("b"), AddOutcome::Added { .. }));
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::Completed { .. }
+        ));
+        let run = store.run_pending_hook().expect("hook ran");
+        assert_eq!(run.report.event, HookEvent::Complete);
+        assert!(!run.adopted);
+        assert!(store.run_pending_hook().is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events")).unwrap(),
+            "complete\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

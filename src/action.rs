@@ -49,6 +49,7 @@ pub enum Action {
     ToggleLineNum,
     ToggleShowDone,
     ToggleShowFuture,
+    ToggleShowBlocked,
     CopyLine,
     CopyBody,
     OpenNote,
@@ -66,6 +67,8 @@ pub enum Action {
     OpenLink,
     /// `#` — prompt for a GitHub issue number and append `github:<n>`.
     BeginPromptGithub,
+    /// Edit the current task with $EDITOR (or a fallback editor).
+    LaunchEditor,
 }
 
 impl Action {
@@ -113,6 +116,7 @@ impl Action {
             "toggle_line_num" | "toggle_line_numbers" => Some(Self::ToggleLineNum),
             "toggle_show_done" => Some(Self::ToggleShowDone),
             "toggle_show_future" => Some(Self::ToggleShowFuture),
+            "toggle_show_blocked" => Some(Self::ToggleShowBlocked),
             "copy_line" => Some(Self::CopyLine),
             "copy_body" => Some(Self::CopyBody),
             "open_note" | "note" => Some(Self::OpenNote),
@@ -123,6 +127,7 @@ impl Action {
             "change_week_start" => Some(Self::ChangeWeekStart),
             "open_link" => Some(Self::OpenLink),
             "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
+            "launch_editor" => Some(Self::LaunchEditor),
             _ => None,
         }
     }

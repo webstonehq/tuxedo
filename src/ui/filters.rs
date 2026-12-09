@@ -4,18 +4,20 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, Filter, ordered_unique};
+use crate::app::{App, Filter, FilterTarget, ordered_unique};
 use crate::core::filter;
 use crate::theme::Theme;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     super::fill_bg(frame, area, Style::default().bg(theme.panel));
+    app.filters_rect.set(area);
 
     let projects = ordered_unique(app.tasks(), |t| &t.projects);
     let contexts = ordered_unique(app.tasks(), |t| &t.contexts);
 
     let mut lines: Vec<Line> = Vec::new();
+    let mut row_index: Vec<(usize, FilterTarget)> = Vec::new();
     lines.push(line_pad(
         theme,
         vec![Span::styled(
@@ -29,7 +31,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         vec![Span::styled(
             " PROJECTS",
             Style::default()
-                .fg(theme.project)
+                .fg(theme.filters_projects_heading())
                 .add_modifier(Modifier::BOLD),
         )],
     ));
@@ -38,6 +40,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         for (name, count) in &projects {
             let active = app.filter.project.as_deref() == Some(name.as_str());
+            row_index.push((lines.len(), FilterTarget::Project(name.clone())));
             lines.push(filter_row(theme, "+", name, *count, active, theme.project));
         }
     }
@@ -47,7 +50,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         vec![Span::styled(
             " CONTEXTS",
             Style::default()
-                .fg(theme.context)
+                .fg(theme.filters_contexts_heading())
                 .add_modifier(Modifier::BOLD),
         )],
     ));
@@ -56,6 +59,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         for (name, count) in &contexts {
             let active = app.filter.context.as_deref() == Some(name.as_str());
+            row_index.push((lines.len(), FilterTarget::Context(name.clone())));
             lines.push(filter_row(theme, "@", name, *count, active, theme.context));
         }
     }
@@ -68,7 +72,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             vec![Span::styled(
                 " SAVED",
                 Style::default()
-                    .fg(theme.accent)
+                    .fg(theme.filters_saved_heading())
                     .add_modifier(Modifier::BOLD),
             )],
         ));
@@ -86,9 +90,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     !t.done && filter::passes_user_filter(t, &default_filter, Some(&needle))
                 })
                 .count();
-            lines.push(filter_row(theme, "", &f.name, count, active, theme.accent));
+            lines.push(filter_row(
+                theme,
+                "",
+                &f.name,
+                count,
+                active,
+                theme.filters_saved(),
+            ));
         }
     }
+
+    app.filters_row_index.replace(row_index);
 
     let para = Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg));
     frame.render_widget(para, area);
@@ -111,7 +124,10 @@ fn filter_row<'a>(
     }
     Line::from(vec![
         Span::raw(" "),
-        Span::styled(prefix.to_string(), Style::default().fg(theme.accent)),
+        Span::styled(
+            prefix.to_string(),
+            Style::default().fg(theme.filters_marker()),
+        ),
         Span::styled(padded, Style::default().fg(sigil_color)),
         Span::styled(format!("{:>3}", count), Style::default().fg(theme.dim)),
     ])

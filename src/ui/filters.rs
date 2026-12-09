@@ -6,11 +6,11 @@ use ratatui::widgets::Paragraph;
 
 use crate::app::{App, Filter, FilterSection, FilterTarget, ordered_unique};
 use crate::core::filter;
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.panel));
+    super::fill_bg(frame, area, Style::default().bg(theme.panel.color));
     app.filters_rect.set(area);
 
     let order = app.prefs.filter_order;
@@ -23,7 +23,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         theme,
         vec![Span::styled(
             " FILTERS",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         )],
     ));
     for section in &app.prefs.filter_sections {
@@ -36,12 +36,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     theme.filters_projects_heading(),
                 ));
                 if projects.is_empty() {
-                    lines.push(hint_row(theme, "+project", theme.project));
+                    lines.push(hint_row(theme, "+project", theme.project.color));
                 } else {
                     for (name, count) in &projects {
-                        let active = app.filter.project.as_deref() == Some(name.as_str());
+                        let active = app.filter.projects.contains(name);
                         row_index.push((lines.len(), FilterTarget::Project(name.clone())));
-                        lines.push(filter_row(theme, "+", name, *count, active, theme.project));
+                        lines.push(filter_row(
+                            theme,
+                            "+",
+                            name,
+                            *count,
+                            active,
+                            theme.project.color,
+                        ));
                     }
                 }
             }
@@ -53,12 +60,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     theme.filters_contexts_heading(),
                 ));
                 if contexts.is_empty() {
-                    lines.push(hint_row(theme, "@context", theme.context));
+                    lines.push(hint_row(theme, "@context", theme.context.color));
                 } else {
                     for (name, count) in &contexts {
-                        let active = app.filter.context.as_deref() == Some(name.as_str());
+                        let active = app.filter.contexts.contains(name);
                         row_index.push((lines.len(), FilterTarget::Context(name.clone())));
-                        lines.push(filter_row(theme, "@", name, *count, active, theme.context));
+                        lines.push(filter_row(
+                            theme,
+                            "@",
+                            name,
+                            *count,
+                            active,
+                            theme.context.color,
+                        ));
                     }
                 }
             }
@@ -75,7 +89,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     let active = app.filter().search == f.query;
                     // Same predicate the list view uses, so a saved `due:` query
                     // counts by date range instead of its own literal text.
-                    let needle = filter::resolve_needle(&f.query, today);
+                    let needle = filter::resolve_needle(&f.query, today, app.prefs.search_mode);
                     let count = app
                         .tasks()
                         .iter()
@@ -89,7 +103,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                         &f.name,
                         count,
                         active,
-                        theme.filters_saved(),
+                        theme.filters_saved().color,
                     ));
                 }
             }
@@ -98,7 +112,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     app.filters_row_index.replace(row_index);
 
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg));
+    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg));
     frame.render_widget(para, area);
 }
 
@@ -121,33 +135,33 @@ fn filter_row<'a>(
         Span::raw(" "),
         Span::styled(
             prefix.to_string(),
-            Style::default().fg(theme.filters_marker()),
+            Style::default().ink(theme.filters_marker()),
         ),
         Span::styled(padded, Style::default().fg(sigil_color)),
-        Span::styled(format!("{:>3}", count), Style::default().fg(theme.dim)),
+        Span::styled(format!("{:>3}", count), Style::default().ink(theme.dim)),
     ])
-    .style(Style::default().bg(bg))
+    .style(Style::default().bg(bg.color))
 }
 
 fn hint_row<'a>(theme: &Theme, token: &'a str, token_color: ratatui::style::Color) -> Line<'a> {
     Line::from(vec![
         Span::raw("   "),
-        Span::styled("tag with ", Style::default().fg(theme.dim)),
+        Span::styled("tag with ", Style::default().ink(theme.dim)),
         Span::styled(token, Style::default().fg(token_color)),
     ])
-    .style(Style::default().bg(theme.panel))
+    .style(Style::default().bg(theme.panel.color))
 }
 
-fn heading<'a>(theme: &Theme, label: &'a str, color: ratatui::style::Color) -> Line<'a> {
+fn heading<'a>(theme: &Theme, label: &'a str, ink: crate::theme::Ink) -> Line<'a> {
     line_pad(
         theme,
         vec![Span::styled(
             label,
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
+            Style::default().ink(ink).add_modifier(Modifier::BOLD),
         )],
     )
 }
 
 fn line_pad<'a>(theme: &Theme, spans: Vec<Span<'a>>) -> Line<'a> {
-    Line::from(spans).style(Style::default().bg(theme.panel))
+    Line::from(spans).style(Style::default().bg(theme.panel.color))
 }

@@ -2,6 +2,7 @@
 //! server. Painted on top of the normal list/sidebars when the user
 //! presses `s`. Dismissal is any key (see `handle_share` in main.rs).
 
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -23,18 +24,22 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.dialog_title())
+                    .ink(theme.dialog_title())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" · capture ", Style::default().fg(theme.dim)),
+            Span::styled(" · capture ", Style::default().ink(theme.dim)),
         ]))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -57,7 +62,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     frame.render_widget(
         Paragraph::new(qr_lines)
-            .style(Style::default().bg(theme.panel).fg(theme.fg))
+            .style(Style::default().bg(theme.panel.color).ink(theme.fg))
             .centered(),
         qr_area,
     );
@@ -66,10 +71,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(Line::from(Span::styled(
             share.url.clone(),
             Style::default()
-                .fg(theme.accent)
+                .ink(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )))
-        .style(Style::default().bg(theme.panel))
+        .style(Style::default().bg(theme.panel.color))
         .centered(),
         url_area,
     );
@@ -77,9 +82,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "scan with phone · any key dismisses",
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         )))
-        .style(Style::default().bg(theme.panel))
+        .style(Style::default().bg(theme.panel.color))
         .centered(),
         hint_area,
     );

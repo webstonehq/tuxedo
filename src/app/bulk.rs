@@ -12,14 +12,22 @@ impl App {
         }
         let indices: Vec<usize> = self.selection.iter().collect();
         match self.store.complete_many(&indices) {
-            BulkCompleteOutcome::Done { completed, spawned } => {
+            BulkCompleteOutcome::Done {
+                completed,
+                spawned,
+                parents,
+            } => {
                 self.selection.clear();
                 self.mode = Mode::Normal;
-                self.flash(if spawned > 0 {
-                    format!("completed {completed} (+{spawned} recurring)")
+                let recurring = if spawned > 0 {
+                    format!(" (+{spawned} recurring)")
                 } else {
-                    format!("completed {completed}")
-                });
+                    String::new()
+                };
+                self.flash(format!(
+                    "completed {completed}{recurring}{}",
+                    super::mutations::parents_note(parents)
+                ));
                 self.recompute_visible();
                 self.clamp_cursor();
             }

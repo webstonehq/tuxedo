@@ -24,8 +24,8 @@ pub use history::History;
 pub use outcome::{
     AddOutcome, ArchiveDeleteOutcome, ArchiveOutcome, BulkCompleteOutcome, BulkDeleteOutcome,
     CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, HookRun, MoveOutcome,
-    PriorityOutcome, Reconcile, RenameOutcome, StoreError, TagOutcome, UnarchiveOutcome,
-    UndoOutcome,
+    PriorityOutcome, Reconcile, RenameOutcome, StoreError, SubtaskOutcome, TagOutcome,
+    UnarchiveOutcome, UndoOutcome,
 };
 
 /// The durable task store. Owns the live task list, the sibling `done.txt`
@@ -43,6 +43,9 @@ pub struct Store {
     /// Event of the latest committed mutation whose hook hasn't run yet. See
     /// [`Store::run_pending_hook`].
     pending_hook: Option<HookEvent>,
+    /// `complete_parent_with_subtasks`: completing the last open subtask
+    /// also completes its parent. Off unless the caller opts in.
+    complete_parent_with_subtasks: bool,
 }
 
 impl Store {
@@ -95,6 +98,7 @@ impl Store {
             today,
             hooks: HookConfig::default(),
             pending_hook: None,
+            complete_parent_with_subtasks: false,
         }
     }
 
@@ -118,6 +122,15 @@ impl Store {
     /// are retained so the matching mutation can report a clear warning.
     pub fn set_hooks(&mut self, hooks: HookConfig) {
         self.hooks = hooks;
+    }
+
+    /// Turn the `complete_parent_with_subtasks` cascade on or off.
+    pub fn set_complete_parent_with_subtasks(&mut self, on: bool) {
+        self.complete_parent_with_subtasks = on;
+    }
+
+    pub fn complete_parent_with_subtasks(&self) -> bool {
+        self.complete_parent_with_subtasks
     }
 
     /// Clone the active settings when a caller needs to replace this store

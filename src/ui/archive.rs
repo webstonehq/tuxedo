@@ -107,6 +107,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             today: app.today(),
             hidden_keys: &app.prefs.hidden_keys,
             blocked: false,
+            tree: Default::default(),
         };
         if i == app.cursor {
             cursor_line = Some(lines.len());

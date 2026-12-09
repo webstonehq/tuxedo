@@ -1211,6 +1211,7 @@ fn apply_action(app: &mut App, action: Action) {
                 return;
             }
             Action::BeginAdd
+            | Action::AddSubtask
             | Action::BeginEdit
             | Action::BeginEditInsert
             | Action::LaunchEditor
@@ -1288,6 +1289,15 @@ fn apply_action(app: &mut App, action: Action) {
             let seed = app.filter().tag_seed();
             app.draft_set_insert(seed);
             app.selection.exit_edit();
+        }
+        Action::AddSubtask => {
+            if let Some(parent) = app.cur_abs() {
+                app.mode = Mode::Insert;
+                // Seeded like `n`; the `p:` link is added on save.
+                let seed = app.filter().tag_seed();
+                app.draft_set_insert(seed);
+                app.selection.enter_add_subtask(parent);
+            }
         }
         Action::BeginEdit => {
             if let Some(abs) = app.cur_abs()

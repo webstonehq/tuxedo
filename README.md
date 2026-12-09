@@ -308,6 +308,7 @@ half_page_up   = "Ctrl-u"
 
 # Editing
 begin_add            = "n"
+add_subtask          = "N"
 begin_edit           = "e"
 begin_edit_insert    = "i"
 launch_editor        = "E"
@@ -411,6 +412,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | Key | Action |
 | --- | --- |
 | `n` | add task |
+| `N` | add a [subtask](#subtasks) of the current task |
 | `e` | edit current task in Normal mode (see [Edit dialog](#edit-dialog)) |
 | `i` | edit current task in Insert mode (see [Edit dialog](#edit-dialog)) |
 | `E` | edit current task in `$VISUAL` / `$EDITOR` (must stay one line; quitting with an error, e.g. vim `:cq`, discards the edit) |
@@ -429,7 +431,8 @@ chord here is ignored rather than bound to a key that could never fire.
 Movement preserves the active sort: priority mode requires matching priority
 and due date, due mode requires matching due date and priority, and file mode
 allows unrestricted movement. Visual selections move in one undoable operation and
-must be fully visible within one sort tie.
+must be fully visible within one sort tie. [Subtasks](#subtasks) move only among
+their siblings, and a parent takes its subtasks along.
 
 ### Edit dialog
 
@@ -468,7 +471,7 @@ The modal keys below apply in Normal mode:
 | `fs` | save the active `/`-search as a named filter |
 | `S` | cycle sort: priority → due → file order |
 | `fg` | pick the list grouping: follow sort (default), none, priority, due date |
-| `za` | collapse / expand the group the cursor is in |
+| `za` | collapse / expand the group the cursor is in, or the cursor's [subtasks](#subtasks) |
 | `v` | enter visual / multi-select; `space` toggles a row |
 | `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
@@ -602,6 +605,53 @@ Blocked tasks show dimmed in the list. Press `B` (or set
 instead. Tasks in a dependency cycle (`A id:1 p:2`, `B id:2 p:1`) block
 each other, so with `show_blocked = false` every task in the cycle is
 hidden until you complete one of them.
+
+### Subtasks
+
+Subtasks are [dependencies](#dependencies) shown as a tree: a task with
+`p:N` is a subtask of the task with `id:N`, which stays blocked until every
+subtask is done. No new tags, so the file stays readable by topydo and plain
+todo.txt tools.
+
+Press `N` on a task to add a subtask of it. The add dialog opens as
+`ADD SUBTASK`; on save the new task gets `p:N`. A parent without an `id:`
+first gets the smallest number no task uses as an `id:` or `p:`, in the same
+undo step as the new subtask, so one `u` removes both changes.
+
+```
+Ship release id:1
+Write changelog p:1
+Tag the build p:1
+```
+
+renders as
+
+```
+Ship release id:1
+└ Write changelog p:1
+└ Tag the build p:1
+```
+
+How the list places subtasks:
+
+- A subtask sits directly under its parent, indented with `└`, and deeper
+  levels indent further. The parent is the task owning the `id:` of the
+  subtask's first `p:` that matches a task in the list.
+- The parent keeps its own place in the active sort; its subtasks are ordered
+  by the same sort among themselves.
+- In a grouped list, subtasks stay with their parent's group even when their
+  own priority or due date belongs to another group.
+- When the parent isn't in the list (filtered out, done and hidden, or
+  blocked and hidden with `B`), its subtasks show as ordinary tasks. So do
+  tasks in a `p:` cycle.
+
+`za` folds subtasks like a vim fold: on a task with subtasks it hides them
+behind a `[+N]` marker, on a subtask it folds the subtask's parent, and on a
+folded parent it unfolds. Anywhere else `za` folds the group as before.
+Folds last for the session, and adding a subtask unfolds its parent.
+
+To complete a parent automatically along with its last open subtask, set
+[`complete_parent_with_subtasks`](#completing-parents-with-subtasks).
 
 ## Natural-language add
 
@@ -878,6 +928,22 @@ show_blocked = false
 ```
 
 `B` toggles the setting in-app and writes it back to `config.toml`.
+
+### Completing parents with subtasks
+
+By default, completing the last open [subtask](#subtasks) only unblocks its
+parent. To complete the parent too, set:
+
+```toml
+complete_parent_with_subtasks = true
+```
+
+Completing with `x` (or a visual-mode bulk `x`) then also marks done every
+parent whose subtasks are now all done, walking up the tree, in the same undo
+step. A recurring subtask's next occurrence counts as open, and an
+auto-completed parent doesn't spawn a recurring successor. Marking a subtask
+undone leaves its parent alone. The CLI `do` command doesn't apply this
+setting.
 
 ## Development
 

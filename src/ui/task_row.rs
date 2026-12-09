@@ -1,6 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::app::TreePos;
 use crate::link;
 use crate::search::subseq_match_ci;
 use crate::theme::Theme;
@@ -22,6 +23,9 @@ pub struct RowOpts<'a> {
     pub hidden_keys: &'a [String],
     /// True when an undone task carries a `p:` pointing at this task's `id:`.
     pub blocked: bool,
+    /// Subtask nesting: indents the row under its parent with a `└` glyph
+    /// and marks a folded parent with `[+N]`.
+    pub tree: TreePos,
 }
 
 pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<'a> {
@@ -64,6 +68,13 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         glyph_style = glyph_style.add_modifier(Modifier::BOLD);
     }
     spans.push(Span::styled(glyph, glyph_style));
+
+    if opts.tree.depth > 0 {
+        spans.push(Span::styled(
+            format!("{}└ ", "  ".repeat(opts.tree.depth - 1)),
+            Style::default().fg(theme.dim),
+        ));
+    }
 
     if task.done {
         spans.push(Span::styled("    ", Style::default().fg(theme.done)));
@@ -135,6 +146,12 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         );
         emitted_body_token = true;
         rest = &rest[tok_end..];
+    }
+    if opts.tree.folded {
+        spans.push(Span::styled(
+            format!(" [+{}]", opts.tree.subtasks),
+            Style::default().fg(theme.dim),
+        ));
     }
     let line_style = if opts.cursor {
         // handles the background highligh and serves as a fallback.
@@ -393,6 +410,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            tree: Default::default(),
         };
         // Build must not panic; we don't assert on the rendered spans.
         let _ = build_line(&task, opts, &MUTED);
@@ -415,6 +433,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            tree: Default::default(),
         };
         let line = build_line(&task, opts, &MUTED);
         let highlight_bg = MUTED.matched;
@@ -444,6 +463,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: hidden,
             blocked: false,
+            tree: Default::default(),
         };
         let line = build_line(&task, opts, &MUTED);
         line.spans
@@ -512,6 +532,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            tree: Default::default(),
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -544,6 +565,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            tree: Default::default(),
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -582,6 +604,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: true,
+            tree: Default::default(),
         };
         let line = build_line(&task, opts, &MUTED);
         assert!(

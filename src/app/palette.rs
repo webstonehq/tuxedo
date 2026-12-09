@@ -21,6 +21,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::BeginAdd,
     },
     PaletteEntry {
+        label: "new subtask of current task",
+        action: Action::AddSubtask,
+    },
+    PaletteEntry {
         label: "edit current task (normal mode)",
         action: Action::BeginEdit,
     },
@@ -499,6 +503,7 @@ mod tests {
             Action::HalfPageDown,
             Action::HalfPageUp,
             Action::BeginAdd,
+            Action::AddSubtask,
             Action::BeginEdit,
             Action::BeginEditInsert,
             Action::ToggleComplete,

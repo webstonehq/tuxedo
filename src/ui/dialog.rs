@@ -267,6 +267,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let title = if app.selection.editing().is_some() {
         " EDIT TASK "
+    } else if app.selection.subtask_of().is_some() {
+        " ADD SUBTASK "
     } else {
         " ADD TASK "
     };

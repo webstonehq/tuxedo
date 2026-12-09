@@ -117,6 +117,10 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// Whether completing the last open subtask (a task carrying `p:N`)
+    /// also completes its parent (`id:N`). Defaults to `false`. Serialized
+    /// as `complete_parent_with_subtasks = true`.
+    pub complete_parent_with_subtasks: Option<bool>,
 }
 
 impl Config {
@@ -250,6 +254,7 @@ fn parse(s: &str) -> Config {
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
+            "complete_parent_with_subtasks" => c.complete_parent_with_subtasks = parse_bool(v),
             "include_in_autocomplete" => {
                 c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
             }
@@ -365,6 +370,9 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
     }
+    if let Some(v) = c.complete_parent_with_subtasks {
+        let _ = writeln!(out, "complete_parent_with_subtasks = {v}");
+    }
     match &c.include_in_autocomplete {
         None => {}
         Some(ArchiveAutocomplete::All) => {
@@ -471,6 +479,15 @@ mod tests {
     }
 
     #[test]
+    fn complete_parent_with_subtasks_parses_and_defaults_off() {
+        assert_eq!(
+            parse("complete_parent_with_subtasks = true\n").complete_parent_with_subtasks,
+            Some(true)
+        );
+        assert_eq!(parse("").complete_parent_with_subtasks, None);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
@@ -505,6 +522,7 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(true),
         };
 
         let s = serialize(&c);
@@ -797,6 +815,7 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(false),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

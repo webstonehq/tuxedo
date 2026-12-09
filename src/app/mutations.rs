@@ -8,7 +8,7 @@ use super::types::{AddOutcome, Mode, Sort, View};
 use crate::core::AddOutcome as CoreAdd;
 use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
-    PriorityOutcome, RenameOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
+    PriorityOutcome, RenameOutcome, SubtaskOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
 };
 use crate::link;
 use crate::nl;
@@ -23,16 +23,25 @@ fn same_sort_key(sort: Sort, a: &Task, b: &Task) -> bool {
     }
 }
 
+/// Flash suffix for parents auto-completed by `complete_parent_with_subtasks`.
+pub(super) fn parents_note(parents: usize) -> String {
+    match parents {
+        0 => String::new(),
+        1 => " (+parent)".into(),
+        n => format!(" (+{n} parents)"),
+    }
+}
+
 impl App {
     pub fn toggle_complete(&mut self, abs: usize) {
         match self.store.toggle_complete(abs) {
-            CompleteOutcome::Completed { abs } => {
-                self.flash("completed");
+            CompleteOutcome::Completed { abs, parents } => {
+                self.flash(format!("completed{}", parents_note(parents)));
                 self.after_mutation(abs);
             }
-            CompleteOutcome::CompletedSpawned { next, .. } => {
+            CompleteOutcome::CompletedSpawned { next, parents, .. } => {
                 self.selection.insert_index(next);
-                self.flash("completed +next");
+                self.flash(format!("completed +next{}", parents_note(parents)));
                 self.after_mutation(next);
             }
             CompleteOutcome::Uncompleted { abs } => {
@@ -74,8 +83,11 @@ impl App {
             self.visible_groups[a] == self.visible_groups[b]
                 && same_sort_key(self.prefs.sort, task(a), task(b))
         };
+        let tree_parent = |pos: usize| self.visible_tree[pos].parent;
         let moving_selection = self.mode == Mode::Visual && !self.selection.is_empty();
-        if moving_selection {
+        let current = self.cur_abs();
+        // Tasks move among their siblings, carrying their subtasks along.
+        let level = if moving_selection {
             let selected: Vec<usize> = shown
                 .iter()
                 .copied()
@@ -89,8 +101,24 @@ impl App {
                 self.flash("selection spans sort groups");
                 return;
             }
-        }
-        let current = self.cur_abs();
+            if selected
+                .iter()
+                .any(|&pos| tree_parent(pos) != tree_parent(selected[0]))
+            {
+                self.flash("selection spans subtask levels");
+                return;
+            }
+            tree_parent(selected[0])
+        } else {
+            shown
+                .iter()
+                .find(|&&pos| Some(self.visible_cache[pos]) == current)
+                .and_then(|&pos| tree_parent(pos))
+        };
+        let shown: Vec<usize> = shown
+            .into_iter()
+            .filter(|&pos| tree_parent(pos) == level)
+            .collect();
         let mut moving: Vec<bool> = shown
             .iter()
             .map(|&pos| {
@@ -203,6 +231,9 @@ impl App {
             }
         }
 
+        if let Some(parent) = self.selection.subtask_of() {
+            return self.add_subtask_from_draft(parent, &text);
+        }
         match self.store.add_finalized(&text) {
             CoreAdd::Added { abs } => {
                 self.flash("added");
@@ -215,6 +246,32 @@ impl App {
                 AddOutcome::Invalid
             }
             CoreAdd::Error(e) => {
+                self.flash(format!("invalid: {e}"));
+                AddOutcome::Invalid
+            }
+        }
+    }
+
+    /// Save the add dialog's text as a subtask of `parent` (`N`).
+    fn add_subtask_from_draft(&mut self, parent: usize, text: &str) -> AddOutcome {
+        match self.store.add_subtask(parent, text) {
+            SubtaskOutcome::Added { abs, id, assigned } => {
+                self.unfold_subtasks(&id);
+                self.flash(if assigned {
+                    format!("added subtask (parent id:{id})")
+                } else {
+                    "added subtask".into()
+                });
+                self.after_mutation(abs);
+                AddOutcome::Saved
+            }
+            SubtaskOutcome::Empty => AddOutcome::Empty,
+            SubtaskOutcome::OutOfRange => AddOutcome::Invalid,
+            SubtaskOutcome::Aborted(r) => {
+                self.handle_reconcile_abort(r);
+                AddOutcome::Invalid
+            }
+            SubtaskOutcome::Error(e) => {
                 self.flash(format!("invalid: {e}"));
                 AddOutcome::Invalid
             }

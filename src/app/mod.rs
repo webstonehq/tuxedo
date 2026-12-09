@@ -33,6 +33,8 @@ mod visibility;
 #[cfg(test)]
 mod grouping_tests;
 #[cfg(test)]
+mod subtask_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 pub use crate::core::Archive;
@@ -55,7 +57,7 @@ pub use types::{
     AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, GroupBy, LEADER_WINDOW,
     Mode, SavedFilter, Sort, UNDO_LIMIT, View,
 };
-pub use visibility::{GroupKey, Row};
+pub use visibility::{GroupKey, Row, TreePos};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeekStart {
@@ -129,6 +131,8 @@ pub struct App {
     /// Parallel to `visible_cache`: `visible_blocked[i]` is true when the row
     /// is blocked by an undone `p:` child. Always false in Archive.
     visible_blocked: Vec<bool>,
+    /// Parallel to `visible_cache`: where each row sits in the subtask tree.
+    visible_tree: Vec<visibility::TreePos>,
     /// Cursor stops in display order: every visible task, except that a
     /// collapsed group contributes a single folded row instead of its tasks.
     /// Without collapsed groups this mirrors `visible_cache` one-to-one.
@@ -138,6 +142,9 @@ pub struct App {
     /// Effective grouping the collapsed set was recorded under; a different
     /// grouping has different groups, so the set is dropped when it changes.
     collapsed_under: GroupBy,
+    /// `id:` values of parents whose subtasks are folded with `za`. Keyed by
+    /// id rather than index so a fold survives edits that shift lines.
+    collapsed_parents: Vec<String>,
     /// Highlighted row in the `fg` grouping picker.
     pub grouping_pick_idx: usize,
     /// Mode to return to when the grouping picker closes (Normal or Settings).
@@ -238,6 +245,7 @@ impl App {
         // Read saved filters before `cfg` is moved into `Prefs::from_config`.
         let note_dir = note::notes_dir_from_config(cfg.notes_dir.as_deref());
         store.set_hooks(cfg.hooks.clone());
+        store.set_complete_parent_with_subtasks(cfg.complete_parent_with_subtasks.unwrap_or(false));
         let saved_filters = cfg
             .filters
             .iter()
@@ -266,9 +274,11 @@ impl App {
             visible_cache: Vec::new(),
             visible_groups: Vec::new(),
             visible_blocked: Vec::new(),
+            visible_tree: Vec::new(),
             rows: Vec::new(),
             collapsed: Vec::new(),
             collapsed_under: GroupBy::None,
+            collapsed_parents: Vec::new(),
             grouping_pick_idx: 0,
             grouping_pick_prior: Mode::Normal,
             latest_version: None,
@@ -305,8 +315,11 @@ impl App {
     pub fn open_file(&mut self, file_path: PathBuf, done_path: PathBuf, body: String) {
         let today = self.store.today().to_string();
         let hooks = self.store.hooks();
+        let complete_parents = self.store.complete_parent_with_subtasks();
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
         self.store.set_hooks(hooks);
+        self.store
+            .set_complete_parent_with_subtasks(complete_parents);
         self.file_path = file_path;
         self.cursor = 0;
         self.recompute_visible();
@@ -842,6 +855,9 @@ impl App {
     /// layout changes take effect immediately.
     pub fn reload_config(&mut self, new_cfg: Config) {
         self.store.set_hooks(new_cfg.hooks.clone());
+        self.store.set_complete_parent_with_subtasks(
+            new_cfg.complete_parent_with_subtasks.unwrap_or(false),
+        );
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters

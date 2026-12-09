@@ -4,6 +4,9 @@ use std::collections::HashSet;
 pub struct Selection {
     selected: HashSet<usize>,
     editing: Option<usize>,
+    /// Parent of the task the add dialog is creating (`N`); `None` for a
+    /// plain add.
+    subtask_of: Option<usize>,
 }
 
 impl Selection {
@@ -48,6 +51,7 @@ impl Selection {
         };
         self.selected = self.selected.iter().filter_map(|&i| remap(i)).collect();
         self.editing = self.editing.and_then(remap);
+        self.subtask_of = self.subtask_of.and_then(remap);
     }
 
     /// Keep selection and edit target on the same tasks after storage
@@ -56,6 +60,7 @@ impl Selection {
         let shift = |i: usize| if i >= at { i + 1 } else { i };
         self.selected = self.selected.iter().map(|&i| shift(i)).collect();
         self.editing = self.editing.map(shift);
+        self.subtask_of = self.subtask_of.map(shift);
     }
 
     pub fn remap_swaps(&mut self, swaps: &[(usize, usize)]) {
@@ -80,10 +85,24 @@ impl Selection {
     /// (`complete_selected` would double-handle the editing index).
     pub fn enter_edit(&mut self, abs: usize) {
         self.editing = Some(abs);
+        self.subtask_of = None;
         self.selected.clear();
     }
 
     pub fn exit_edit(&mut self) {
         self.editing = None;
+        self.subtask_of = None;
+    }
+
+    pub fn subtask_of(&self) -> Option<usize> {
+        self.subtask_of
+    }
+
+    /// Start adding a subtask of `parent`. Like [`Self::enter_edit`], drops
+    /// the multi-select set.
+    pub fn enter_add_subtask(&mut self, parent: usize) {
+        self.editing = None;
+        self.subtask_of = Some(parent);
+        self.selected.clear();
     }
 }

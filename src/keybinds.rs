@@ -194,6 +194,7 @@ impl KeyBindings {
                 return None;
             }
             KeyCode::Char('n') => Action::BeginAdd,
+            KeyCode::Char('N') => Action::AddSubtask,
             KeyCode::Char('r') => Action::Reschedule,
             KeyCode::Char('a') => Action::ToggleArchiveView,
             KeyCode::Char('l') => Action::GoList,
@@ -400,6 +401,7 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("Ctrl-d", Action::HalfPageDown),
     ("Ctrl-u", Action::HalfPageUp),
     ("n", Action::BeginAdd),
+    ("N", Action::AddSubtask),
     ("e", Action::BeginEdit),
     ("i", Action::BeginEditInsert),
     ("x", Action::ToggleComplete),

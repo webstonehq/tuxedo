@@ -30,6 +30,8 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
         match a.as_str() {
             "--json" => json = true,
             "-f" | "--force" => force = true,
+            // Consumed by `run` before path resolution.
+            "--search-up" => {}
             s if s.starts_with('-') && s != "-" => {
                 return Err(format!("unknown option: {s}"));
             }
@@ -37,6 +39,11 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
         }
     }
     Ok(Args { json, force, free })
+}
+
+/// Whether config enables walking up parent directories for `todo.txt`.
+pub fn search_parent_dirs(cfg: &Config) -> bool {
+    cfg.search_parent_dirs.unwrap_or(false)
 }
 
 /// Every recognized subcommand and alias.
@@ -48,12 +55,12 @@ const SUBCOMMANDS: &[&str] = &[
 
 /// Locate the subcommand: the first non-global token, if it is a known
 /// subcommand. Returns its index in `argv`. Global flags (`--json`, `-f`/
-/// `--force`) may precede it, todo.sh-style.
+/// `--force`, `--search-up`) may precede it, todo.sh-style.
 fn find_subcommand(argv: &[String]) -> Option<usize> {
     let mut i = 0;
     while i < argv.len() {
         let a = argv[i].as_str();
-        if a == "--json" || a == "-f" || a == "--force" {
+        if matches!(a, "--json" | "-f" | "--force" | "--search-up") {
             i += 1;
         } else {
             return SUBCOMMANDS.contains(&a).then_some(i);
@@ -84,9 +91,12 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         }
     };
 
-    // todo.sh-style path resolution via $TODO_FILE / $TODO_DIR / $DONE_FILE.
-    let path = crate::cli::resolve_path(None).context("resolving todo file")?;
-    let done = crate::cli::done_path(&path);
+    // Path resolution: ./todo.txt (or, with search-up, the nearest ancestor
+    // todo.txt), then $TODO_FILE / $TODO_DIR / $DONE_FILE.
+    let cfg = Config::load();
+    let search_up = rest.iter().any(|a| a == "--search-up") || search_parent_dirs(&cfg);
+    let crate::cli::Resolved { todo: path, done } =
+        crate::cli::resolve_path(None, search_up).context("resolving todo file")?;
     let body = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -95,7 +105,6 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut store = Store::open_sync_with_done(path, done, body, today);
     if is_mutating_command(&cmd) {
-        let cfg = Config::load();
         store.set_hooks(cfg.hooks);
         store.set_track_updated(cfg.track_updated.unwrap_or(false));
     }
@@ -370,6 +379,7 @@ fn cmd_pri(store: &mut Store, pos: &[String], json: bool) -> i32 {
             0
         }
         PriorityOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
+        PriorityOutcome::TaskDone => err(format!("task {} is done; reactivate it first", abs + 1)),
         PriorityOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
         PriorityOutcome::Error(e) => store_error(json, "pri", e),
     }
@@ -402,6 +412,9 @@ fn cmd_depri(store: &mut Store, pos: &[String], json: bool) -> i32 {
                 }
             }
             PriorityOutcome::OutOfRange => code = err(format!("no task {}", abs + 1)),
+            PriorityOutcome::TaskDone => {
+                code = err(format!("task {} is done; reactivate it first", abs + 1))
+            }
             PriorityOutcome::Aborted(_) => code = err("file changed on disk; nothing changed"),
             PriorityOutcome::Error(e) => code = store_error(json, "depri", e),
         }
@@ -617,9 +630,9 @@ fn filter_from_terms(terms: &[String]) -> Filter {
     let mut needle = String::new();
     for t in terms {
         if let Some(p) = t.strip_prefix('+').filter(|s| !s.is_empty()) {
-            f.project = Some(p.to_string());
+            f.projects = vec![p.to_string()];
         } else if let Some(c) = t.strip_prefix('@').filter(|s| !s.is_empty()) {
-            f.context = Some(c.to_string());
+            f.contexts = vec![c.to_string()];
         } else {
             if !needle.is_empty() {
                 needle.push(' ');
@@ -642,8 +655,10 @@ fn matching_indices(
 ) -> Vec<usize> {
     // Resolved once for the whole list rather than per task; see the same
     // hoist in `app::visibility::rebuild_list_cache`.
-    let needle =
-        (!filter.search.is_empty()).then(|| corefilter::resolve_needle(&filter.search, today));
+    let needle = (!filter.search.is_empty()).then(|| {
+        let mode = Config::load().search_mode.unwrap_or_default();
+        corefilter::resolve_needle(&filter.search, today, mode)
+    });
     let mut idxs: Vec<usize> = (0..tasks.len())
         .filter(|&i| {
             corefilter::passes_user_filter(&tasks[i], filter, needle.as_ref()) && extra(&tasks[i])
@@ -851,8 +866,8 @@ mod tests {
     #[test]
     fn filter_from_terms_splits_sigils_and_text() {
         let f = filter_from_terms(&argv(&["+work", "@home", "pay", "rent"]));
-        assert_eq!(f.project.as_deref(), Some("work"));
-        assert_eq!(f.context.as_deref(), Some("home"));
+        assert_eq!(f.projects, ["work"]);
+        assert_eq!(f.contexts, ["home"]);
         assert_eq!(f.search, "pay rent");
     }
 

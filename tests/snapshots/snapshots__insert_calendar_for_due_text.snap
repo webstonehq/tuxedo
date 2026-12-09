@@ -32,5 +32,5 @@ expression: buffer_to_text(&buf)
                                   │   31                                           │                
                                   │                                                │                
                                   │  Thu May 7                                     │                
-                                  │  t today · T tmw · w +1w · m +1mo · x clear    │                
+                                  │  t today · T tmw · w/W ±1w · m/M ±1m · x clear │                
  INSERT   Enter save · Esc normal └────────────────────────────────────────────────┘tuxedo 2026.8.1

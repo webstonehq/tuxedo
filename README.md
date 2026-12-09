@@ -24,8 +24,8 @@ For a more in-depth walkthrough, please watch [this video](https://www.youtube.c
 - **TUI and CLI in one binary.** Run `tuxedo` for the interactive UI, or `tuxedo <command>` for a [todo.txt-cli](https://github.com/todotxt/todo.txt-cli)-compatible command line (`add`, `ls`, `do`, `pri`, `archive`, …) — scriptable, with `--json` output and `$TODO_DIR` / `$TODO_FILE` / `$DONE_FILE` support.
 - **Natural-language add.** Type prose into the add prompt — `Pay rent monthly on the first, show 3 days before due, project home` — and tuxedo rewrites it to canonical todo.txt for you to review and save. Local, offline, no AI service.
 - **Phone capture.** Press `s` for a QR pointing at a tiny PWA on your machine's LAN — type tasks from your phone and they appear in the list. Captures land in a sibling `inbox.txt` first, so any tool that can append a line (shell, iOS Shortcuts, cron) is also a capture source.
-- **Vim keys, no surprises.** `j` / `k` to move, `dd` to delete, `gg` / `G` to jump (with vim counts: `5j`, `12G`, `5gg`), `u` to undo (50 levels), chord prompts (`gg`, `dd`, `fp`, `fc`) with a 600 ms window.
-- **Command palette.** `:` or `Ctrl-P` opens a fuzzy palette over every action — type a few letters, hit Enter. Same matcher as `/` search, ranked so start-of-label hits beat word-boundary hits beat mid-word hits.
+- **Vim keys, no surprises.** `j` / `k` to move, `dd` to delete, `gg` / `G` to jump (with vim counts: `5j`, `12G`, `5gg`), `u` to undo (50 levels), `Ctrl-r` to redo, chord prompts (`gg`, `dd`, `fp`, `fc`) with a 600 ms window.
+- **Command palette.** `:` or `Ctrl-P` opens a fuzzy palette over every action — type a few letters, hit Enter. Fuzzy like the default `/` search, ranked so start-of-label hits beat word-boundary hits beat mid-word hits.
 - **Atomic, sync-friendly writes.** Every change goes through write-temp-then-rename. If another process — Dropbox, an editor, a script — modifies the file, tuxedo reloads on the next keypress (or within ~250 ms while idle) and flashes a notice.
 - **Sibling-file archive.** `A` moves completed tasks to `done.txt` next to your file, atomically.
 - **Filter, sort, multi-select.** Cycle by `+project` or `@context`, sort by priority / due / file order, and bulk-complete or bulk-delete in visual mode.
@@ -78,10 +78,11 @@ curl -o ~/.config/tuxedo/themes/gruvbox-dark-soft.toml \
 <details>
 <summary>Theme file format and field reference</summary>
 
-A theme file is one `key = value` per line. `name` is the label shown in the
-picker; every other field is a color value. All fields are required: a file
-missing one, carrying an unparseable color, or whose `name` collides with
-another theme is skipped with a warning at startup.
+A theme file is standard TOML, one `key = "value"` per line. `name` is the
+label shown in the picker; every other field is a color value. All fields are
+required: a file missing one, carrying an unparseable color, or whose `name`
+collides with another theme is skipped with a warning at startup. Older theme
+files with unquoted values (`bg = #002b36`) still load.
 
 **Color values** accept two forms:
 
@@ -91,6 +92,17 @@ another theme is skipped with a warning at startup.
   terminal's opacity, blur, or wallpaper to show through while keeping a
   custom text palette. Both keywords are case-insensitive and behave
   identically (same effect as the built-in **Terminal** theme).
+
+Any color value may be followed by **style words**, separated by spaces:
+`bold`, `italic`, `underline`, `dim`, `reversed` (case-insensitive, any
+combination). They apply wherever that color is used for text; an unknown
+word makes the value invalid, like a bad color.
+
+```toml
+overdue = "#ff5555 bold"
+project = "#88c0d0 italic underline"
+status_fg = "reset bold"
+```
 
 | Field | Colors |
 | --- | --- |
@@ -135,6 +147,10 @@ element you leave out keeps falling back to the base field shown.
 | `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
 | `header.sort` | `sort:` label | `accent` |
 | `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+| `marker.open` `marker.done` `marker.cancelled` | `[ ]`/`[_]`, `[x]`, `[-]` status markers | `overdue`, `project`, `dim` |
+| `marker.info` `marker.important` `marker.question` | `[i]`, `[!]` (and the `[.]` `[..]` `[·]` WIP dots), `[?]` status markers | `pri_d`, `context`, `accent` |
+| `list.overdue_text` | body text of open, overdue tasks | default body color |
+| `list.cursor_fg` | all text on the cursor row (when set, it replaces token colors there; the Terminal theme uses black on white) | `fg` |
 
 ```toml
 mode.insert_bg = "#b26fc1"
@@ -200,16 +216,23 @@ when offline. Set `TUXEDO_NO_UPDATE_CHECK=1` to disable.
 Both the TUI and the CLI resolve the todo file the same way, in order:
 
 1. An explicit `FILE` argument (TUI only).
-2. `$TODO_FILE`, if set.
-3. `$TODO_DIR/todo.txt`, if `$TODO_DIR` is set.
-4. `./todo.txt` in the current directory, if it exists.
+2. `./todo.txt` in the current directory, if it exists — so a project-local
+   list takes precedence over your global one. With `--search-up` (or
+   `search_parent_dirs = true` in the config), tuxedo instead walks up from
+   the current directory to the filesystem root and uses the first
+   `todo.txt` it finds — handy when working inside a project's
+   subdirectories.
+3. `$TODO_FILE`, if set.
+4. `$TODO_DIR/todo.txt`, if `$TODO_DIR` is set.
 5. Otherwise the TUI shows a first-run prompt — press `c` to create
    `./todo.txt` here, or `s` to open a sample todo.txt in the system temp
    directory so you can poke around without committing to a path. (The
    one-shot CLI is non-interactive and uses the sample directly.)
 
 The archive file is `$DONE_FILE` if set, otherwise a sibling `done.txt` next
-to the todo file. The file (and any missing parent directories) is created on
+to the todo file. A local `./todo.txt` (or the ancestor `todo.txt` found by
+`--search-up`) always archives into its sibling `done.txt`; `$DONE_FILE` is
+ignored there because it belongs to the env-configured list. The file (and any missing parent directories) is created on
 first use. These are the same `TODO_DIR` / `TODO_FILE` / `DONE_FILE` variables
 todo.txt-cli uses, so an existing `todo.cfg` works as-is:
 
@@ -285,10 +308,38 @@ auto-archive it — completed tasks stay in the file until you run `archive` (or
 press `A` in the TUI), matching tuxedo's interactive model. There is no `-d`
 config-file flag; configure paths with the environment variables above.
 
+### Agent skill
+
+[`skills/tuxedo-cli`](skills/tuxedo-cli/SKILL.md) is an
+[Agent Skill](https://agentskills.io) that teaches AI coding agents (Codex,
+Claude Code, …) to drive the CLI safely: pick the right todo file, inspect
+with `--json`, act only on unambiguous task matches, confirm bulk changes and
+deletions, and verify every change. It activates only when you mention
+Tuxedo, and reads the installed binary's `--help` for the command surface.
+
+Download it into the skills directory your agent reads:
+
+```sh
+URL=https://raw.githubusercontent.com/webstonehq/tuxedo/main/skills/tuxedo-cli/SKILL.md
+
+# Personal Codex skills
+mkdir -p ~/.codex/skills/tuxedo-cli && curl -fsSL -o ~/.codex/skills/tuxedo-cli/SKILL.md "$URL"
+# Project-local agent skills
+mkdir -p .agents/skills/tuxedo-cli && curl -fsSL -o .agents/skills/tuxedo-cli/SKILL.md "$URL"
+# Personal Claude Code skills
+mkdir -p ~/.claude/skills/tuxedo-cli && curl -fsSL -o ~/.claude/skills/tuxedo-cli/SKILL.md "$URL"
+# Project-local Claude Code skills
+mkdir -p .claude/skills/tuxedo-cli && curl -fsSL -o .claude/skills/tuxedo-cli/SKILL.md "$URL"
+```
+
+Re-run the command to update. The copy in this repository is the source of
+truth.
+
 ## Keybindings
 
 Custom normal-mode keybindings can be added in
-`${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/keybinds.toml`:
+`${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/keybinds.toml`, a standard TOML
+file (older files with unquoted keys, e.g. `open_help = F1`, still load):
 
 The block below lists every rebindable action with the key it ships with —
 copy it, then change the keys you care about and delete the rest (anything you
@@ -324,6 +375,7 @@ begin_prompt_github  = "#"
 copy_line            = "yy"
 copy_body            = "yb"
 undo                 = "u"
+redo                 = "Ctrl-r"
 begin_prompt_project = "+"
 
 # Filtering, sort, view
@@ -351,6 +403,7 @@ toggle_right_pane = "]"
 open_theme_picker = "T"
 cycle_density     = "D"
 toggle_line_num   = "L"
+toggle_relative_dates = "R"
 # cycle_theme has no default — bind a key to cycle themes without the picker:
 # cycle_theme = "Ctrl-t"
 
@@ -423,11 +476,12 @@ pane shows the full task.
 | `p` | cycle priority A → B → C → · ([configurable](#priority-presets)) |
 | `J` / `K` | move task down / up within current sort ties |
 | `c` | add or remove a context |
-| `+` | add a project |
+| `+` | add or remove a project |
 | `#` | add a GitHub issue as `github:123` (type `123` or `#123`) |
 | `yy` | copy current line to clipboard |
 | `yb` | copy current body only (no priority, dates, projects, contexts, `key:value`) |
 | `u` | undo (50 levels) |
+| `Ctrl-r` | redo |
 
 Movement preserves the active sort: priority mode requires matching priority
 and due date, due mode requires matching due date and priority, and file mode
@@ -458,6 +512,7 @@ The modal keys below apply in Normal mode:
 | `A` | enter Insert mode at end of line |
 | `Esc` (in Insert) | return to Normal mode |
 | `Esc` (in Normal) | cancel and close |
+| `Ctrl-C` (in Insert or Normal, overlays too) | cancel and close, discarding changes |
 | `Enter` (in Insert and Normal) | save |
 
 In Insert mode — and in every other text input (search, prompts, command
@@ -474,13 +529,27 @@ palette) — these editing keys work too:
 
 The command palette keeps `↑` / `↓` for moving through its list.
 
+While typing a `+project` or `@context` in Insert mode, a completion popup
+lists matching tags: `Ctrl-n` / `Ctrl-p` (or `↓` / `↑`) move, `Tab` accepts and
+replaces the whole token. With the cursor in or at the end of an existing tag
+(e.g. after `A` on a task ending in `+work`), the popup lists every tag of that
+kind, the current one first, so you can swap it for another.
+
+### Date picker
+
+Typing `due:` or `t:` in the dialog (or picking `/due` / `/t` from the slash
+menu) opens a calendar. `h`/`j`/`k`/`l` (or the arrows) move the focused day,
+`w` / `W` jump one week forward / back and `m` / `M` one month forward / back
+from the focused date, `t` and `T` jump to today and tomorrow, `x` clears the
+date, `Enter` writes it and `Esc` cancels.
+
 ### Filtering, sort, view
 
 | Key | Action |
 | --- | --- |
 | `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
-| `fp` | filter by project (`j` / `k` cycles, `Esc` clears) |
-| `fc` | filter by context (`j` / `k` cycles, `Esc` clears) |
+| `fp` | filter by project (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
+| `fc` | filter by context (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
 | `S` | cycle sort: priority → due → file order |
@@ -489,13 +558,13 @@ The command palette keeps `↑` / `↓` for moving through its list.
 | `v` | enter visual / multi-select; `space` toggles a row |
 | `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
+| `+` / `c` / `p` / `r` / `#` (in visual) | toggle a project / toggle a context / set priority / reschedule / add a GitHub issue on every selected task, as one undo step. `+` and `c` remove the tag when every selected task already has it, otherwise add it to the ones missing it |
 | `l` | list (default) view |
 | `a` | toggle archive view |
 | `A` | archive completed tasks → `done.txt` |
 | `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
-| `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
-| `O` | create the current task's note if needed, then open it |
+| `o` | open the current task's `note:<path>` in `$VISUAL` / `$EDITOR`, creating it if needed |
 
 By default the list groups by the active sort: priority sort under
 `PRIORITY A`, `PRIORITY B`, … headers, due sort under due-date buckets, file
@@ -511,6 +580,12 @@ While a `+project` or `@context` filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
 backspace to drop them. A `/`-search filter seeds nothing.
 
+With several projects selected (`space` in `fp`, or clicking more than one in
+the sidebar), a task shows when it has any of them; contexts work the same
+way, and a task must match both a selected project and a selected context
+when both are set. The header lists every selected tag (`+work|+home`), and
+`n` seeds the new task with all of them.
+
 ### Layout & theme
 
 | Key | Action |
@@ -520,6 +595,7 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | `T` | open theme picker |
 | `D` | cycle density: compact → comfortable → cozy |
 | `L` | toggle line numbers |
+| `R` | toggle relative dates (`due:tomorrow`, `t:3d ago`) |
 
 ### System
 
@@ -549,16 +625,25 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
 (A) 2026-04-28 Call dentist @phone +health due:2026-05-08
 ```
 
-- `(A)` — priority, A through Z (omit for none)
+- `(A)` — priority, A through Z (omit for none). Completing a task moves its
+  priority into a `pri:A` tag (a done `x` line carries no `(A)`); reactivating
+  it turns the tag back into `(A)`. Done tasks can't be re-prioritized: press
+  `x` in the TUI to reactivate first
 - `2026-04-28` — creation date in ISO 8601
 - `+project` — project tag
 - `@context` — context tag
 - `key:value` — extension; `due:YYYY-MM-DD` is recognized for sort and
   due-bucket grouping in the list view. `note:<path>` is recognized by the
-  note actions (`o` / `O`): relative paths resolve under `notes_dir`, then
+  note action (`o`): relative paths resolve under `notes_dir`, then
   `$NOTES_DIR`, then `~/notes`. `link:<url>` is opened by `Ctrl-O` (see
   [Links](#links)). Keys you'd rather not see can be hidden from the rows via
   [`hide_keys`](#hiding-keyvalue-tags)
+- `due:YYYY-MM-DDTHH:MM` — a due date with an optional 24-hour time, e.g.
+  `due:2026-07-01T14:30`. Timed tasks sort by time within their day, ahead of
+  date-only tasks due the same day, and turn overdue (red) once the time has
+  passed. Grouping, `due:` search ranges, and `t:` thresholds use the date
+  part. Recurrence, `r` reschedule, and the calendar picker keep the time when
+  they change the date
 - `due:` in the `/`-search box also accepts a range, using the same offset
   grammar as `rec:` and `t:`: `due:+1w` matches anything due between today
   and 7 days from now, `due:-3d` matches anything due between 3 days ago and
@@ -573,7 +658,11 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   *strict* recurrence anchored to the previous due date (e.g.
   `rec:+1m` for monthly rent on the 15th); without it, the new due is
   computed from the completion date (e.g. `rec:1w` for "water plants
-  one week after I last did").
+  one week after I last did"). An absolute threshold (`t:YYYY-MM-DD`) moves
+  with it: it keeps its distance to `due:`, or, when the task has no
+  `due:`, advances by the same interval (from the old threshold for strict
+  recurrence, from the completion date otherwise). Relative thresholds
+  like `t:-3d` already follow `due:` and are copied unchanged.
 
 Completed tasks are prefixed with `x ` and a completion date:
 
@@ -631,6 +720,7 @@ todo.txt — review or tweak it, then Enter again to save.
 | --- | --- |
 | `Pay rent monthly on the first of the month, show the todo 3 days before the due date. It's part of project home and context bank` | `Pay rent +home @bank due:2026-06-01 rec:+1m t:-3d` |
 | `Buy milk tomorrow` | `Buy milk due:2026-05-12` |
+| `Standup tomorrow at 9am` | `Standup due:2026-05-12T09:00` |
 | `Call mom every week starting Friday for project family` | `Call mom +family due:2026-05-15 rec:+1w` |
 | `Submit timesheet every other friday show 1 day before` | `Submit timesheet due:2026-05-15 rec:+2w t:-1d` |
 | `Daily standup high priority` | `(A) standup rec:+1d` |
@@ -639,6 +729,7 @@ todo.txt — review or tweak it, then Enter again to save.
 Recognized vocabulary:
 
 - **Dates** — `today`, `tonight`, `tomorrow`, `yesterday`, weekdays (`monday` / `mon` …), months (`april 15`, `15th of april`), `in 3 days`, `the first of the month`, ISO `2026-05-15`.
+- **Times** — `at 3pm`, `at 9:30am`, `at 7 pm`, `at 15:30`, or a bare `3pm`. A time with no date means today. A bare 24-hour time needs `at` so numbers like scores stay in the body.
 - **Recurrence** — `daily`, `weekly`, `biweekly`, `monthly`, `yearly`, `annually`, `every monday`, `every 2 weeks`, `every other friday`, `every business day`.
 - **Threshold** — `show 3 days before due`, `2 weeks before due`.
 - **Projects / contexts** — prose form `project home` and `context bank`, or the standard `+home` / `@bank` sigils.
@@ -695,12 +786,22 @@ next session. Plain shell appends are useful for lightweight capture,
 but they do not take that lock; use the capture server or the same lock
 if a producer must be serialized with the TUI drain.
 
+The lock is a `flock` on `inbox.txt.tuxedo-lock` next to `todo.txt`. The
+file is transient: it exists only while a drain or capture append holds
+the lock and is unlinked before release, so nothing is left behind after
+tuxedo exits. A producer taking the same lock should re-check after
+locking that the file it holds is still the one at that path (same
+inode) and retry otherwise. On Windows the lock file is not removed.
+
 ## Configuration
 
 Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling
 theme, density, or sort, and toggling sidebars / line-numbers / done-visibility
-all update the file. Unknown keys are ignored, so older binaries don't break
-on newer files.
+all update the file. It is standard TOML, and tuxedo's writes update it in
+place: your comments, key order, and keys tuxedo doesn't know are kept. Unknown
+keys are ignored, so older binaries don't break on newer files. A config from
+an older tuxedo that isn't valid TOML (e.g. `theme = Muted Slate` without
+quotes) still loads, and is rewritten as TOML the next time tuxedo saves it.
 
 **Hot-reload.** Edits to `config.toml` are picked up while the TUI is running —
 change the theme, density, sort, layout, saved filters, or any other field and
@@ -720,7 +821,7 @@ sort, or `none`, `priority`, `due`.
 group_by = "priority"
 ```
 
-### Post-commit hooks
+### Pre- and post-commit hooks
 
 Set `hook.after_mutation` to an absolute executable path. Tuxedo runs it
 directly, without a shell, after task files change: once per CLI command
@@ -735,7 +836,7 @@ The hook runs from the live todo file's parent directory with no task content
 in its arguments. It receives:
 
 ```text
-TUXEDO_HOOK_EVENT=create|update|complete|archive|delete|uncomplete|undo|unarchive
+TUXEDO_HOOK_EVENT=create|update|complete|archive|delete|uncomplete|undo|redo|unarchive
 TUXEDO_ROOT=/absolute/parent/of/todo.txt
 TUXEDO_TODO_FILE=/absolute/path/to/todo.txt
 TUXEDO_DONE_FILE=/absolute/path/to/done.txt
@@ -755,21 +856,81 @@ loads the rewritten files right after the hook exits, without the "file
 changed on disk" reload, and undo history is kept: undo reverts your change
 together with the hook's rewrite of it.
 
+Set `hook.before_mutation` to an absolute executable path to check a change
+before it is written. It runs the same way (no shell, same directory, same
+environment, 5 second limit), with `TUXEDO_HOOK_EVENT` naming the pending
+event, before every mutation, including each task merged from the inbox.
+
+```toml
+hook.before_mutation = "/home/me/.config/tuxedo/hooks/guard"
+```
+
+or, as a `[hook]` table next to `after_mutation`:
+
+```toml
+[hook]
+before_mutation = "/home/me/.config/tuxedo/hooks/guard"
+after_mutation = "/home/me/.config/tuxedo/hooks/after"
+```
+
+Its stdin is the affected task lines as they are before the change, one per
+line: the lines being completed, deleted, edited or archived, the new line for
+a create, and the lines an undo or redo would change. Exit `0` lets the change
+proceed. Any other exit, a hook that cannot start, or one killed at the time
+limit vetoes it: nothing is written and no undo step is recorded; a vetoed
+undo or redo stays available to retry. The TUI shows `blocked by hook: `
+followed by the first line the hook wrote to stderr; a CLI command prints the
+same to stderr and exits with status `1`.
+Vetoed inbox captures are dropped. For example, to refuse deleting tasks
+tagged `lock:yes`:
+
+```sh
+#!/bin/sh
+if [ "$TUXEDO_HOOK_EVENT" = delete ] && grep -q 'lock:yes'; then
+  echo "task is locked" >&2
+  exit 1
+fi
+```
+
 Saved searches (created with `fs`) are written one per line as
-`filter.<name> = <query>`, where `<query>` is the `/`-search needle. They
+`filter.<name> = "<query>"`, where `<query>` is the `/`-search needle. They
 round-trip as plain text, so you can add, rename, or delete them by editing
 `config.toml` directly; a repeated `filter.<name>` keeps the last value, and
 `<name>` may not contain `=`.
 
 Task-note actions resolve relative `note:<path>` tokens under `notes_dir`.
 If `notes_dir` is not set, tuxedo falls back to `$NOTES_DIR` and then
-`~/notes`. `O` creates missing notes under `projects/tuxedo-tasks/` using a
-small Markdown template and appends the generated `note:<path>` token to the
-task; `o` only opens an existing linked note.
+`~/notes`. `o` opens the linked note; when the task has none, it creates one
+under `projects/tuxedo-tasks/` using a small Markdown template and appends the
+generated `note:<path>` token to the task.
 
 ```toml
 notes_dir = "~/notes"
 ```
+
+### Filters sidebar
+
+The sidebar lists projects and contexts with the most open tasks first. To
+list them alphabetically (case-insensitive) instead, set:
+
+```toml
+filter_order = alpha
+```
+
+The `fp` / `fc` pickers step through tags in the same order. `count` is the
+default.
+
+`filter_sections` sets the order of the sidebar sections — useful when a long
+project list pushes the others off screen:
+
+```toml
+filter_sections = saved, projects, contexts
+```
+
+Sections are `saved`, `projects`, and `contexts`. Unknown or repeated names are
+ignored and any section you leave out is appended in the default order
+(`projects, contexts, saved`). Both settings are config-only and hot-reload
+like every other field.
 
 ### Priority presets
 
@@ -777,7 +938,7 @@ notes_dir = "~/notes"
 `A → B → C → none`; set `priorities` to pick your own letters and order:
 
 ```toml
-priorities = A, C, E
+priorities = "A, C, E"
 ```
 
 Entries are single A-Z letters, case-insensitive and comma-separated; the
@@ -812,11 +973,60 @@ complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
 
+### Search mode
+
+`/` search, saved searches (and their sidebar counts) and `tuxedo ls` terms
+match free text fuzzily by default: the letters must appear in order, with
+gaps allowed, so `/week` also finds "**W**rit**e** L**e**dger-CLI Boo**k**ing".
+When a task contains the query as one contiguous run, that run is what gets
+highlighted. For plain case-insensitive substring matching, set:
+
+```toml
+search_mode = "substring"
+```
+
+A `due:` term still filters by date range in either mode. The command palette
+always matches fuzzily. The setting is config-only (shown in the `,` settings
+screen) and hot-reloads like every other field.
+### Search parent directories
+
+By default tuxedo only looks for `./todo.txt` in the current directory. To
+also search parent directories (nearest first, up to the filesystem root),
+pass `--search-up` (`tuxedo --search-up`, `tuxedo --search-up ls`) or set:
+
+```toml
+search_parent_dirs = true
+```
+
+The found `todo.txt` takes the place of `./todo.txt` in the lookup order: an
+explicit `FILE` argument still wins, and it takes precedence over `$TODO_FILE`
+and `$TODO_DIR`. Like `./todo.txt`, it archives into its sibling `done.txt`
+and ignores `$DONE_FILE`.
+
+### Color depth
+
+Themes use 24-bit colors. Terminals without truecolor support (notably
+macOS Terminal.app on many macOS versions) render them wrong, so tuxedo
+picks a color depth with `color_mode`:
+
+- `auto` (default): truecolor when `COLORTERM` is `truecolor` or `24bit`,
+  256 colors in Terminal.app (`TERM_PROGRAM=Apple_Terminal`), truecolor
+  everywhere else.
+- `truecolor`: always use the theme's exact colors.
+- `256`: map every theme color to the nearest xterm 256-color index.
+
+```toml
+color_mode = "256"
+```
+
+`color_mode` is read at startup; restart tuxedo after changing it.
+
 ### Mouse
 
 In Normal and Visual mode, clicking a task row moves the cursor to it, the
 scroll wheel moves the cursor like `j`/`k`, and clicking a project/context in
-the sidebar or a `+project`/`@context` in the detail pane toggles that filter.
+the sidebar or a `+project`/`@context` in the detail pane adds it to the
+filter, or removes it when it's already selected.
 
 While tuxedo captures the mouse, plain clicks no longer open hyperlinks or
 start a text selection. Hold Shift (Shift-click / Shift-drag) to get your
@@ -857,10 +1067,53 @@ include_in_autocomplete = true
 or list just the archived tags you still use, comma-separated:
 
 ```toml
-include_in_autocomplete = +garden, @errands
+include_in_autocomplete = "+garden, @errands"
 ```
 
 The setting is config-only and hot-reloads.
+
+### Status markers
+
+Bracket status markers in task text can be color-coded. It is off by
+default; turn it on with:
+
+```toml
+status_markers = "fg"   # color the marker characters
+# status_markers = "bg" # or color the marker background
+```
+
+| Marker | Meaning | Theme key |
+| --- | --- | --- |
+| `[ ]` `[_]` | open | `marker.open` |
+| `[x]` | done | `marker.done` |
+| `[-]` | cancelled | `marker.cancelled` |
+| `[i]` | info | `marker.info` |
+| `[!]` | important | `marker.important` |
+| `[.]` `[..]` `[·]` | in progress | `marker.important` |
+| `[?]` | question | `marker.question` |
+
+A marker counts only when it stands alone, separated by whitespace or the
+line edge (`[x]y` stays plain). Only the marker itself is colored, in the
+list and archive views. Recolor markers with the per-element theme keys
+above (see [Custom themes](#custom-themes)). The setting is config-only and
+hot-reloads.
+### Date format
+
+Dates show as ISO `YYYY-MM-DD` by default. Set `date_format` to any
+[chrono strftime](https://docs.rs/chrono/latest/chrono/format/strftime/index.html)
+pattern to change how they are displayed:
+
+```toml
+date_format = "%d.%m.%Y"   # 15.05.2026
+date_format = "%a %b %e"   # Fri May 15
+```
+
+It applies to `due:` dates in task rows, the detail pane's created / due /
+done dates, archive date headers, and the add/edit dialog's due preview.
+Display-only: `todo.txt` and the text you type stay ISO. An invalid pattern
+(e.g. an unknown `%Q`, or a time field like `%H`) falls back to ISO and is
+reported in the status bar and on stderr when tuxedo exits. Hot-reloads.
+A `due:` time is shown after the formatted date (`15.05.2026 14:30`).
 
 ### Hiding `key:value` tags
 
@@ -911,6 +1164,20 @@ show_blocked = false
 ```
 
 `B` toggles the setting in-app and writes it back to `config.toml`.
+
+### Relative dates
+
+Show `due:` and `t:` dates as relative labels in the list and detail pane:
+`today`, `tomorrow`, `yesterday`, `in 5d`, `3d ago`. Dates more than two
+weeks away keep their absolute form. Within that window the label replaces
+`date_format`, and a `due:` time follows it (`tomorrow 14:30`). Display only:
+the todo file and the edit dialog keep the raw `YYYY-MM-DD` text.
+
+```toml
+relative_dates = true
+```
+
+`R` toggles the setting in-app and writes it back to `config.toml`.
 
 ## Development
 

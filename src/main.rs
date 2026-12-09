@@ -1035,6 +1035,15 @@ fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> O
             _ => None,
         };
     }
+
+    // A leading `0` is not a count; it only extends one already pending.
+    if let KeyCode::Char(c @ '0'..='9') = key.code
+        && (c != '0' || app.count.active().is_some())
+    {
+        app.count.push_digit(c);
+        return None;
+    }
+
     Some(match key.code {
         KeyCode::Char('j') | KeyCode::Down => Action::CursorDown,
         KeyCode::Char('k') | KeyCode::Up => Action::CursorUp,
@@ -1166,14 +1175,34 @@ fn apply_action(app: &mut App, action: Action) {
         Action::Quit => app.should_quit = true,
         Action::CursorDown => {
             if len > 0 {
-                app.cursor = (app.cursor + 1).min(len - 1);
+                app.cursor = (app.cursor + app.count.take().unwrap_or(1) as usize).min(len - 1);
             }
         }
-        Action::CursorUp => app.cursor = app.cursor.saturating_sub(1),
-        Action::CursorTop => app.cursor = 0,
+        Action::CursorUp => {
+            app.cursor = app
+                .cursor
+                .saturating_sub(app.count.take().unwrap_or(1) as usize)
+        }
+        Action::CursorTop => {
+            // `0` is skipped (same as plain `gg`), matching vim. A count
+            // beyond the list length clamps to the last item instead of
+            // going out of bounds; on an empty list it just stays at 0.
+            let n = app.count.take().unwrap_or(0) as usize;
+            app.cursor = if n == 0 || len == 0 {
+                0
+            } else {
+                (n - 1).min(len - 1)
+            };
+        }
         Action::CursorBottom => {
             if len > 0 {
-                app.cursor = len - 1;
+                // skipping on '0' is acceptable as it's the same in vim
+                let n = app.count.take().unwrap_or(0) as usize;
+                if n != 0 && n < len {
+                    app.cursor = n - 1;
+                } else {
+                    app.cursor = len - 1;
+                }
             }
         }
         Action::HalfPageDown => {
@@ -1389,6 +1418,9 @@ fn apply_action(app: &mut App, action: Action) {
 fn handle_normal(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
     if let Some(action) = resolve_normal_key(app, key, keybinds) {
         apply_action(app, action);
+        // A count applies only to the action it prefixes (e.g. `3x` must
+        // not leave a pending 3 for a later `j`).
+        app.count.clear();
     }
     app.clamp_cursor();
 }
@@ -1832,6 +1864,79 @@ mod tests {
         let mut app = build_app();
         // No leader → 'b' is not bound to anything else, so nothing fires.
         assert_eq!(resolve(&mut app, key('b')), None);
+    }
+
+    fn build_app_n(n: usize) -> App {
+        let raw: String = (1..=n).map(|i| format!("task {i}\n")).collect();
+        let path = mktempcfg("count");
+        let _ = std::fs::write(&path, &raw);
+        let mut app = App::new(path, raw, "2026-05-07".into(), Config::default());
+        app.config_path = Some(mktempcfg("count-config"));
+        app
+    }
+
+    fn press(app: &mut App, keys: &str) {
+        let kb = KeyBindings::default();
+        for c in keys.chars() {
+            handle_normal(app, key(c), &kb);
+        }
+    }
+
+    #[test]
+    fn count_moves_down_n_rows() {
+        let mut app = build_app_n(20);
+        press(&mut app, "5j");
+        assert_eq!(app.cursor, 5);
+    }
+
+    #[test]
+    fn count_up_clamps_at_top() {
+        let mut app = build_app_n(20);
+        app.cursor = 2;
+        press(&mut app, "5k");
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn count_capital_g_jumps_to_line() {
+        let mut app = build_app_n(20);
+        press(&mut app, "12G");
+        assert_eq!(app.cursor, 11);
+    }
+
+    #[test]
+    fn count_gg_jumps_to_line() {
+        let mut app = build_app_n(20);
+        app.cursor = 15;
+        press(&mut app, "5gg");
+        assert_eq!(app.cursor, 4);
+    }
+
+    #[test]
+    fn count_on_empty_list_keeps_cursor_at_zero() {
+        let mut app = build_app_n(0);
+        for keys in ["5j", "5k", "12G", "5gg"] {
+            press(&mut app, keys);
+            assert_eq!(app.cursor, 0, "{keys}");
+        }
+    }
+
+    #[test]
+    fn count_is_cleared_by_any_action() {
+        let mut app = build_app_n(20);
+        press(&mut app, "3x");
+        assert!(app.count.active().is_none());
+        press(&mut app, "j");
+        assert_eq!(app.cursor, 1);
+    }
+
+    #[test]
+    fn leading_zero_is_not_a_count() {
+        let mut app = build_app_n(20);
+        press(&mut app, "0j");
+        assert_eq!(app.cursor, 1);
+        press(&mut app, "10j");
+        assert_eq!(app.cursor, 11);
     }
 
     #[test]

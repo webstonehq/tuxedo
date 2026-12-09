@@ -61,6 +61,8 @@ pub enum Action {
     /// Open the theme picker dialog (j/k to preview, Enter to accept).
     OpenThemePicker,
     ChangeWeekStart,
+    /// Edit the current task with $EDITOR (or a fallback editor).
+    LaunchEditor,
 }
 
 impl Action {
@@ -116,6 +118,7 @@ impl Action {
             "open_share" | "share" => Some(Self::OpenShare),
             "open_theme_picker" | "theme_picker" => Some(Self::OpenThemePicker),
             "change_week_start" => Some(Self::ChangeWeekStart),
+            "launch_editor" => Some(Self::LaunchEditor),
             _ => None,
         }
     }

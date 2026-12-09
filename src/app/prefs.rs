@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::types::{Density, Sort};
 use crate::app::WeekStart;
-use crate::config::Config;
+use crate::config::{ArchiveAutocomplete, Config};
 use crate::theme::{self, Theme};
 
 #[derive(Debug, Clone)]
@@ -38,9 +38,13 @@ pub struct Prefs {
     pub layout: Layout,
     pub show_done: bool,
     pub show_future: bool,
+    pub show_blocked: bool,
     /// Metadata keys whose `key:value` tokens are hidden from task rows.
     /// Config-only (no in-app toggle); see `Config::hidden_keys`.
     pub hidden_keys: Vec<String>,
+    /// done.txt tags offered by `+`/`@` autocomplete. Config-only; see
+    /// `Config::include_in_autocomplete`.
+    pub include_in_autocomplete: Option<ArchiveAutocomplete>,
     pub week_start: WeekStart,
     /// Whether the create/edit dialog opens the recurrence builder overlay
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
@@ -75,7 +79,9 @@ impl Prefs {
             },
             show_done: cfg.show_done.unwrap_or(false),
             show_future: cfg.show_future.unwrap_or(false),
+            show_blocked: cfg.show_blocked.unwrap_or(true),
             hidden_keys: cfg.hidden_keys,
+            include_in_autocomplete: cfg.include_in_autocomplete,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
             priority_presets: if cfg.priorities.is_empty() {
@@ -149,6 +155,10 @@ impl Prefs {
         self.show_future = !self.show_future;
     }
 
+    pub fn toggle_show_blocked(&mut self) {
+        self.show_blocked = !self.show_blocked;
+    }
+
     pub fn cycle_week_start(&mut self) -> String {
         self.week_start = match self.week_start {
             WeekStart::Sunday => WeekStart::Monday,
@@ -171,6 +181,7 @@ impl Prefs {
         cfg.show_status_bar = Some(self.layout.status_bar);
         cfg.show_done = Some(self.show_done);
         cfg.show_future = Some(self.show_future);
+        cfg.show_blocked = Some(self.show_blocked);
         cfg.hidden_keys = self.hidden_keys.clone();
         cfg.week_start = Some(self.week_start);
         cfg.save_to(path)

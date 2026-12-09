@@ -163,6 +163,7 @@ fn print_usage() {
     println!("  append, app N TEXT...     append text to task N");
     println!("  prepend, prep N TEXT...   prepend text to task N");
     println!("  replace N TEXT...         replace task N");
+    println!("  edit, e N                 edit task N in $VISUAL / $EDITOR");
     println!("  pri, p N PRIORITY         set priority A-Z on task N");
     println!("  depri, dp N...            remove priority from task N");
     println!("  done, do N...             mark task N complete");
@@ -240,9 +241,17 @@ fn run(
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key);
-                    if let Some(path) = app.take_pending_editor_path() {
-                        open_path_in_editor(&path)?;
-                        terminal.clear()?;
+                    if let Some(path) = app.take_pending_editor_path()
+                        && let Err(e) =
+                            with_editor(&mut terminal, |ed| tuxedo::editor::run_editor(ed, &path))?
+                    {
+                        app.flash(format!("{e:#}"));
+                    }
+                    if let Some((idx, raw)) = app.take_pending_editor_task() {
+                        let result = with_editor(&mut terminal, |ed| {
+                            tuxedo::editor::edit_task_line(ed, &raw)
+                        })?;
+                        app.finish_editor_edit(idx, result);
                     }
                     dirty = true;
                 }
@@ -306,24 +315,26 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
     }
 }
 
-fn open_path_in_editor(path: &std::path::Path) -> Result<()> {
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "nvim".to_string());
+/// Resolve `$VISUAL` / `$EDITOR`, suspend the TUI, run `f` with the editor
+/// command, then restore the TUI. The outer `Result` is a terminal failure
+/// (fatal); the inner one is the editor outcome, which callers flash. When no
+/// editor is configured the TUI is never suspended.
+fn with_editor<T>(
+    terminal: &mut DefaultTerminal,
+    f: impl FnOnce(&str) -> Result<T>,
+) -> Result<Result<T>> {
+    let Some(editor) = tuxedo::editor::editor_from_env() else {
+        return Ok(Err(anyhow::anyhow!(tuxedo::editor::NO_EDITOR)));
+    };
     ratatui::restore();
-    let status = std::process::Command::new(&editor)
-        .arg(path)
-        .status()
-        .with_context(|| format!("failed to launch editor `{editor}`"));
+    let result = f(&editor);
     ratatui::crossterm::terminal::enable_raw_mode()?;
     ratatui::crossterm::execute!(
         io::stdout(),
         ratatui::crossterm::terminal::EnterAlternateScreen
     )?;
-    match status {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e),
-    }
+    terminal.clear()?;
+    Ok(result)
 }
 
 fn next_timeout(app: &App) -> Duration {
@@ -363,6 +374,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::Welcome => handle_welcome(app, key),
         Mode::Normal | Mode::Visual => handle_normal(app, key),
     }
+    app.run_pending_hook();
 }
 
 /// First-run welcome prompt. `c` creates `./todo.txt` (the App's current
@@ -831,6 +843,7 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char(']') => apply_action(app, Action::ToggleRightPane),
         KeyCode::Char('H') => apply_action(app, Action::ToggleShowDone),
         KeyCode::Char('F') => apply_action(app, Action::ToggleShowFuture),
+        KeyCode::Char('B') => apply_action(app, Action::ToggleShowBlocked),
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
         _ => {}
     }
@@ -988,7 +1001,8 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
 /// Mutates the chord state because chord progress is part of interpreting
 /// the key, not a separate concern.
 fn resolve_normal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
-    app.keybinds.resolve_action(key, &mut app.chord)
+    app.keybinds
+        .resolve_action(key, &mut app.chord, &mut app.count)
 }
 
 fn apply_action(app: &mut App, action: Action) {
@@ -1014,6 +1028,7 @@ fn apply_action(app: &mut App, action: Action) {
             Action::BeginAdd
             | Action::BeginEdit
             | Action::BeginEditInsert
+            | Action::LaunchEditor
             | Action::CyclePriority
             | Action::MoveTaskDown
             | Action::MoveTaskUp
@@ -1029,6 +1044,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::CycleSort
             | Action::ToggleShowDone
             | Action::ToggleShowFuture
+            | Action::ToggleShowBlocked
             | Action::Undo => {
                 app.flash("read-only in archive");
                 return;
@@ -1041,14 +1057,34 @@ fn apply_action(app: &mut App, action: Action) {
         Action::Quit => app.should_quit = true,
         Action::CursorDown => {
             if len > 0 {
-                app.cursor = (app.cursor + 1).min(len - 1);
+                app.cursor = (app.cursor + app.count.take().unwrap_or(1) as usize).min(len - 1);
             }
         }
-        Action::CursorUp => app.cursor = app.cursor.saturating_sub(1),
-        Action::CursorTop => app.cursor = 0,
+        Action::CursorUp => {
+            app.cursor = app
+                .cursor
+                .saturating_sub(app.count.take().unwrap_or(1) as usize)
+        }
+        Action::CursorTop => {
+            // `0` is skipped (same as plain `gg`), matching vim. A count
+            // beyond the list length clamps to the last item instead of
+            // going out of bounds; on an empty list it just stays at 0.
+            let n = app.count.take().unwrap_or(0) as usize;
+            app.cursor = if n == 0 || len == 0 {
+                0
+            } else {
+                (n - 1).min(len - 1)
+            };
+        }
         Action::CursorBottom => {
             if len > 0 {
-                app.cursor = len - 1;
+                // skipping on '0' is acceptable as it's the same in vim
+                let n = app.count.take().unwrap_or(0) as usize;
+                if n != 0 && n < len {
+                    app.cursor = n - 1;
+                } else {
+                    app.cursor = len - 1;
+                }
             }
         }
         Action::HalfPageDown => {
@@ -1200,6 +1236,12 @@ fn apply_action(app: &mut App, action: Action) {
             app.recompute_visible();
             app.save_prefs();
         }
+        Action::ToggleShowBlocked => {
+            app.prefs.toggle_show_blocked();
+            app.cursor = 0;
+            app.recompute_visible();
+            app.save_prefs();
+        }
         Action::CopyLine => copy_current_task(app, false),
         Action::CopyBody => copy_current_task(app, true),
         Action::OpenNote => app.open_note_for_current(),
@@ -1252,12 +1294,22 @@ fn apply_action(app: &mut App, action: Action) {
             app.toggle_week_start_date();
             app.recompute_visible();
         }
+        Action::LaunchEditor => {
+            if let Some(idx) = app.cur_abs()
+                && let Some(raw) = app.task_raw(idx)
+            {
+                app.start_editor_edit(idx, raw);
+            }
+        }
     }
 }
 
 fn handle_normal(app: &mut App, key: KeyEvent) {
     if let Some(action) = resolve_normal_key(app, key) {
         apply_action(app, action);
+        // A count applies only to the action it prefixes (e.g. `3x` must
+        // not leave a pending 3 for a later `j`).
+        app.count.clear();
     }
     app.clamp_cursor();
 }
@@ -1701,6 +1753,78 @@ mod tests {
         let mut app = build_app();
         // No leader → 'b' is not bound to anything else, so nothing fires.
         assert_eq!(resolve(&mut app, key('b')), None);
+    }
+
+    fn build_app_n(n: usize) -> App {
+        let raw: String = (1..=n).map(|i| format!("task {i}\n")).collect();
+        let path = mktempcfg("count");
+        let _ = std::fs::write(&path, &raw);
+        let mut app = App::new(path, raw, "2026-05-07".into(), Config::default());
+        app.config_path = Some(mktempcfg("count-config"));
+        app
+    }
+
+    fn press(app: &mut App, keys: &str) {
+        for c in keys.chars() {
+            handle_normal(app, key(c));
+        }
+    }
+
+    #[test]
+    fn count_moves_down_n_rows() {
+        let mut app = build_app_n(20);
+        press(&mut app, "5j");
+        assert_eq!(app.cursor, 5);
+    }
+
+    #[test]
+    fn count_up_clamps_at_top() {
+        let mut app = build_app_n(20);
+        app.cursor = 2;
+        press(&mut app, "5k");
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn count_capital_g_jumps_to_line() {
+        let mut app = build_app_n(20);
+        press(&mut app, "12G");
+        assert_eq!(app.cursor, 11);
+    }
+
+    #[test]
+    fn count_gg_jumps_to_line() {
+        let mut app = build_app_n(20);
+        app.cursor = 15;
+        press(&mut app, "5gg");
+        assert_eq!(app.cursor, 4);
+    }
+
+    #[test]
+    fn count_on_empty_list_keeps_cursor_at_zero() {
+        let mut app = build_app_n(0);
+        for keys in ["5j", "5k", "12G", "5gg"] {
+            press(&mut app, keys);
+            assert_eq!(app.cursor, 0, "{keys}");
+        }
+    }
+
+    #[test]
+    fn count_is_cleared_by_any_action() {
+        let mut app = build_app_n(20);
+        press(&mut app, "3x");
+        assert!(app.count.active().is_none());
+        press(&mut app, "j");
+        assert_eq!(app.cursor, 1);
+    }
+
+    #[test]
+    fn leading_zero_is_not_a_count() {
+        let mut app = build_app_n(20);
+        press(&mut app, "0j");
+        assert_eq!(app.cursor, 1);
+        press(&mut app, "10j");
+        assert_eq!(app.cursor, 11);
     }
 
     #[test]
@@ -2262,5 +2386,59 @@ mod tests {
         app.set_search("abc".into());
         handle_search(&mut app, ctrl('u'));
         assert_eq!(app.draft.text(), "");
+    }
+
+    #[test]
+    fn e_resolves_to_launch_editor() {
+        let mut app = build_app();
+        let action = resolve(&mut app, key('E'));
+        assert_eq!(action, Some(Action::LaunchEditor));
+    }
+
+    /// Write an executable fake editor that replaces its file argument with
+    /// `body`.
+    #[cfg(unix)]
+    fn fake_editor(name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = mktempcfg(name);
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '{body}' > \"$1\"\n"))
+            .expect("write fake editor");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake editor");
+        path.display().to_string()
+    }
+
+    /// `E` → run loop takes the pending task → editor → finish. Mirrors the
+    /// run loop so a second take of the pending task can't silently drop the
+    /// edit again.
+    #[cfg(unix)]
+    #[test]
+    fn launch_editor_round_trip_saves_edited_line() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::LaunchEditor);
+        let (idx, raw) = app.take_pending_editor_task().expect("E queues the task");
+        assert_eq!(raw, "a");
+        let editor = fake_editor("editor-ok", "(A) edited +proj\\n");
+        let result = tuxedo::editor::edit_task_line(&editor, &raw);
+        app.finish_editor_edit(idx, result);
+        assert_eq!(app.task_raw(idx).as_deref(), Some("(A) edited +proj"));
+        let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
+        assert_eq!(on_disk, "(A) edited +proj\nb\nc\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_editor_multi_line_result_leaves_file_unchanged() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::LaunchEditor);
+        let (idx, raw) = app.take_pending_editor_task().expect("E queues the task");
+        let editor = fake_editor("editor-multi", "one\\ntwo\\n");
+        let result = tuxedo::editor::edit_task_line(&editor, &raw);
+        app.finish_editor_edit(idx, result);
+        assert_eq!(app.tasks().len(), 3);
+        assert_eq!(app.task_raw(idx).as_deref(), Some("a"));
+        let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
+        assert_eq!(on_disk, "a\nb\nc\n");
+        assert!(app.flash_active().is_some_and(|f| f.contains("one line")));
     }
 }

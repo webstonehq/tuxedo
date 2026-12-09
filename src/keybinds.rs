@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::action::{Action, RecAction};
-use crate::app::Chord;
+use crate::app::{Chord, Count};
 
 /// The built-in quit keys: `q` and `Ctrl-c`. Overlays that close or quit on
 /// these share this check with the task-list resolver.
@@ -140,8 +140,14 @@ impl KeyBindings {
 
     /// Resolve the task-list namespace, preserving custom binding precedence
     /// and the built-in chord state machine. Dispatch and displayed-key queries
-    /// both use this resolver.
-    pub fn resolve_action(&self, key: KeyEvent, chord: &mut Chord) -> Option<Action> {
+    /// both use this resolver. Digits that aren't custom-bound accumulate a
+    /// vim-style count prefix in `count` and resolve to no action.
+    pub fn resolve_action(
+        &self,
+        key: KeyEvent,
+        chord: &mut Chord,
+        count: &mut Count,
+    ) -> Option<Action> {
         match self.resolve_normal(key, chord) {
             Some(ResolvedKey::Action(action)) => return Some(action),
             Some(ResolvedKey::Pending) => return None,
@@ -161,6 +167,14 @@ impl KeyBindings {
                 _ => None,
             };
         }
+
+        // A leading `0` is not a count; it only extends one already pending.
+        if let KeyCode::Char(c @ '0'..='9') = key.code
+            && (c != '0' || count.active().is_some())
+        {
+            count.push_digit(c);
+            return None;
+        }
         Some(match key.code {
             KeyCode::Char('j') | KeyCode::Down => Action::CursorDown,
             KeyCode::Char('k') | KeyCode::Up => Action::CursorUp,
@@ -177,6 +191,7 @@ impl KeyBindings {
             KeyCode::Char('i') => Action::BeginEditInsert,
             KeyCode::Char('o') => Action::OpenNote,
             KeyCode::Char('O') => Action::CreateOrOpenNote,
+            KeyCode::Char('E') => Action::LaunchEditor,
             KeyCode::Char('x') => Action::ToggleComplete,
             // 'dd' chord. First press arms; second fires.
             KeyCode::Char('d') if chord.toggle('d') => Action::Delete,
@@ -234,6 +249,7 @@ impl KeyBindings {
             KeyCode::Char('L') => Action::ToggleLineNum,
             KeyCode::Char('H') => Action::ToggleShowDone,
             KeyCode::Char('F') => Action::ToggleShowFuture,
+            KeyCode::Char('B') => Action::ToggleShowBlocked,
             KeyCode::Esc => Action::EscapeStack,
             KeyCode::Char('W') => Action::ChangeWeekStart,
             _ => return None,
@@ -275,7 +291,8 @@ impl KeyBindings {
         let mut labels = Vec::new();
         for binding in candidates.filter(|binding| binding.action == action) {
             let mut chord = Chord::default();
-            let first = self.resolve_action(binding.first.event(), &mut chord);
+            let first =
+                self.resolve_action(binding.first.event(), &mut chord, &mut Count::default());
             let resolved = if let Some(second) = &binding.second {
                 match first {
                     // ArmF is applied by dispatch rather than the resolver.
@@ -283,7 +300,7 @@ impl KeyBindings {
                     None => {}
                     Some(_) => continue,
                 }
-                self.resolve_action(second.event(), &mut chord)
+                self.resolve_action(second.event(), &mut chord, &mut Count::default())
             } else {
                 first
             };
@@ -406,10 +423,12 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("L", Action::ToggleLineNum),
     ("H", Action::ToggleShowDone),
     ("F", Action::ToggleShowFuture),
+    ("B", Action::ToggleShowBlocked),
     ("yy", Action::CopyLine),
     ("yb", Action::CopyBody),
     ("o", Action::OpenNote),
     ("O", Action::CreateOrOpenNote),
+    ("E", Action::LaunchEditor),
     ("Esc", Action::EscapeStack),
     ("s", Action::OpenShare),
     ("W", Action::ChangeWeekStart),
@@ -767,14 +786,15 @@ mod tests {
     fn dispatch_sequence(bindings: &KeyBindings, text: &str) -> Option<Action> {
         let binding = default_binding(Action::Quit, text).expect("displayed sequence parses");
         let mut chord = Chord::default();
-        let first = bindings.resolve_action(binding.first.event(), &mut chord);
+        let first =
+            bindings.resolve_action(binding.first.event(), &mut chord, &mut Count::default());
         if let Some(second) = binding.second {
             match first {
                 Some(Action::ArmF) => chord.arm('f'),
                 None => {}
                 Some(action) => panic!("{text} dispatches {action:?} before its final key"),
             }
-            bindings.resolve_action(second.event(), &mut chord)
+            bindings.resolve_action(second.event(), &mut chord, &mut Count::default())
         } else {
             first
         }

@@ -9,6 +9,8 @@ pub mod config;
 pub mod config_watcher;
 pub mod core;
 pub mod due_filter;
+pub mod editor;
+pub mod hooks;
 pub mod inbox;
 pub mod keybinds;
 pub mod nl;

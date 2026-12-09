@@ -46,24 +46,81 @@ pub fn lock_path_for(todo_path: &Path) -> PathBuf {
     sibling(todo_path, LOCK_FILENAME)
 }
 
-/// Acquire the inbox lock. The returned handle holds an exclusive
+/// Acquire the inbox lock. The returned guard holds an exclusive
 /// `flock`-style lock for its lifetime — drop it to release. Both
 /// producers and the drain take this around any operation touching
 /// `inbox.txt` or `staging`. Cross-platform via `std::fs::File::lock`
 /// (`flock` on Unix, `LockFileEx` on Windows); released automatically
 /// on process exit if the holder crashes.
-pub fn acquire_lock(todo_path: &Path) -> std::io::Result<std::fs::File> {
+///
+/// The lock file is transient on Unix: [`InboxLock`]'s `Drop` unlinks it
+/// while the lock is still held, so nothing lingers next to `todo.txt`
+/// once tuxedo is idle. A waiter that opened the old inode before the
+/// unlink wakes up holding a lock on a file no longer reachable by path;
+/// it detects that by comparing the locked fd's inode with the path's
+/// and retries on a fresh file, so mutual exclusion is preserved.
+pub fn acquire_lock(todo_path: &Path) -> std::io::Result<InboxLock> {
     let path = lock_path_for(todo_path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)?;
-    file.lock()?;
-    Ok(file)
+    loop {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        file.lock()?;
+        if lock_matches_path(&file, &path)? {
+            return Ok(InboxLock { file, path });
+        }
+        // The holder we waited on unlinked (or someone replaced) the
+        // path; our lock guards an orphaned inode. Drop it and retry.
+    }
+}
+
+/// Exclusive inbox lock. Dropping it releases the lock and, on Unix,
+/// removes the lock file first so it does not outlive the critical
+/// section.
+#[derive(Debug)]
+pub struct InboxLock {
+    file: std::fs::File,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    path: PathBuf,
+}
+
+impl Drop for InboxLock {
+    fn drop(&mut self) {
+        // Unix: unlink while still holding the lock; waiters that already
+        // opened this inode re-check it in `acquire_lock` and retry.
+        // Windows can't reliably delete a locked, open file without
+        // making the next `open` fail while the delete is pending, and
+        // std has no stable file-identity check to detect a replaced
+        // path, so there the lock file is left in place (still safe).
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.path);
+        let _ = self.file.unlock();
+    }
+}
+
+/// Whether `file` (already locked) is still the file at `path`. `false`
+/// when the path was unlinked or now points at a different inode.
+#[cfg(unix)]
+fn lock_matches_path(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let held = file.metadata()?;
+    match std::fs::metadata(path) {
+        Ok(on_disk) => Ok(held.dev() == on_disk.dev() && held.ino() == on_disk.ino()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Windows never unlinks the lock file (see [`InboxLock`]'s `Drop`), so
+/// the locked handle always refers to the file at the path.
+#[cfg(not(unix))]
+fn lock_matches_path(_file: &std::fs::File, _path: &Path) -> std::io::Result<bool> {
+    Ok(true)
 }
 
 fn sibling(todo_path: &Path, name: &str) -> PathBuf {
@@ -199,6 +256,86 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(2))
             .expect("second acquire_lock should unblock once we release");
         t.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_file_is_removed_on_release() {
+        let dir =
+            std::env::temp_dir().join(format!("tuxedo-inbox-lock-release-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let todo_path = dir.join("todo.txt");
+        let lock_path = lock_path_for(&todo_path);
+
+        let held = acquire_lock(&todo_path).unwrap();
+        assert!(lock_path.exists(), "lock file exists while held");
+        drop(held);
+        assert!(!lock_path.exists(), "lock file must not outlive the lock");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiter_retries_after_holder_unlinks_the_lock_file() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let dir =
+            std::env::temp_dir().join(format!("tuxedo-inbox-lock-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let todo_path = dir.join("todo.txt");
+        let lock_path = lock_path_for(&todo_path);
+        let first = acquire_lock(&todo_path).unwrap();
+        let first_ino = std::fs::metadata(&lock_path).unwrap().ino();
+
+        // Waiter B opens the current inode and blocks on it.
+        let (b_locked_tx, b_locked_rx) = mpsc::channel();
+        let (b_release_tx, b_release_rx) = mpsc::channel::<()>();
+        let p = todo_path.clone();
+        let b = std::thread::spawn(move || {
+            let lock = acquire_lock(&p).unwrap();
+            b_locked_tx.send(()).unwrap();
+            b_release_rx.recv().unwrap();
+            drop(lock);
+        });
+        assert!(
+            b_locked_rx
+                .recv_timeout(Duration::from_millis(150))
+                .is_err()
+        );
+
+        // Releasing unlinks the inode B was waiting on; B must notice and
+        // retry on a fresh file reachable by path.
+        drop(first);
+        b_locked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waiter acquires after the holder releases");
+        let b_ino = std::fs::metadata(&lock_path)
+            .expect("B's lock file is reachable by path")
+            .ino();
+        assert_ne!(b_ino, first_ino, "B re-locked a fresh file");
+
+        // B's lock still excludes a newcomer.
+        let (c_tx, c_rx) = mpsc::channel();
+        let p = todo_path.clone();
+        let c = std::thread::spawn(move || {
+            let lock = acquire_lock(&p).unwrap();
+            c_tx.send(()).unwrap();
+            drop(lock);
+        });
+        assert!(
+            c_rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "a newcomer must block while B holds the lock",
+        );
+        b_release_tx.send(()).unwrap();
+        c_rx.recv_timeout(Duration::from_secs(2))
+            .expect("newcomer acquires once B releases");
+        b.join().unwrap();
+        c.join().unwrap();
+        assert!(!lock_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

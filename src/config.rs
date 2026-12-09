@@ -117,6 +117,41 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// chrono strftime pattern used to display dates (due, created,
+    /// archive headers). Display-only: todo.txt stays ISO. `None` keeps
+    /// the ISO `%Y-%m-%d` default. An invalid pattern is kept here so it
+    /// round-trips, but `Prefs` falls back to ISO and reports it (see
+    /// [`validate_date_format`]). Serialized as `date_format = "%d.%m.%Y"`.
+    pub date_format: Option<String>,
+}
+
+/// The ISO display format used when `date_format` is unset or invalid.
+pub const DEFAULT_DATE_FORMAT: &str = "%Y-%m-%d";
+
+/// Check that `fmt` can format a calendar date. Rejects unknown specifiers
+/// (chrono `Item::Error`) and time-only fields like `%H`, both of which
+/// would make chrono's `Display` fail (and `to_string` panic) at render.
+pub fn validate_date_format(fmt: &str) -> Result<(), String> {
+    use chrono::format::{Item, StrftimeItems};
+    if StrftimeItems::new(fmt).any(|i| matches!(i, Item::Error)) {
+        return Err(format!("invalid date_format {fmt:?}"));
+    }
+    let sample = chrono::NaiveDate::from_ymd_opt(2026, 1, 31).expect("valid date");
+    let mut out = String::new();
+    write!(out, "{}", sample.format(fmt))
+        .map_err(|_| format!("date_format {fmt:?} needs a time, not just a date"))
+}
+
+/// Render an ISO `YYYY-MM-DD` date with `fmt` (already validated). `None`,
+/// or a value that isn't an ISO date, is returned unchanged.
+pub fn display_date<'a>(iso: &'a str, fmt: Option<&str>) -> Cow<'a, str> {
+    let Some(fmt) = fmt else {
+        return Cow::Borrowed(iso);
+    };
+    match chrono::NaiveDate::parse_from_str(iso, DEFAULT_DATE_FORMAT) {
+        Ok(d) => Cow::Owned(d.format(fmt).to_string()),
+        Err(_) => Cow::Borrowed(iso),
+    }
 }
 
 impl Config {
@@ -250,6 +285,7 @@ fn parse(s: &str) -> Config {
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
+            "date_format" => c.date_format = (!v.is_empty()).then(|| v.to_string()),
             "include_in_autocomplete" => {
                 c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
             }
@@ -364,6 +400,9 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
+    }
+    if let Some(v) = &c.date_format {
+        let _ = writeln!(out, "date_format = {}", quote(v));
     }
     match &c.include_in_autocomplete {
         None => {}
@@ -505,11 +544,38 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            date_format: Some("%a %b %e".into()),
         };
 
         let s = serialize(&c);
         let parsed = parse(&s);
         assert_eq!(parsed, c);
+    }
+
+    #[test]
+    fn date_format_parses_round_trips_and_defaults_to_unset() {
+        assert_eq!(parse("").date_format, None);
+        assert_eq!(parse("date_format = \"\"\n").date_format, None);
+        let c = parse("date_format = \"%d.%m.%Y\"\n");
+        assert_eq!(c.date_format.as_deref(), Some("%d.%m.%Y"));
+        assert_eq!(parse(&serialize(&c)), c);
+    }
+
+    #[test]
+    fn validate_date_format_accepts_dates_and_rejects_bad_patterns() {
+        assert!(validate_date_format("%d.%m.%Y").is_ok());
+        assert!(validate_date_format("%a %b %e").is_ok());
+        assert!(validate_date_format("%Q").is_err());
+        assert!(validate_date_format("%").is_err());
+        // Time fields can't be rendered from a bare date.
+        assert!(validate_date_format("%H:%M").is_err());
+    }
+
+    #[test]
+    fn display_date_formats_iso_and_passes_other_text_through() {
+        assert_eq!(display_date("2026-05-12", None), "2026-05-12");
+        assert_eq!(display_date("2026-05-12", Some("%d.%m.%Y")), "12.05.2026");
+        assert_eq!(display_date("tomorrow", Some("%d.%m.%Y")), "tomorrow");
     }
 
     #[test]
@@ -797,6 +863,7 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            date_format: Some("%a %b %e".into()),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

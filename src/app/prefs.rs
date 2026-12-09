@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::types::{Density, GroupBy, Sort};
 use crate::app::WeekStart;
-use crate::config::{ArchiveAutocomplete, Config};
+use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT};
 use crate::theme::{self, Theme};
 
 #[derive(Debug, Clone)]
@@ -61,6 +61,12 @@ pub struct Prefs {
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
     pub priority_presets: Vec<char>,
+    /// Validated `date_format`; `None` displays ISO dates as stored.
+    /// Config-only; see `Config::date_format`.
+    pub date_format: Option<String>,
+    /// Why the configured `date_format` was rejected, if it was. The
+    /// caller surfaces it (flash + stderr); dates fall back to ISO.
+    pub date_format_error: Option<String>,
 }
 
 /// Ring used when the config names no usable priority letters.
@@ -73,6 +79,13 @@ impl Prefs {
             .as_deref()
             .and_then(|name| theme::all().iter().position(|t| t.name == name))
             .unwrap_or(0);
+        let (date_format, date_format_error) = match cfg.date_format {
+            Some(f) => match crate::config::validate_date_format(&f) {
+                Ok(()) => (Some(f), None),
+                Err(e) => (None, Some(format!("{e}; using {DEFAULT_DATE_FORMAT}"))),
+            },
+            None => (None, None),
+        };
         Self {
             theme_idx,
             density: cfg.density.unwrap_or(Density::Comfortable),
@@ -99,6 +112,8 @@ impl Prefs {
             } else {
                 cfg.priorities
             },
+            date_format,
+            date_format_error,
         }
     }
 
@@ -116,6 +131,11 @@ impl Prefs {
     /// `cycle_theme` instead so the change persists with a flash message.
     pub fn set_theme_idx(&mut self, idx: usize) {
         self.theme_idx = idx % theme::all().len();
+    }
+
+    /// Render an ISO date for display with the configured `date_format`.
+    pub fn display_date<'a>(&self, iso: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::config::display_date(iso, self.date_format.as_deref())
     }
 
     pub fn sort_label(&self) -> &'static str {
@@ -209,6 +229,28 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_date_format_falls_back_to_iso_with_a_warning() {
+        let p = Prefs::from_config(Config {
+            date_format: Some("%Q".into()),
+            ..Config::default()
+        });
+        assert_eq!(p.date_format, None);
+        assert!(
+            p.date_format_error
+                .as_deref()
+                .is_some_and(|e| e.contains("%Q"))
+        );
+        assert_eq!(p.display_date("2026-05-12"), "2026-05-12");
+
+        let p = Prefs::from_config(Config {
+            date_format: Some("%d.%m.%Y".into()),
+            ..Config::default()
+        });
+        assert_eq!(p.date_format_error, None);
+        assert_eq!(p.display_date("2026-05-12"), "12.05.2026");
+    }
 
     #[test]
     fn priority_presets_default_when_config_is_silent() {

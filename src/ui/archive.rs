@@ -81,7 +81,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(
-                    date.to_string(),
+                    app.prefs.display_date(date).into_owned(),
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
@@ -106,6 +106,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             match_term: None,
             today: app.today(),
             hidden_keys: &app.prefs.hidden_keys,
+            date_format: app.prefs.date_format.as_deref(),
             blocked: false,
         };
         if i == app.cursor {

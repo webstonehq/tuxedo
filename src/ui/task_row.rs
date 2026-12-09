@@ -22,6 +22,8 @@ pub struct RowOpts<'a> {
     pub hidden_keys: &'a [String],
     /// True when an undone task carries a `p:` pointing at this task's `id:`.
     pub blocked: bool,
+    /// Validated `date_format` for the `due:` token; `None` shows it as stored.
+    pub date_format: Option<&'a str>,
 }
 
 pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<'a> {
@@ -165,10 +167,11 @@ fn push_token_spans<'a>(
         return;
     }
     if let Some(rest) = token.strip_prefix("due:") {
-        spans.push(Span::styled(
-            token,
-            due_token_style(task.done, rest, opts.today, theme),
-        ));
+        let style = due_token_style(task.done, rest, opts.today, theme);
+        match crate::config::display_date(rest, opts.date_format) {
+            std::borrow::Cow::Borrowed(_) => spans.push(Span::styled(token, style)),
+            std::borrow::Cow::Owned(d) => spans.push(Span::styled(format!("due:{d}"), style)),
+        }
         return;
     }
     // URLs are picked off before the generic key:value branch — `http:` would
@@ -393,6 +396,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            date_format: None,
         };
         // Build must not panic; we don't assert on the rendered spans.
         let _ = build_line(&task, opts, &MUTED);
@@ -415,6 +419,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         let highlight_bg = MUTED.matched;
@@ -444,6 +449,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: hidden,
             blocked: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         line.spans
@@ -512,6 +518,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -544,6 +551,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -569,6 +577,27 @@ mod tests {
     }
 
     #[test]
+    fn due_token_uses_configured_date_format() {
+        let task = parse_line("Pay rent due:2026-05-15").unwrap();
+        let render = |date_format| {
+            let opts = RowOpts {
+                today: "2026-05-06",
+                date_format,
+                ..RowOpts::default()
+            };
+            build_line(&task, opts, &MUTED)
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        assert!(render(Some("%d.%m.%Y")).ends_with("Pay rent due:15.05.2026"));
+        assert!(render(None).ends_with("Pay rent due:2026-05-15"));
+        // Display-only: the task line itself is untouched.
+        assert_eq!(task.raw, "Pay rent due:2026-05-15");
+    }
+
+    #[test]
     fn blocked_row_is_dimmed() {
         let task = parse_line("Blocked task +project").unwrap();
         let opts = RowOpts {
@@ -582,6 +611,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: true,
+            date_format: None,
         };
         let line = build_line(&task, opts, &MUTED);
         assert!(

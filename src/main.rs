@@ -117,6 +117,12 @@ fn main() -> Result<()> {
             "{n} theme(s) skipped — check ~/.config/tuxedo/themes/"
         )),
     }
+    // A bad `date_format` falls back to ISO; flash it now and repeat it on
+    // stderr after the TUI exits (stderr written now is hidden by the
+    // alternate screen).
+    if let Some(e) = app_state.prefs.date_format_error.clone() {
+        app_state.flash(e);
+    }
     if std::env::var_os("TUXEDO_NO_UPDATE_CHECK").is_none() {
         app_state.set_update_check(update::spawn_check());
     }
@@ -156,6 +162,9 @@ fn main() -> Result<()> {
     // prompt without choosing — no file was opened.
     if app_state.mode != Mode::Welcome {
         eprintln!("tuxedo: {}", app_state.file_path.display());
+    }
+    if let Some(e) = &app_state.prefs.date_format_error {
+        eprintln!("tuxedo: {e}");
     }
     result
 }
@@ -348,7 +357,10 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
     match Config::load_strict(path) {
         Ok(new_cfg) => {
             app.reload_config(new_cfg);
-            app.flash("config reloaded");
+            match app.prefs.date_format_error.clone() {
+                Some(e) => app.flash(format!("config reloaded; {e}")),
+                None => app.flash("config reloaded"),
+            }
             true
         }
         Err(e) => {

@@ -239,7 +239,6 @@ impl KeyBindings {
             KeyCode::Char('e') => Action::BeginEdit,
             KeyCode::Char('i') => Action::BeginEditInsert,
             KeyCode::Char('o') => Action::OpenNote,
-            KeyCode::Char('O') => Action::CreateOrOpenNote,
             KeyCode::Char('E') => Action::LaunchEditor,
             KeyCode::Char('x') => Action::ToggleComplete,
             // 'dd' chord. First press arms; second fires.
@@ -479,7 +478,6 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("yy", Action::CopyLine),
     ("yb", Action::CopyBody),
     ("o", Action::OpenNote),
-    ("O", Action::CreateOrOpenNote),
     ("E", Action::LaunchEditor),
     ("Esc", Action::EscapeStack),
     ("s", Action::OpenShare),

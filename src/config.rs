@@ -20,6 +20,7 @@ use toml_edit::{Document, DocumentMut, Item, Table, TableLike, Value};
 use crate::app::WeekStart;
 use crate::app::{Density, GroupBy, Sort};
 use crate::hooks::HookConfig;
+use crate::theme::ColorMode;
 
 /// Archive (done.txt) tags offered by autocomplete.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +108,10 @@ pub struct Config {
     /// dialog a single plain text field — `rec:` is typed by hand. Defaults
     /// to `true`. Serialized as `recurrence_builder = false`.
     pub recurrence_builder: Option<bool>,
+    /// Whether tuxedo looks for `todo.txt` in the current directory *and its
+    /// ancestors* (first hit wins, ahead of `$TODO_FILE` / `$TODO_DIR`). Same as the `--search-up` flag. Defaults to `false`.
+    /// Serialized as `search_parent_dirs = true`.
+    pub search_parent_dirs: Option<bool>,
     /// URL templates for `Ctrl-O`, as `(key, template)` pairs in file
     /// order. Serialized one-per-line as `link.<key> = <template>`; a
     /// `<key>:<value>` tag on a task opens the template with `{}` replaced
@@ -123,6 +128,9 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// Color depth: `auto` (default), `truecolor`, or `256`. Read once at
+    /// startup. Serialized as `color_mode = "256"`.
+    pub color_mode: Option<ColorMode>,
 }
 
 impl Config {
@@ -319,7 +327,9 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "priorities" => c.priorities = parse_priorities(v),
         "week_start" => c.week_start = v.parse().ok(),
         "recurrence_builder" => c.recurrence_builder = parse_bool(v),
+        "search_parent_dirs" => c.search_parent_dirs = parse_bool(v),
         "mouse" => c.mouse = parse_bool(v),
+        "color_mode" => c.color_mode = v.parse().ok(),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -420,7 +430,17 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         "recurrence_builder",
         c.recurrence_builder.map(Value::from),
     );
+    set(
+        root,
+        "search_parent_dirs",
+        c.search_parent_dirs.map(Value::from),
+    );
     set(root, "mouse", c.mouse.map(Value::from));
+    set(
+        root,
+        "color_mode",
+        c.color_mode.map(|v| string(&v.to_string())),
+    );
     let autocomplete = c.include_in_autocomplete.as_ref().map(|a| match a {
         ArchiveAutocomplete::All => Value::from(true),
         ArchiveAutocomplete::Tags(tags) => string(&tags.join(", ")),
@@ -610,6 +630,24 @@ mod tests {
     }
 
     #[test]
+    fn color_mode_parses_and_rejects_unknown() {
+        assert_eq!(
+            parse("color_mode = 256\n").color_mode,
+            Some(ColorMode::Ansi256)
+        );
+        assert_eq!(
+            parse("color_mode = \"truecolor\"\n").color_mode,
+            Some(ColorMode::Truecolor)
+        );
+        assert_eq!(
+            parse("color_mode = auto\n").color_mode,
+            Some(ColorMode::Auto)
+        );
+        assert_eq!(parse("color_mode = 16\n").color_mode, None);
+        assert_eq!(parse("").color_mode, None);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
@@ -641,9 +679,11 @@ mod tests {
             ])),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            search_parent_dirs: Some(true),
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            color_mode: Some(ColorMode::Ansi256),
         };
 
         let s = serialize(&c);
@@ -941,9 +981,11 @@ mod tests {
             include_in_autocomplete: Some(ArchiveAutocomplete::All),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            search_parent_dirs: Some(true),
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            color_mode: Some(ColorMode::Truecolor),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());
@@ -983,6 +1025,8 @@ priorities = ["a", "C"]
 include_in_autocomplete = ["+garden", "@errands"]
 recurrence_builder = true
 notes_dir = 'C:\notes'
+search_parent_dirs = true
+color_mode = 256
 link = { github = "https://github.com/o/r/issues/{}" }
 future_option = { nested = [1, 2] }
 
@@ -1008,6 +1052,8 @@ weekly = "report" # trailing comment
             ]))
         );
         assert_eq!(c.recurrence_builder, Some(true));
+        assert_eq!(c.search_parent_dirs, Some(true));
+        assert_eq!(c.color_mode, Some(ColorMode::Ansi256));
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(
             c.link_templates,
@@ -1089,11 +1135,15 @@ filter.my list = say \"hi\"
 link.github = https://github.com/o/r/issues/{}
 hook.after_mutation = /opt/tuxedo/hook
 share_port = 18080
+search_parent_dirs = true
+color_mode = 256
 ";
         fs::write(&path, legacy).expect("write legacy");
         let loaded = Config::load_from(&path);
         assert_eq!(loaded.theme.as_deref(), Some("Muted Slate"));
         assert_eq!(loaded.filters.len(), 2);
+        assert_eq!(loaded.search_parent_dirs, Some(true));
+        assert_eq!(loaded.color_mode, Some(ColorMode::Ansi256));
 
         loaded.save_to(&path).expect("save");
         let body = fs::read_to_string(&path).expect("read back");
@@ -1102,6 +1152,8 @@ share_port = 18080
             body.contains("filter.\"my list\" = \"say \\\"hi\\\"\"\n"),
             "{body}"
         );
+        assert!(body.contains("search_parent_dirs = true\n"), "{body}");
+        assert!(body.contains("color_mode = \"256\"\n"), "{body}");
         assert_eq!(Config::load_from(&path), loaded);
 
         // Saving the migrated file again is a no-op.
@@ -1120,6 +1172,8 @@ theme = \"Dawn\" # light for daytime
 # hide sync noise
 hide_keys = [\"uid\", \"sync\"]
 future_option = 42
+color_mode = 256 # Terminal.app
+search_parent_dirs = false
 filter.weekly = \"report\"
 filter.old = \"stale\"
 
@@ -1130,6 +1184,7 @@ nested = { a = 1 }
         let mut c = Config::load_from(&path);
         c.theme = Some("Nord".into());
         c.show_left = Some(false);
+        c.search_parent_dirs = Some(true);
         c.filters.retain(|(name, _)| name != "old");
         c.filters.push(("next".into(), "@next".into()));
         c.save_to(&path).expect("save");
@@ -1144,6 +1199,8 @@ theme = \"Nord\" # light for daytime
 # hide sync noise
 hide_keys = [\"uid\", \"sync\"]
 future_option = 42
+color_mode = 256 # Terminal.app
+search_parent_dirs = true
 filter.weekly = \"report\"
 filter.next = \"@next\"
 show_left = false
@@ -1161,13 +1218,15 @@ nested = { a = 1 }
         let path = temp_config("remove");
         fs::write(
             &path,
-            "hook.after_mutation = \"/bin/h\"\nhook.later = 1\nlink.gh = \"https://h/{}\"\nmouse = false\n",
+            "hook.after_mutation = \"/bin/h\"\nhook.later = 1\nlink.gh = \"https://h/{}\"\nmouse = false\ncolor_mode = \"256\"\nsearch_parent_dirs = true\n",
         )
         .expect("write");
         let mut c = Config::load_from(&path);
         c.hooks.after_mutation = None;
         c.link_templates.clear();
         c.mouse = None;
+        c.color_mode = None;
+        c.search_parent_dirs = None;
         c.save_to(&path).expect("save");
         // Unknown `hook.*` keys stay; emptied sections disappear.
         assert_eq!(

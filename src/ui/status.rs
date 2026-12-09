@@ -57,7 +57,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         }
         Mode::Help => "? close help",
         Mode::Settings => "Esc back",
-        Mode::PromptProject => "type +project name · Enter save · Esc cancel",
+        Mode::PromptProject => "type +project name · Enter toggle · Esc cancel",
         Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
         Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear",
         Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear",

@@ -11,7 +11,7 @@ expression: buffer_to_text(&buf)
    +h│    Ctrl-d / Ctrl-u   page down / up            S / fg / za       sort / group by / fold│     
    +l│                                                v                 visual / multi-select │     
    +p│  EDITING                                       l                 list view             │     
-   +t│    n                 new task                  a / C             archive / calendar    │     
+   +t│    n / N             new task / subtask        a / C             archive / calendar    │     
      │    e / i             edit (normal / insert)    A                 archive completed     │rd   
  CONT│    r                 reschedule task           H                 show done in list     │     
    @e│    x                 toggle complete           F                 show future in list   │     

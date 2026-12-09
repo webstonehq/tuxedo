@@ -348,6 +348,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         bulk_title.as_str()
     } else if app.selection.editing().is_some() {
         " EDIT TASK "
+    } else if app.selection.subtask_of().is_some() {
+        " ADD SUBTASK "
     } else {
         " ADD TASK "
     };

@@ -12,12 +12,13 @@ expression: buffer_to_text(&buf)
    +learning        │ > █                                                      │                    
    +personal        │──────────────────────────────────────────────────────────│                    
    +travel          │ ▶ new task                                             n │                    
-                    │   edit current task (normal mode)                      e │1 Finish Q2 board   
- CONTEXTS           │   edit current task (insert mode)                      i │aptop               
-   @errands         │   toggle complete                                      x │6                   
-   @home            │   delete task                                         dd │                    
-   @laptop          │   cycle priority                                       p │                    
-   @phone           │   move task down                                       J │                    
+                    │   new subtask of current task                          N │1 Finish Q2 board   
+ CONTEXTS           │   edit current task (normal mode)                      e │aptop               
+   @errands         │   edit current task (insert mode)                      i │6                   
+   @home            │   toggle complete                                      x │                    
+   @laptop          │   delete task                                         dd │                    
+   @phone           │   cycle priority                                       p │                    
+                    │   move task down                                       J │                    
                     │   move task up                                         K │                    
                     │   add or remove project on current task                + │                    
                     │   add or remove context on current task                c │                    
@@ -25,7 +26,6 @@ expression: buffer_to_text(&buf)
                     │   copy body to clipboard                              yb │                    
                     │   open task note (create if missing)                   o │                    
                     │   undo                                                 u │                    
-                    │   redo                                            Ctrl-r │                    
                     │  ↑↓ / Ctrl-N/P navigate · Enter run · Esc cancel         │                    
                     └──────────────────────────────────────────────────────────┘                    
                                                                                                     

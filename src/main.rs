@@ -1286,6 +1286,7 @@ fn apply_action(app: &mut App, action: Action) {
                 return;
             }
             Action::BeginAdd
+            | Action::AddSubtask
             | Action::BeginEdit
             | Action::BeginEditInsert
             | Action::LaunchEditor
@@ -1320,7 +1321,8 @@ fn apply_action(app: &mut App, action: Action) {
     if app.view() == View::Calendar
         && matches!(
             action,
-            Action::BeginEdit
+            Action::AddSubtask
+                | Action::BeginEdit
                 | Action::BeginEditInsert
                 | Action::LaunchEditor
                 | Action::ToggleComplete
@@ -1398,6 +1400,15 @@ fn apply_action(app: &mut App, action: Action) {
             let seed = app.filter().tag_seed();
             app.draft_set_insert(seed);
             app.selection.exit_edit();
+        }
+        Action::AddSubtask => {
+            if let Some(parent) = app.cur_abs() {
+                app.mode = Mode::Insert;
+                // Seeded like `n`; the `p:` link is added on save.
+                let seed = app.filter().tag_seed();
+                app.draft_set_insert(seed);
+                app.selection.enter_add_subtask(parent);
+            }
         }
         Action::BeginEdit => {
             if let Some(abs) = app.cur_abs()
@@ -2316,6 +2327,9 @@ mod tests {
         press(&mut app, "C");
         press(&mut app, "x");
         assert!(!app.tasks()[0].done, "x must not complete a hidden row");
+        // `N` would add a subtask of the hidden list cursor.
+        press(&mut app, "N");
+        assert_eq!(app.mode, Mode::Normal, "N must not open the subtask dialog");
         // `.` would replay on the hidden list cursor too.
         press(&mut app, "+");
         press(&mut app, ".");

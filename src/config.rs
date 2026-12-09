@@ -131,6 +131,10 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// Whether completing the last open subtask (a task carrying `p:N`)
+    /// also completes its parent (`id:N`). Defaults to `false`. Serialized
+    /// as `complete_parent_with_subtasks = true`.
+    pub complete_parent_with_subtasks: Option<bool>,
     /// Whether rewriting an existing task (edit, priority, tags,
     /// reschedule, complete, …) stamps it with `updated:<today>`. Creation
     /// and archive moves never do. Defaults to `false`. Serialized as
@@ -427,6 +431,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "filter_sections" => c.filter_sections = FilterSection::parse_list(v),
         "status_markers" => c.status_markers = v.parse().ok(),
         "track_updated" => c.track_updated = parse_bool(v),
+        "complete_parent_with_subtasks" => c.complete_parent_with_subtasks = parse_bool(v),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -510,6 +515,10 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         ("show_blocked", c.show_blocked),
         ("relative_dates", c.relative_dates),
         ("track_updated", c.track_updated),
+        (
+            "complete_parent_with_subtasks",
+            c.complete_parent_with_subtasks,
+        ),
     ] {
         set(root, key, v.map(Value::from));
     }
@@ -760,6 +769,15 @@ mod tests {
     }
 
     #[test]
+    fn complete_parent_with_subtasks_parses_and_defaults_off() {
+        assert_eq!(
+            parse("complete_parent_with_subtasks = true\n").complete_parent_with_subtasks,
+            Some(true)
+        );
+        assert_eq!(parse("").complete_parent_with_subtasks, None);
+    }
+
+    #[test]
     fn track_updated_key_parses_and_defaults_off() {
         assert_eq!(parse("track_updated = true\n").track_updated, Some(true));
         assert_eq!(parse("").track_updated, None);
@@ -837,6 +855,7 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(true),
             track_updated: Some(true),
             status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Alpha),
@@ -1212,6 +1231,7 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(false),
             track_updated: Some(false),
             status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Count),

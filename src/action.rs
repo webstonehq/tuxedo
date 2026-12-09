@@ -12,6 +12,8 @@ pub enum Action {
     HalfPageDown,
     HalfPageUp,
     BeginAdd,
+    /// `N` — open the add dialog for a subtask of the current task.
+    AddSubtask,
     /// Edit the current task starting in Normal (vim) mode (`e`).
     BeginEdit,
     /// Edit the current task starting in Insert mode (`i`).
@@ -100,6 +102,7 @@ impl Action {
             "half_page_down" => Some(Self::HalfPageDown),
             "half_page_up" => Some(Self::HalfPageUp),
             "begin_add" | "add" => Some(Self::BeginAdd),
+            "add_subtask" | "subtask" => Some(Self::AddSubtask),
             "begin_edit" | "edit" => Some(Self::BeginEdit),
             "begin_edit_insert" | "edit_insert" => Some(Self::BeginEditInsert),
             "toggle_complete" => Some(Self::ToggleComplete),
@@ -281,6 +284,14 @@ mod tests {
         assert_eq!(
             Action::from_keybind_name("move_task_up"),
             Some(Action::MoveTaskUp)
+        );
+    }
+
+    #[test]
+    fn add_subtask_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("add_subtask"),
+            Some(Action::AddSubtask)
         );
     }
 }

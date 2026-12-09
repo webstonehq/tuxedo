@@ -118,6 +118,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             status_markers: app.prefs.status_markers,
             date_format: app.prefs.date_format.as_deref(),
             blocked: false,
+            tree: Default::default(),
             relative_dates: app.prefs.relative_dates,
         };
         if i == app.cursor {

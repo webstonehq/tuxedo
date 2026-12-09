@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::App;
 use super::types::{Filter, GroupBy, Mode, View};
@@ -42,6 +42,20 @@ pub enum Row {
     Folded(GroupKey),
 }
 
+/// Where a list row sits in the subtask tree. A task carrying `p:N` nests
+/// under the visible task with `id:N`; see [`nest_subtasks`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TreePos {
+    /// Task (index into `tasks()`) this row nests under; `None` at top level.
+    pub parent: Option<usize>,
+    /// 0 for a top-level row, 1 for its subtasks, and so on.
+    pub depth: usize,
+    /// Visible subtasks below this row at any depth, shown or folded.
+    pub subtasks: usize,
+    /// Whether `za` folded this row's subtasks away.
+    pub folded: bool,
+}
+
 impl App {
     /// Indices into the active view's task source after filter + sort, in
     /// display order. The source is `archive().tasks()` in Archive view,
@@ -69,6 +83,11 @@ impl App {
     /// Blocked flag per row, parallel to `visible_indices()`.
     pub fn visible_blocked(&self) -> &[bool] {
         &self.visible_blocked
+    }
+
+    /// Subtask-tree position per row, parallel to `visible_indices()`.
+    pub fn visible_tree(&self) -> &[TreePos] {
+        &self.visible_tree
     }
 
     /// Recompute the cached visible-index list and parallel group keys. Call
@@ -134,7 +153,15 @@ impl App {
             // group, which matters when grouping differs from the sort.
             keyed.sort_by_key(|(_, g)| g.rank());
         }
-        let (idxs, groups): (Vec<usize>, Vec<GroupKey>) = keyed.into_iter().unzip();
+        let nested = nest_subtasks(tasks, &idxs, keyed, &self.collapsed_parents);
+        let mut idxs = Vec::with_capacity(nested.len());
+        let mut groups = Vec::with_capacity(nested.len());
+        let mut tree = Vec::with_capacity(nested.len());
+        for (abs, group, pos) in nested {
+            idxs.push(abs);
+            groups.push(group);
+            tree.push(pos);
+        }
 
         self.rows.clear();
         for (pos, (&abs, group)) in idxs.iter().zip(&groups).enumerate() {
@@ -145,6 +172,7 @@ impl App {
             }
         }
         self.visible_blocked = idxs.iter().map(|&i| blocked[i]).collect();
+        self.visible_tree = tree;
         self.visible_groups = groups;
         self.visible_cache = idxs;
     }
@@ -199,6 +227,7 @@ impl App {
             .collect();
         self.rows = idxs.iter().map(|&i| Row::Task(i)).collect();
         self.visible_blocked = vec![false; idxs.len()];
+        self.visible_tree = vec![TreePos::default(); idxs.len()];
         self.visible_cache = idxs;
         self.visible_groups = groups;
     }
@@ -253,12 +282,17 @@ impl App {
         }
     }
 
-    /// `za`: collapse the cursor's group to a single folded row, or expand
-    /// the folded group under the cursor. Collapsing parks the cursor on the
-    /// folded row and drops the hidden tasks from a visual selection, so bulk
-    /// actions never touch tasks you can't see; expanding moves the cursor to
-    /// the group's first task.
+    /// `za`: fold or unfold subtasks when the cursor is in a subtask tree,
+    /// otherwise collapse the cursor's group to a single folded row, or
+    /// expand the folded group under the cursor. Collapsing parks the cursor
+    /// on the folded row and drops the hidden tasks from a visual selection,
+    /// so bulk actions never touch tasks you can't see; expanding moves the
+    /// cursor to the group's first task.
     pub fn toggle_group(&mut self) {
+        if let Some(parent) = self.cursor_fold_parent() {
+            self.toggle_subtasks(parent);
+            return;
+        }
         let Some(group) = self.cursor_group().cloned() else {
             return;
         };
@@ -292,12 +326,68 @@ impl App {
         {
             self.cursor = pos;
         }
+        self.flash_deselected(deselected);
+    }
+
+    /// The parent whose subtasks `za` toggles: the cursor task when it has
+    /// subtasks, else the task it nests under. `None` outside a subtask tree.
+    fn cursor_fold_parent(&self) -> Option<usize> {
+        if self.view != View::List {
+            return None;
+        }
+        let Some(Row::Task(abs)) = self.rows.get(self.cursor) else {
+            return None;
+        };
+        let pos = self.visible_cache.iter().position(|i| i == abs)?;
+        let tree = self.visible_tree[pos];
+        if tree.subtasks > 0 {
+            Some(*abs)
+        } else {
+            tree.parent
+        }
+    }
+
+    /// Fold or unfold the subtasks of `parent`, leaving the cursor on it.
+    /// Folding drops the hidden subtasks from a visual selection.
+    fn toggle_subtasks(&mut self, parent: usize) {
+        let Some(id) = self.store.tasks()[parent].id.clone() else {
+            return;
+        };
+        if let Some(i) = self.collapsed_parents.iter().position(|c| *c == id) {
+            self.collapsed_parents.swap_remove(i);
+            self.recompute_visible();
+            self.follow_cursor(parent);
+            return;
+        }
+        let Some(pos) = self.visible_cache.iter().position(|&i| i == parent) else {
+            return;
+        };
+        let depth = self.visible_tree[pos].depth;
+        let hidden: Vec<usize> = self.visible_cache[pos + 1..]
+            .iter()
+            .zip(&self.visible_tree[pos + 1..])
+            .take_while(|(_, t)| t.depth > depth)
+            .map(|(&abs, _)| abs)
+            .collect();
+        let deselected = self.selection.deselect(&hidden);
+        self.collapsed_parents.push(id);
+        self.recompute_visible();
+        self.follow_cursor(parent);
+        self.flash_deselected(deselected);
+    }
+
+    fn flash_deselected(&mut self, deselected: usize) {
         if deselected > 0 {
             self.flash(format!(
                 "deselected {deselected} hidden task{}",
                 if deselected == 1 { "" } else { "s" }
             ));
         }
+    }
+
+    /// Unfold `id`'s subtasks, e.g. so a freshly added one is on screen.
+    pub(super) fn unfold_subtasks(&mut self, id: &str) {
+        self.collapsed_parents.retain(|c| c != id);
     }
 
     /// `fg`: open the grouping picker on the current choice. Returns to
@@ -357,6 +447,139 @@ pub(super) fn blocked_flags(tasks: &[Task]) -> Vec<bool> {
         .iter()
         .map(|t| t.id.as_deref().is_some_and(|id| waited_on.contains(id)))
         .collect()
+}
+
+/// Order the filtered, sorted, grouped rows (`placed`) as a subtask tree. A
+/// task nests under the visible task owning the `id:` of its first `p:` that
+/// matches one (the lowest line wins when several share an id), directly
+/// below it, keeping the top-level task's place in `placed` and its group.
+/// Subtasks of one parent keep their order in `sorted` (the active sort,
+/// ignoring grouping). Tasks whose parent isn't visible, and tasks in a
+/// `p:` cycle, stay top-level. Subtrees of parents whose id is in `folded`
+/// are left out.
+fn nest_subtasks(
+    tasks: &[Task],
+    sorted: &[usize],
+    placed: Vec<(usize, GroupKey)>,
+    folded: &[String],
+) -> Vec<(usize, GroupKey, TreePos)> {
+    if sorted.iter().all(|&i| tasks[i].parents.is_empty()) {
+        return placed
+            .into_iter()
+            .map(|(abs, group)| (abs, group, TreePos::default()))
+            .collect();
+    }
+    // `k` below is a task's slot in `sorted`.
+    let mut slot = vec![usize::MAX; tasks.len()];
+    let mut owner: HashMap<&str, usize> = HashMap::new();
+    for (k, &abs) in sorted.iter().enumerate() {
+        slot[abs] = k;
+        if let Some(id) = tasks[abs].id.as_deref() {
+            owner
+                .entry(id)
+                .and_modify(|o| {
+                    if abs < sorted[*o] {
+                        *o = k;
+                    }
+                })
+                .or_insert(k);
+        }
+    }
+    let mut parent: Vec<Option<usize>> = sorted
+        .iter()
+        .enumerate()
+        .map(|(k, &abs)| {
+            tasks[abs]
+                .parents
+                .iter()
+                .find_map(|p| owner.get(p.as_str()).copied().filter(|&o| o != k))
+        })
+        .collect();
+    break_cycles(&mut parent);
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); sorted.len()];
+    for (k, p) in parent.iter().enumerate() {
+        if let Some(p) = *p {
+            children[p].push(k);
+        }
+    }
+    // Pre-order walk from each top-level row: (slot, depth, index in placed).
+    let mut order: Vec<(usize, usize, usize)> = Vec::with_capacity(sorted.len());
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for (r, (abs, _)) in placed.iter().enumerate() {
+        let root = slot[*abs];
+        if parent[root].is_some() {
+            continue;
+        }
+        stack.push((root, 0));
+        while let Some((k, depth)) = stack.pop() {
+            order.push((k, depth, r));
+            stack.extend(children[k].iter().rev().map(|&c| (c, depth + 1)));
+        }
+    }
+    let mut subtasks = vec![0usize; sorted.len()];
+    for &(k, _, _) in order.iter().rev() {
+        if let Some(p) = parent[k] {
+            subtasks[p] += subtasks[k] + 1;
+        }
+    }
+    let mut out = Vec::with_capacity(order.len());
+    let mut hide_below: Option<usize> = None;
+    for (k, depth, r) in order {
+        if let Some(d) = hide_below {
+            if depth > d {
+                continue;
+            }
+            hide_below = None;
+        }
+        let abs = sorted[k];
+        let is_folded =
+            subtasks[k] > 0 && tasks[abs].id.as_ref().is_some_and(|id| folded.contains(id));
+        if is_folded {
+            hide_below = Some(depth);
+        }
+        out.push((
+            abs,
+            placed[r].1.clone(),
+            TreePos {
+                parent: parent[k].map(|p| sorted[p]),
+                depth,
+                subtasks: subtasks[k],
+                folded: is_folded,
+            },
+        ));
+    }
+    out
+}
+
+/// Detach every task on a `p:` cycle from its parent so it renders
+/// top-level; tasks hanging off the cycle still nest under it.
+fn break_cycles(parent: &mut [Option<usize>]) {
+    // 0 = unvisited, 1 = on the current walk, 2 = resolved.
+    let mut state = vec![0u8; parent.len()];
+    let mut path = Vec::new();
+    for start in 0..parent.len() {
+        path.clear();
+        let mut cur = Some(start);
+        while let Some(k) = cur {
+            if state[k] != 0 {
+                break;
+            }
+            state[k] = 1;
+            path.push(k);
+            cur = parent[k];
+        }
+        if let Some(k) = cur
+            && state[k] == 1
+            && let Some(from) = path.iter().position(|&p| p == k)
+        {
+            for &on_cycle in &path[from..] {
+                parent[on_cycle] = None;
+            }
+        }
+        for &k in &path {
+            state[k] = 2;
+        }
+    }
 }
 
 #[cfg(test)]

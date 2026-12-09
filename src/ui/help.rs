@@ -119,7 +119,10 @@ fn editing(app: &App) -> Section {
     (
         "EDITING",
         vec![
-            (keys(app, &[BeginAdd]), "new task".into()),
+            (
+                keys(app, &[BeginAdd, AddSubtask]),
+                "new task / subtask".into(),
+            ),
             (
                 keys(app, &[BeginEdit, BeginEditInsert]),
                 "edit (normal / insert)".into(),

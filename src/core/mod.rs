@@ -24,7 +24,7 @@ pub use history::History;
 pub use outcome::{
     AddOutcome, ArchiveDeleteOutcome, ArchiveOutcome, BulkCompleteOutcome, BulkDeleteOutcome,
     BulkUpdateOutcome, CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, HookRun,
-    MoveOutcome, PriorityOutcome, Reconcile, RenameOutcome, StoreError, TagOutcome,
+    MoveOutcome, PriorityOutcome, Reconcile, RenameOutcome, StoreError, SubtaskOutcome, TagOutcome,
     UnarchiveOutcome, UndoOutcome,
 };
 
@@ -43,6 +43,9 @@ pub struct Store {
     /// Event of the latest committed mutation whose hook hasn't run yet. See
     /// [`Store::run_pending_hook`].
     pending_hook: Option<HookEvent>,
+    /// `complete_parent_with_subtasks`: completing the last open subtask
+    /// also completes its parent. Off unless the caller opts in.
+    complete_parent_with_subtasks: bool,
     /// Opt-in `track_updated`: rewriting an existing line stamps it with
     /// `updated:<today>`. See [`Store::mark_rewritten`].
     track_updated: bool,
@@ -98,6 +101,7 @@ impl Store {
             today,
             hooks: HookConfig::default(),
             pending_hook: None,
+            complete_parent_with_subtasks: false,
             track_updated: false,
         }
     }
@@ -122,6 +126,15 @@ impl Store {
     /// are retained so the matching mutation can report a clear warning.
     pub fn set_hooks(&mut self, hooks: HookConfig) {
         self.hooks = hooks;
+    }
+
+    /// Turn the `complete_parent_with_subtasks` cascade on or off.
+    pub fn set_complete_parent_with_subtasks(&mut self, on: bool) {
+        self.complete_parent_with_subtasks = on;
+    }
+
+    pub fn complete_parent_with_subtasks(&self) -> bool {
+        self.complete_parent_with_subtasks
     }
 
     /// Clone the active settings when a caller needs to replace this store
@@ -426,6 +439,55 @@ mod hook_tests {
         );
         assert!(matches!(store.undo(), UndoOutcome::Undone));
         assert_eq!(raws(&store), ["a lock:yes", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_sees_subtask_parent_lines_and_a_veto_changes_nothing() {
+        let (mut store, dir) = store_with_guard(
+            "ship\nroot id:1\nleaf p:1\n",
+            "echo \"$TUXEDO_HOOK_EVENT\" >> \"$TUXEDO_ROOT/events\"\ncat >> \"$TUXEDO_ROOT/stdin\"\nif [ -e \"$TUXEDO_ROOT/deny\" ]; then echo 'frozen' >&2; exit 1; fi",
+        );
+        store.set_complete_parent_with_subtasks(true);
+        let todo = dir.join("todo.txt");
+        let vetoed = |e: &StoreError| matches!(e, StoreError::Vetoed(r) if r == "frozen");
+
+        std::fs::write(dir.join("deny"), "").unwrap();
+        assert!(matches!(&store.add_subtask(0, "pack"), SubtaskOutcome::Error(e) if vetoed(e)));
+        assert!(matches!(&store.toggle_complete(2), CompleteOutcome::Error(e) if vetoed(e)));
+        assert!(matches!(
+            &store.complete_many(&[2]),
+            BulkCompleteOutcome::Error(e) if vetoed(e)
+        ));
+        assert_eq!(raws(&store), ["ship", "root id:1", "leaf p:1"]);
+        assert_eq!(
+            std::fs::read_to_string(&todo).unwrap(),
+            "ship\nroot id:1\nleaf p:1\n"
+        );
+        assert!(matches!(store.undo(), UndoOutcome::Nothing));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events")).unwrap(),
+            "create\ncomplete\ncomplete\n"
+        );
+        // The new subtask and the parent about to get an `id:`; the subtask
+        // and the parent the cascade would complete.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("stdin")).unwrap(),
+            "2026-05-06 pack p:2\nship\nleaf p:1\nroot id:1\nleaf p:1\nroot id:1\n"
+        );
+
+        std::fs::remove_file(dir.join("deny")).unwrap();
+        assert!(matches!(
+            store.complete_many(&[2]),
+            BulkCompleteOutcome::Done {
+                completed: 1,
+                spawned: 0,
+                parents: 1
+            }
+        ));
+        assert!(store.tasks()[1].done && store.tasks()[2].done);
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["ship", "root id:1", "leaf p:1"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

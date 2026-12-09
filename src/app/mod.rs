@@ -186,6 +186,9 @@ pub struct App {
     /// Path queued for opening in the user's editor after the TUI temporarily
     /// restores the terminal. Set by OpenNote and drained by the run loop.
     pending_editor_path: Option<PathBuf>,
+    /// URL queued for the system opener (`open` / `xdg-open` / `start`).
+    /// Set by `Ctrl-O` and drained by the run loop.
+    pending_link: Option<String>,
     /// Task index and raw text queued for editing in $EDITOR. Set by
     /// `LaunchEditor` and drained by the run loop after terminal restore.
     pending_editor_task: Option<(usize, String)>,
@@ -261,6 +264,7 @@ impl App {
             share: None,
             notes_dir: note_dir,
             pending_editor_path: None,
+            pending_link: None,
             pending_editor_task: None,
             theme_pick_orig: 0,
         };
@@ -489,12 +493,20 @@ impl App {
         self.pending_editor_path = Some(path);
     }
 
+    pub fn queue_link(&mut self, url: String) {
+        self.pending_link = Some(url);
+    }
+
     pub fn notes_dir(&self) -> &PathBuf {
         &self.notes_dir
     }
 
     pub fn take_pending_editor_path(&mut self) -> Option<PathBuf> {
         self.pending_editor_path.take()
+    }
+
+    pub fn take_pending_link(&mut self) -> Option<String> {
+        self.pending_link.take()
     }
 
     pub fn start_editor_edit(&mut self, idx: usize, raw: String) {

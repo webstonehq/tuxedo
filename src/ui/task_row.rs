@@ -1,6 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::link;
 use crate::search::subseq_match_ci;
 use crate::theme::Theme;
 use crate::todo::{Task, body_after_priority};
@@ -173,7 +174,7 @@ fn push_token_spans<'a>(
     // URLs are picked off before the generic key:value branch — `http:` would
     // otherwise classify as a lowercase key and steal the underline + accent
     // styling that doubles as the OSC 8 hyperlink marker (see `ui::hyperlinks`).
-    if is_url_token(token) {
+    if link::is_url(token) {
         spans.push(Span::styled(token, url_token_style(task.done, theme)));
         return;
     }
@@ -249,10 +250,6 @@ fn is_hidden_kv(token: &str, hidden_keys: &[String]) -> bool {
         }
         _ => false,
     }
-}
-
-pub(crate) fn is_url_token(token: &str) -> bool {
-    token.starts_with("http://") || token.starts_with("https://")
 }
 
 pub(crate) fn url_token_style(task_done: bool, theme: &Theme) -> Style {

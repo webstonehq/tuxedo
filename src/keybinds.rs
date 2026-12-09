@@ -164,6 +164,7 @@ impl KeyBindings {
                 KeyCode::Char('d') => Some(Action::HalfPageDown),
                 KeyCode::Char('u') => Some(Action::HalfPageUp),
                 KeyCode::Char('p') => Some(Action::OpenCommandPalette),
+                KeyCode::Char('o') => Some(Action::OpenLink),
                 _ => None,
             };
         }
@@ -252,6 +253,7 @@ impl KeyBindings {
             KeyCode::Char('B') => Action::ToggleShowBlocked,
             KeyCode::Esc => Action::EscapeStack,
             KeyCode::Char('W') => Action::ChangeWeekStart,
+            KeyCode::Char('#') => Action::BeginPromptGithub,
             _ => return None,
         })
     }
@@ -432,6 +434,8 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("Esc", Action::EscapeStack),
     ("s", Action::OpenShare),
     ("W", Action::ChangeWeekStart),
+    ("Ctrl-o", Action::OpenLink),
+    ("#", Action::BeginPromptGithub),
 ];
 
 const RECURRENCE_DEFAULTS: &[(&str, RecAction)] = &[

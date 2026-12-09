@@ -1,0 +1,189 @@
+# Example tuxedo config: every key tuxedo understands, set to its default.
+#
+# Copy to ${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml and keep only
+# the lines you want to change; a missing key keeps its default. Unknown keys
+# are ignored. Edits hot-reload while the TUI is running (except
+# `color_mode`, read at startup).
+#
+# Which todo.txt / done.txt to open is NOT configured here. Set the
+# TODO_FILE, TODO_DIR and DONE_FILE environment variables in your shell
+# profile (e.g. ~/.zshrc) instead:
+#
+#   export TODO_DIR="$HOME/Documents/todo"
+#   export TODO_FILE="$TODO_DIR/todo.txt"
+#   export DONE_FILE="$TODO_DIR/done.txt"
+#
+# Keybindings live in a separate file, keybinds.toml (see the README).
+#
+# Keys shown commented out have no value by default; uncomment and edit them
+# to opt in. List values take either a TOML array or a comma-separated
+# string ("A, B, C").
+
+# --- Appearance -------------------------------------------------------------
+
+# Theme name: "Muted Slate", "Dawn", "Nord", "Matrix", "Terminal", or the
+# `name` of a custom theme in ~/.config/tuxedo/themes/. Cycled with `T`.
+theme = "Muted Slate"
+
+# Row spacing: "compact", "comfortable" or "cozy". Cycled with `D`.
+density = "comfortable"
+
+# Color depth: "auto" (truecolor unless the terminal looks 256-color-only,
+# e.g. macOS Terminal.app), "truecolor" or "256". Read once at startup.
+color_mode = "auto"
+
+# Color bracket status markers ([ ], [x], [!], ...) in task text: "off",
+# "fg" (marker characters colored) or "bg" (colored background).
+status_markers = "off"
+
+# Display format for dates (due, created, archive headers), as a chrono
+# strftime pattern such as "%d.%m.%Y". Display only: todo.txt stays ISO.
+# An invalid pattern falls back to ISO with a warning.
+date_format = "%Y-%m-%d"
+
+# Show due:/t: dates as relative labels ("today", "in 3d"). Toggled with `R`.
+relative_dates = false
+
+# --- List ------------------------------------------------------------------
+
+# Task order: "priority", "due" or "file".
+sort = "priority"
+
+# Grouping: "auto" (follows sort), "none", "priority" or "due". Set with `fg`.
+group_by = "auto"
+
+# Show completed tasks in the main list.
+show_done = false
+
+# Show tasks whose threshold date (t:) is still in the future.
+show_future = false
+
+# Show tasks blocked by an undone dependency (dimmed). Toggled with `B`.
+show_blocked = true
+
+# Comma-separated metadata keys whose key:value tags are hidden from task
+# rows (display only; the file is untouched). Empty hides nothing.
+hide_keys = ""
+
+# How `/` search, saved searches and `tuxedo ls` terms match free text:
+# "fuzzy" (subsequence) or "substring" (case-insensitive substring).
+search_mode = "fuzzy"
+
+# --- Filters sidebar -------------------------------------------------------
+
+# Order of projects/contexts in the sidebar and the `fp`/`fc` pickers:
+# "count" (most open tasks first) or "alpha".
+filter_order = "count"
+
+# Order of the sidebar sections: "projects", "contexts", "statuses",
+# "saved". Sections left out are appended in this default order.
+filter_sections = ["projects", "contexts", "statuses", "saved"]
+
+# --- Layout ----------------------------------------------------------------
+
+# Left sidebar (projects / contexts).
+show_left = true
+
+# Right detail pane.
+show_right = true
+
+# Line numbers in the task list.
+show_line_num = true
+
+# Task counts.
+show_task_count = true
+
+# Bottom status bar.
+show_status_bar = true
+
+# Capture the mouse (click to select, wheel to scroll, click filters).
+mouse = true
+
+# --- Status board ----------------------------------------------------------
+
+# Board columns for the status: tag, in order (`>`/`<` step through them,
+# `m` sets one). Spaces become `_`. A new value typed into the `m` prompt is
+# appended here.
+statuses = ["backlog", "todo", "in_progress", "in_review", "done"]
+
+# The column that means done: `x` moves a task into it, and moving into or
+# out of it completes or reopens the task. Defaults to "done" only while
+# `statuses` is left unset; when you set your own columns, unset means `x`
+# and status: are independent.
+done_status = "done"
+
+# Column untagged tasks display under. Unset: a trailing NO STATUS group.
+# default_status = "backlog"
+
+# --- Editing ---------------------------------------------------------------
+
+# Priority letters `p` and the dialog's priority chooser cycle through, in
+# order. A-Z letters; also accepted as `priorities = A, B, C`.
+priorities = ["A", "B", "C"]
+
+# First day of the week in the date picker and calendar: "sunday" or
+# "monday". Toggled with `W`.
+week_start = "sunday"
+
+# Open the recurrence builder when typing `rec:` in the create/edit dialog.
+recurrence_builder = true
+
+# Also offer done.txt projects/contexts in +/@ autocomplete: true, false, or
+# a comma-separated list of tags such as "+garden, @errands".
+include_in_autocomplete = false
+
+# Stamp updated:<today> on a task whenever an existing task is rewritten
+# (edit, priority, tags, reschedule, complete, ...).
+track_updated = false
+
+# Completing the last open subtask (p:N) also completes its parent (id:N).
+complete_parent_with_subtasks = false
+
+# Directory for relative note:<path> tokens. Unset: $NOTES_DIR, then ~/notes.
+# notes_dir = "~/notes"
+
+# --- Files -----------------------------------------------------------------
+
+# Find todo.txt in the current directory or its nearest ancestor (first hit
+# wins, ahead of $TODO_FILE / $TODO_DIR). Same as `--search-up`.
+search_parent_dirs = false
+
+# Default directory for `tuxedo sync-vdir` (a vdir of .ics tasks kept in sync
+# with CalDAV by pimsync or vdirsyncer). A leading ~ is expanded. Unset: pass
+# the directory on the command line.
+# vdir = "~/.local/share/tasks/personal"
+
+# --- Phone capture (written by tuxedo) -------------------------------------
+
+# Port and secret token of the phone capture server, generated on first `s`.
+# Keep share_token secret; delete it to rotate. Unset until first use.
+# share_port = 8080
+# share_token = "0000000000000000000000000000000000000000000000000000000000000000"
+
+# --- Hooks, saved searches and links ---------------------------------------
+#
+# These are tables. Each may also be written as dotted keys at the top
+# level, e.g.
+#   hook.after_mutation = "/path/to/script"
+#   filter.work = "+work"
+# or as an inline table, e.g.
+#   link = { github = "https://github.com/org/repo/issues/{}" }
+# Tables must come after all top-level keys, so they close this file.
+
+# Absolute paths of executables run around task file changes. Unset: none.
+# before_mutation runs before a change is written; a non-zero exit vetoes it.
+# after_mutation runs after the task files changed.
+[hook]
+# before_mutation = "/home/me/.config/tuxedo/hooks/before-mutation"
+# after_mutation = "/home/me/.config/tuxedo/hooks/after-mutation"
+
+# Saved searches, one per line: <name> = "<search query>".
+# Created with `fs`; none by default.
+[filter]
+# work = "+work"
+
+# URL templates for Ctrl-O: a <key>:<value> tag on a task opens the template
+# with {} replaced by the value. A template without {} is ignored. None by
+# default.
+[link]
+# github = "https://github.com/webstonehq/tuxedo/issues/{}"

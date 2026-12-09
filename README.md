@@ -234,7 +234,12 @@ to the todo file. A local `./todo.txt` (or the ancestor `todo.txt` found by
 `--search-up`) always archives into its sibling `done.txt`; `$DONE_FILE` is
 ignored there because it belongs to the env-configured list. The file (and any missing parent directories) is created on
 first use. These are the same `TODO_DIR` / `TODO_FILE` / `DONE_FILE` variables
-todo.txt-cli uses, so an existing `todo.cfg` works as-is:
+todo.txt-cli uses, so an existing `todo.cfg` works as-is.
+
+They are **environment variables**, not `config.toml` keys: tuxedo ignores
+them in `config.toml`. To open the same file from any directory, export them
+from your shell profile (e.g. `~/.zshrc` or `~/.bashrc`), then open a new
+shell:
 
 ```sh
 export TODO_DIR="$HOME/Documents/todo"
@@ -413,6 +418,7 @@ add_subtask          = "N"
 begin_edit           = "e"
 begin_edit_insert    = "i"
 launch_editor        = "E"
+open_note            = "o"
 # edit_file has no default — the palette's "edit todo.txt in $EDITOR" runs it:
 # edit_file = "Ctrl-e"
 toggle_complete      = "x"
@@ -454,6 +460,7 @@ archive_completed   = "A"
 toggle_show_done    = "H"
 toggle_show_future  = "F"
 toggle_show_blocked = "B"
+change_week_start   = "W"
 
 # Layout & theme
 toggle_left_pane  = "["
@@ -532,6 +539,7 @@ pane shows the full task.
 | — | edit the whole todo.txt in `$VISUAL` / `$EDITOR` from the command palette ("edit todo.txt in $EDITOR"); the list reloads when the editor exits. Bind `edit_file` in `keybinds.toml` for a key |
 | `x` | toggle complete |
 | `dd` | delete task |
+| `r` | reschedule the due date |
 | `p` | cycle priority A → B → C → · ([configurable](#priority-presets)) |
 | `J` / `K` | move task down / up within current sort ties |
 | `c` | add or remove a context |
@@ -648,6 +656,8 @@ date, `Enter` writes it and `Esc` cancels.
 | `A` | archive completed tasks → `done.txt` |
 | `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
+| `F` | toggle showing tasks whose threshold date (`t:`) is still in the future |
+| `W` | toggle the week start (Sunday / Monday) |
 | `o` | open the current task's `note:<path>` in `$VISUAL` / `$EDITOR`, creating it if needed |
 
 By default the list groups by the active sort: priority sort under
@@ -723,8 +733,9 @@ Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `fm`, `fd`, `ff`, `fs
 chip while the leader is armed; the window is 600 ms. While it is armed, the
 status-bar hints list the keys that can follow it and what they do (e.g.
 `p filter by project · c filter by context · m filter by status · …` after
-`f`), including chords you define in `keybinds.toml` (a custom `mp` shows up
-after `m`) and leaving out chords a custom binding shadows. Entries that don't
+`f`), including chords you define in `keybinds.toml` (a custom `wp` shows up
+after `w`, a key with no default binding) and leaving out chords a custom
+binding shadows. Entries that don't
 fit a narrow terminal are dropped and marked with `…`. The list disappears
 when the chord completes, when another key (such as `Esc`) cancels it, or
 when the window runs out.
@@ -1097,6 +1108,10 @@ keys are ignored, so older binaries don't break on newer files. A config from
 an older tuxedo that isn't valid TOML (e.g. `theme = Muted Slate` without
 quotes) still loads, and is rewritten as TOML the next time tuxedo saves it. `vdir` sets the default directory for
 [`tuxedo sync-vdir`](#caldav-sync).
+
+[`docs/config.example.toml`](docs/config.example.toml) lists every key with
+its meaning and default — copy the lines you want to change. Which todo file to
+open is set by [environment variables](#which-file-tuxedo-opens), not here.
 
 **Hot-reload.** Edits to `config.toml` are picked up while the TUI is running —
 change the theme, density, sort, layout, saved filters, or any other field and

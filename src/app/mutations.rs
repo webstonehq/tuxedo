@@ -275,6 +275,10 @@ impl App {
 
     /// Save the add dialog's text as a subtask of `parent` (`N`).
     fn add_subtask_from_draft(&mut self, parent: usize, text: &str) -> AddOutcome {
+        if self.selection.edit_stale() {
+            self.flash_stale_draft();
+            return AddOutcome::Invalid;
+        }
         match self.store.add_subtask(parent, text) {
             SubtaskOutcome::Added { abs, id, assigned } => {
                 self.unfold_subtasks(&id);
@@ -287,32 +291,49 @@ impl App {
                 AddOutcome::Saved
             }
             SubtaskOutcome::Empty => AddOutcome::Empty,
-            SubtaskOutcome::OutOfRange => AddOutcome::Invalid,
+            SubtaskOutcome::OutOfRange => {
+                self.flash("task unavailable; draft kept — cancel and reopen task");
+                AddOutcome::Invalid
+            }
             SubtaskOutcome::Aborted(r) => {
                 self.handle_reconcile_abort(r);
                 AddOutcome::Invalid
             }
             SubtaskOutcome::Error(e) => {
-                self.flash(format!("invalid: {e}"));
+                self.flash_store_error("save failed", e);
                 AddOutcome::Invalid
             }
         }
     }
 
-    pub fn save_edit(&mut self) {
+    pub fn save_edit(&mut self) -> AddOutcome {
         let Some(idx) = self.selection.editing() else {
-            return;
+            return AddOutcome::Invalid;
         };
+        if self.selection.edit_stale() {
+            self.flash_stale_draft();
+            return AddOutcome::Invalid;
+        }
         let text = self.draft.text().to_string();
         match self.store.edit_line(idx, &text) {
             EditOutcome::Saved { abs } => {
                 self.flash("saved");
                 self.after_mutation(abs);
+                AddOutcome::Saved
             }
-            // Empty draft / vanished index: quiet no-op, as before.
-            EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
-            EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            EditOutcome::Error(e) => self.flash_store_error("invalid", e),
+            EditOutcome::Empty => AddOutcome::Empty,
+            EditOutcome::OutOfRange | EditOutcome::TermNotFound => {
+                self.flash("task unavailable; draft kept — cancel and reopen task");
+                AddOutcome::Invalid
+            }
+            EditOutcome::Aborted(r) => {
+                self.handle_reconcile_abort(r);
+                AddOutcome::Invalid
+            }
+            EditOutcome::Error(e) => {
+                self.flash_store_error("save failed", e);
+                AddOutcome::Invalid
+            }
         }
     }
 

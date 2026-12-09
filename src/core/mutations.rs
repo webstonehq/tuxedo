@@ -255,12 +255,18 @@ impl Store {
                 if let Err(e) = self.pre_commit(HookEvent::Create, [task.raw.as_str()]) {
                     return AddOutcome::Error(e);
                 }
-                self.push_history();
+                let previous = self.tasks.clone();
                 self.tasks.push(task);
                 let abs = self.tasks.len() - 1;
                 match self.persist_with_hook(HookEvent::Create) {
-                    Ok(()) => AddOutcome::Added { abs },
-                    Err(e) => AddOutcome::Error(e),
+                    Ok(()) => {
+                        self.history.push(previous);
+                        AddOutcome::Added { abs }
+                    }
+                    Err(e) => {
+                        self.tasks = previous;
+                        AddOutcome::Error(e)
+                    }
                 }
             }
             Err(e) => AddOutcome::Error(StoreError::Parse(e)),
@@ -359,12 +365,18 @@ impl Store {
                 if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
                     return EditOutcome::Error(e);
                 }
-                self.push_history();
+                let previous = self.tasks.clone();
                 self.tasks[abs] = task;
                 self.mark_rewritten(abs);
                 match self.persist_with_hook(HookEvent::Update) {
-                    Ok(()) => EditOutcome::Saved { abs },
-                    Err(e) => EditOutcome::Error(e),
+                    Ok(()) => {
+                        self.history.push(previous);
+                        EditOutcome::Saved { abs }
+                    }
+                    Err(e) => {
+                        self.tasks = previous;
+                        EditOutcome::Error(e)
+                    }
                 }
             }
             Err(e) => EditOutcome::Error(StoreError::Parse(e)),
@@ -700,7 +712,7 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Create, affected) {
             return SubtaskOutcome::Error(e);
         }
-        self.push_history();
+        let previous = self.tasks.clone();
         if let Some(task) = new_parent {
             self.tasks[parent] = task;
             self.mark_rewritten(parent);
@@ -708,8 +720,14 @@ impl Store {
         self.tasks.push(child);
         let abs = self.tasks.len() - 1;
         match self.persist_with_hook(HookEvent::Create) {
-            Ok(()) => SubtaskOutcome::Added { abs, id, assigned },
-            Err(e) => SubtaskOutcome::Error(e),
+            Ok(()) => {
+                self.history.push(previous);
+                SubtaskOutcome::Added { abs, id, assigned }
+            }
+            Err(e) => {
+                self.tasks = previous;
+                SubtaskOutcome::Error(e)
+            }
         }
     }
 

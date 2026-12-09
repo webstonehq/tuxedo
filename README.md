@@ -12,6 +12,7 @@ brew install tuxedo
 [![Release](https://img.shields.io/github/v/release/webstonehq/tuxedo?logo=github)](https://github.com/webstonehq/tuxedo/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-2024-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![tuxedo on The Terminal Index](https://cli.masoko.net/badge/tuxedo.svg)](https://cli.masoko.net/tools/tuxedo/)
 
 ![tuxedo demo](docs/demo.gif)
 
@@ -115,6 +116,30 @@ another theme is skipped with a warning at startup.
 | `done` | completed tasks |
 | `selected` | selected-row background (visual mode) and the active filter |
 | `matched` | search-match highlight |
+
+**Per-element overrides** (optional). Each base field above colors many UI
+elements at once. To recolor a single element, add its dotted key; any
+element you leave out keeps falling back to the base field shown.
+
+| Element key | Colors | Falls back to |
+| --- | --- | --- |
+| `autocomplete.bg` / `autocomplete.fg` | completion popup row | `panel` / `fg` |
+| `autocomplete.sel_bg` / `autocomplete.sel_fg` | selected completion row | `accent` / `bg` |
+| `autocomplete.sigil_sel` | `+`/`@` on the selected completion row | `autocomplete.sel_fg` |
+| `mode.normal_bg` `mode.insert_bg` `mode.search_bg` `mode.visual_bg` | mode chip in that mode | `mode_bg` |
+| `dialog.title` / `dialog.border` | title / border of dialogs and overlays (task editor, command palette, themes, help, share, welcome) | `accent` / `border` |
+| `dialog.prompt` | `›` prompt in the task editor | `accent` |
+| `filters.projects_heading` / `filters.contexts_heading` | filter panel headings | `project` / `context` |
+| `filters.saved_heading` / `filters.saved` | SAVED heading / saved filter names | `accent` |
+| `filters.marker` | `▸` on the active filter | `accent` |
+| `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
+| `header.sort` | `sort:` label | `accent` |
+| `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+
+```toml
+mode.insert_bg = "#b26fc1"
+autocomplete.sigil_sel = "#262626"
+```
 
 </details>
 
@@ -387,8 +412,10 @@ chord here is ignored rather than bound to a key that could never fire.
 | `yb` | copy current body only (no priority, dates, projects, contexts, `key:value`) |
 | `u` | undo (50 levels) |
 
-Movement preserves the active sort: priority mode requires matching priority and due date, due mode requires matching due date, and file mode allows unrestricted movement.
-Visual selections move in one undoable operation and must be fully visible within one sort tie.
+Movement preserves the active sort: priority mode requires matching priority
+and due date, due mode requires matching due date and priority, and file mode
+allows unrestricted movement. Visual selections move in one undoable operation and
+must be fully visible within one sort tie.
 
 ### Edit dialog
 
@@ -623,7 +650,7 @@ small Markdown template and appends the generated `note:<path>` token to the
 task; `o` only opens an existing linked note.
 
 ```toml
-notes_dir = ~/notes
+notes_dir = "~/notes"
 ```
 
 ### Recurrence builder
@@ -651,7 +678,7 @@ sync against. Add a comma-separated `hide_keys` line to `config.toml` and
 those keys' tokens are dropped from the task rows (list and archive views):
 
 ```toml
-hide_keys = uid, sync
+hide_keys = "uid, sync"
 ```
 
 Matching is case-insensitive. Hiding is purely visual — the tags stay on
@@ -677,13 +704,18 @@ plain `cargo` commands if you don't use [mise](https://mise.jdx.dev/).
 
 ## Roadmap
 
-Planned and in-flight work lives in [`todo.txt`](./todo.txt) — eat your own dog food.
+See [github.com/webstonehq/tuxedo/issues](https://github.com/webstonehq/tuxedo/issues).
 
 ## Contributing
 
 Issues and pull requests are welcome. For larger changes, please open an
-issue first to discuss the approach. Run `mise run fmt clippy test` (or the
-plain cargo equivalents) before submitting.
+issue first to discuss the approach. Run `mise run preflight` (or the
+plain cargo equivalents described in [Development](#development)) before submitting.
+
+### Use of AI
+
+Go for it, **except** in issue and PR descriptions 🙏. If you don't take the time
+to write, I won't take the time to read and close the issue or PR.
 
 ## License
 

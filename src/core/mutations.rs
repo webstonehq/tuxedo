@@ -19,7 +19,8 @@ impl Store {
         };
         let was_done = t.done;
         // Capture rec/due/raw of the pre-completion task — `mark_done` rewrites
-        // `raw` (and strips priority), so the next-instance build must read
+        // `raw` (and moves priority into a `pri:` tag), so the next-instance
+        // build must read
         // these before the mutation lands.
         let rec_spec = if was_done {
             None
@@ -82,6 +83,9 @@ impl Store {
         }
         if abs >= self.tasks.len() {
             return PriorityOutcome::OutOfRange;
+        }
+        if self.tasks[abs].done {
+            return PriorityOutcome::TaskDone;
         }
         self.push_history();
         match self.tasks[abs].set_priority(priority) {
@@ -447,12 +451,9 @@ impl Store {
             let raw = t.raw.clone();
             let due = t.due.clone();
             let rec_spec = t.rec.as_deref().and_then(recurrence::parse_rec_spec);
-            let created = t.created_date.clone().unwrap_or_else(|| self.today.clone());
-            let body = todo::body_after_priority(&raw).to_string();
-            let new_raw = format!("x {} {} {}", self.today, created, body);
-            if let Ok(parsed) = todo::parse_line(&new_raw) {
-                self.tasks[abs] = parsed;
-            }
+            // `mark_done` only fails if the rewritten line won't parse; the
+            // task is then left as-is, like before.
+            let _ = self.tasks[abs].mark_done(&self.today);
             if let Some(spec) = rec_spec
                 && let Some(next_raw) =
                     build_next_instance(&raw, due.as_deref(), &spec, &self.today)
@@ -671,6 +672,8 @@ mod tests {
         assert_eq!(store.tasks()[1].due.as_deref(), Some("2026-05-15"));
         assert_eq!(store.tasks()[1].rec.as_deref(), Some("+1m"));
         assert_eq!(store.tasks()[1].priority, Some('A'));
+        assert!(!store.tasks()[1].raw.contains("pri:"));
+        assert!(store.tasks()[0].raw.ends_with(" pri:A"));
     }
 
     #[test]
@@ -827,6 +830,65 @@ mod tests {
         assert_eq!(store.tasks().len(), 1);
         // No NL pass: "tomorrow" stays literal, no due assigned.
         assert!(store.tasks()[0].due.is_none());
+    }
+
+    #[test]
+    fn set_priority_refuses_done_task() {
+        let raw = "x 2026-05-05 2026-05-01 report pri:A";
+        let mut store = build_store(&format!("{raw}\n"));
+        assert!(matches!(
+            store.set_priority_at(0, Some('B')),
+            PriorityOutcome::TaskDone
+        ));
+        assert!(matches!(
+            store.set_priority_at(0, None),
+            PriorityOutcome::TaskDone
+        ));
+        assert_eq!(store.tasks()[0].raw, raw);
+    }
+
+    #[test]
+    fn complete_stashes_priority_and_uncomplete_restores_it() {
+        let mut store = build_store("(A) 2026-05-01 report @work\n");
+        store.toggle_complete(0);
+        let t = &store.tasks()[0];
+        assert!(t.done);
+        assert_eq!(t.priority, None);
+        assert!(t.raw.starts_with("x "));
+        assert!(
+            t.raw.ends_with(" 2026-05-01 report @work pri:A"),
+            "{}",
+            t.raw
+        );
+        store.toggle_complete(0);
+        assert_eq!(store.tasks()[0].raw, "(A) 2026-05-01 report @work");
+        assert_eq!(store.tasks()[0].priority, Some('A'));
+    }
+
+    #[test]
+    fn complete_without_priority_adds_no_tag() {
+        let mut store = build_store("2026-05-01 report\n");
+        store.toggle_complete(0);
+        assert!(!store.tasks()[0].raw.contains("pri:"));
+        store.toggle_complete(0);
+        assert_eq!(store.tasks()[0].raw, "2026-05-01 report");
+    }
+
+    #[test]
+    fn undo_of_prioritized_completion_is_exact() {
+        let mut store = build_store("(B) 2026-05-01 report\n");
+        store.toggle_complete(0);
+        store.undo();
+        assert_eq!(store.tasks()[0].raw, "(B) 2026-05-01 report");
+    }
+
+    #[test]
+    fn complete_many_stashes_priority_and_spawn_keeps_it() {
+        let mut store = build_store("(C) 2026-05-01 water rec:1w\n");
+        store.complete_many(&[0]);
+        assert!(store.tasks()[0].raw.ends_with(" pri:C"));
+        assert_eq!(store.tasks()[1].priority, Some('C'));
+        assert!(!store.tasks()[1].raw.contains("pri:"));
     }
 
     #[test]

@@ -211,7 +211,17 @@ fn print_usage() {
     println!("  listpri, lsp [PRIORITY]   list prioritized tasks");
     println!("  listproj, lsprj           list +projects");
     println!("  listcon, lsc              list @contexts");
+    println!("  listaddons                list installed todo.txt-cli add-ons");
+    println!("  command ACTION [args]     run a built-in ACTION, bypassing add-ons");
     println!("  update                    print instructions for upgrading tuxedo");
+    println!();
+    println!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
+    println!("*/ACTION or ACTION from the :-separated $TODO_ACTIONS_DIR (default: first of");
+    println!(
+        "~/.todo/actions, ~/.todo.actions.d, ~/.config/todo/actions). Add-ons override todo.sh built-ins"
+    );
+    println!("(not help/update/listaddons/command); a non-built-in ACTION that names an existing");
+    println!("file opens that file instead.");
     println!();
     println!("Options:");
     println!("  -f, --force      skip confirmation prompts (e.g. for del)");

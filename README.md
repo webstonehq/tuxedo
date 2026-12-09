@@ -323,6 +323,32 @@ forces color like `-c`. todo.txt-cli's color variables override the defaults
 `COLOR_DATE`, `COLOR_NUMBER`, `COLOR_META`), written in its notation, e.g.
 `export PRI_A='\033[1;31m'`; an empty value turns that highlight off.
 
+**Add-ons:** tuxedo runs [todo.txt-cli add-ons](https://github.com/todotxt/todo.txt-cli/wiki/Creating-and-Installing-Add-ons)
+unchanged. `$TODO_ACTIONS_DIR` is a `:`-separated list of base directories;
+when it is unset, tuxedo uses the first existing one of `~/.todo/actions`,
+`~/.todo.actions.d`, and `${XDG_CONFIG_HOME:-~/.config}/todo/actions`
+(defaulting to `~/.todo/actions`). `tuxedo ACTION [args...]` lowercases
+`ACTION` and, in each existing base directory in turn, looks for an
+executable `*/ACTION` (in any subdirectory) and then `ACTION`. A broken
+symlink with that name is an error. The add-on runs as
+`ACTION ACTION [args...]` with `TODO_DIR`, `TODO_FILE`, `DONE_FILE`,
+`REPORT_FILE`, `TODO_ACTIONS_DIR`, `TODO_SH` / `TODO_FULL_SH` (the tuxedo
+binary) and, with `-f`, `TODOTXT_FORCE=1` exported. Its exit code becomes
+tuxedo's.
+
+- As in todo.sh, an add-on named after a built-in todo.sh command overrides
+  it; `tuxedo command ACTION ...` always runs the built-in. tuxedo's own
+  commands (`help`, `update`, `listaddons`, `command`) are never overridden.
+- `TODO_FILE` / `DONE_FILE` resolve like the built-in commands': `./todo.txt`
+  first, or with `--search-up` (or `search_parent_dirs = true`) the nearest
+  ancestor `todo.txt`; `TODO_DIR` is that file's directory. Global flags
+  (`-f`, `-c`, `-p`, `--search-up`) may precede `ACTION`.
+- Any other `ACTION` is only treated as an add-on when no file or directory
+  of that name exists in the current directory, so `tuxedo notes.txt` keeps
+  opening `notes.txt` in the TUI.
+- `tuxedo listaddons` lists the installed add-ons (sorted, de-duplicated) and
+  fails when none of the base directories exist.
+
 **Differences from todo.txt-cli:** `do` marks a task complete but does **not**
 auto-archive it — completed tasks stay in the file until you run `archive` (or
 press `A` in the TUI), matching tuxedo's interactive model. There is no `-d`

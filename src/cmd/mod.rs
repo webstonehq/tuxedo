@@ -2,6 +2,7 @@
 //! [`Store`]. A recognized subcommand runs once; otherwise the binary launches
 //! the TUI.
 
+mod addons;
 mod color;
 mod json;
 
@@ -58,7 +59,14 @@ pub fn search_parent_dirs(cfg: &Config) -> bool {
     cfg.search_parent_dirs.unwrap_or(false)
 }
 
-/// Every recognized subcommand and alias.
+/// tuxedo's own commands, dispatched outside [`SUBCOMMANDS`]. Unlike todo.sh's
+/// commands, an add-on can't override these: `tuxedo ACTION` always runs the
+/// built-in. Every tuxedo-specific command belongs here.
+pub const PROTECTED_COMMANDS: &[&str] = &["help", "update", "listaddons", "command"];
+
+/// Every recognized todo.sh-compatible subcommand and alias. An add-on of
+/// the same name overrides one, as in todo.sh (`tuxedo command ACTION` runs
+/// the built-in regardless).
 const SUBCOMMANDS: &[&str] = &[
     "add", "a", "append", "app", "prepend", "prep", "replace", "edit", "e", "pri", "p", "depri",
     "dp", "done", "do", "complete", "del", "rm", "archive", "list", "ls", "listall", "lsa",
@@ -73,13 +81,12 @@ fn find_subcommand(argv: &[String]) -> Option<usize> {
     let mut i = 0;
     while i < argv.len() {
         let a = argv[i].as_str();
-        if matches!(
-            a,
-            "--json" | "-f" | "--force" | "-c" | "--color" | "-p" | "--plain" | "--search-up"
-        ) {
+        if is_global_flag(a) {
             i += 1;
         } else {
-            return SUBCOMMANDS.contains(&a).then_some(i);
+            return SUBCOMMANDS
+                .contains(&a.to_lowercase().as_str())
+                .then_some(i);
         }
     }
     None
@@ -90,10 +97,78 @@ fn find_subcommand(argv: &[String]) -> Option<usize> {
 /// invocation, so the caller falls through to the TUI. Otherwise returns the
 /// process exit code (0 ok, 1 user error, 2 usage error).
 pub fn run(argv: &[String]) -> Result<Option<i32>> {
+    let Some(pos) = argv.iter().position(|a| !is_global_flag(a)) else {
+        return run_builtin(argv);
+    };
+    let token = argv[pos].as_str();
+    // todo.sh lowercases the action before lookup and dispatch.
+    let action = token.to_lowercase();
+    match action.as_str() {
+        // todo.sh: `command ACTION` runs the built-in, bypassing add-ons.
+        "command" => {
+            let mut rest = argv.to_vec();
+            rest.remove(pos);
+            match run_builtin(&rest)? {
+                Some(code) => Ok(Some(code)),
+                None => Ok(Some(usage("command ACTION [args...]"))),
+            }
+        }
+        "listaddons" => {
+            let Some(names) = addons::list() else {
+                eprintln!(
+                    "TODO: '{}' does not exist.",
+                    addons::actions_dir_value().to_string_lossy()
+                );
+                return Ok(Some(1));
+            };
+            for name in names {
+                println!("{name}");
+            }
+            Ok(Some(0))
+        }
+        a if addon_candidate(token, a) => match addons::find(a) {
+            Ok(Some(exe)) => {
+                let globals = &argv[..pos];
+                let force = globals.iter().any(|a| a == "-f" || a == "--force");
+                let search_up = globals.iter().any(|a| a == "--search-up")
+                    || search_parent_dirs(&Config::load());
+                addons::run(&exe, a, &argv[pos + 1..], force, search_up).map(Some)
+            }
+            Ok(None) => run_builtin(argv),
+            Err(e) => {
+                eprintln!("TODO: {e}");
+                Ok(Some(1))
+            }
+        },
+        _ => run_builtin(argv),
+    }
+}
+
+/// Options accepted before the subcommand, todo.sh-style.
+fn is_global_flag(a: &str) -> bool {
+    matches!(
+        a,
+        "--json" | "-f" | "--force" | "-c" | "--color" | "-p" | "--plain" | "--search-up"
+    )
+}
+
+/// Whether `token` may name an add-on. Add-ons override todo.sh's built-in
+/// commands ([`SUBCOMMANDS`]), as in todo.sh; tuxedo's own commands
+/// ([`PROTECTED_COMMANDS`]) are never shadowed. Any other token is an add-on
+/// only when no file or directory of that name exists, so `tuxedo notes.txt`
+/// still opens the file. `action` is `token` lowercased.
+fn addon_candidate(token: &str, action: &str) -> bool {
+    if PROTECTED_COMMANDS.contains(&action) {
+        return false;
+    }
+    SUBCOMMANDS.contains(&action) || !std::path::Path::new(token).exists()
+}
+
+fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     let Some(cmd_pos) = find_subcommand(argv) else {
         return Ok(None);
     };
-    let cmd = argv[cmd_pos].clone();
+    let cmd = argv[cmd_pos].to_lowercase();
     // Everything except the subcommand token is options + the command's args.
     let mut rest: Vec<String> = Vec::with_capacity(argv.len().saturating_sub(1));
     rest.extend_from_slice(&argv[..cmd_pos]);

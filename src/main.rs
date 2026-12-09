@@ -47,6 +47,7 @@ fn main() -> Result<()> {
             update::run()?;
             return Ok(());
         }
+        Some("serve") => std::process::exit(tuxedo::serve::daemon::run(&argv[1..])?),
         Some(s) if s.starts_with('-') && s != "--sample" => {
             eprintln!("tuxedo: unknown option: {s}");
             eprintln!("try `tuxedo --help`");
@@ -163,6 +164,7 @@ fn main() -> Result<()> {
 fn print_usage() {
     println!("usage: tuxedo [FILE]                 launch the TUI");
     println!("       tuxedo <command> [args]       run a one-shot command");
+    println!("       tuxedo serve [start|stop|status]");
     println!("       tuxedo update");
     println!("       tuxedo help");
     println!();
@@ -173,6 +175,9 @@ fn print_usage() {
     println!("Inside the TUI, press `s` to expose a phone-friendly capture");
     println!("endpoint on your LAN and show a QR code for it. Captures land");
     println!("in a sibling inbox.txt that the TUI merges on the next poll.");
+    println!("`tuxedo serve` runs the same server without the TUI (merging");
+    println!("inbox.txt itself); `serve start` runs it in the background,");
+    println!("`serve stop` stops it, `serve status` shows its URL.");
     println!();
     println!("Commands (task numbers are 1-based file lines, as shown by `list`):");
     println!("  add, a TEXT...            add a task (natural-language dates supported)");
@@ -190,6 +195,7 @@ fn print_usage() {
     println!("  listpri, lsp [PRIORITY]   list prioritized tasks");
     println!("  listproj, lsprj           list +projects");
     println!("  listcon, lsc              list @contexts");
+    println!("  serve [start|stop|status] run the phone capture server (see above)");
     println!("  update                    print instructions for upgrading tuxedo");
     println!();
     println!("Options:");

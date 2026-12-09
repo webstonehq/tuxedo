@@ -315,13 +315,11 @@ impl App {
     /// Idempotent: bind the capture server on first call, then store
     /// the [`ShareInfo`] so subsequent calls just re-show the overlay.
     ///
-    /// First-call behavior: if the user has a persisted token + port in
-    /// config, reuse them so phone bookmarks survive across sessions.
-    /// Otherwise, generate a fresh token, let the OS pick a port, and
-    /// write both back to the config. If the persisted port is taken
-    /// (another tuxedo instance on the same machine, say), fall back to
-    /// an OS-assigned port and rewrite the config so the next session
-    /// starts fresh.
+    /// First-call behavior: when a background `tuxedo serve` is already
+    /// capturing into this file, show its QR instead of binding a second
+    /// server. Otherwise bind via [`serve::start_with_config`] (persisted
+    /// token + port, OS-assigned fallback) and write both back to config so
+    /// phone bookmarks survive across sessions.
     pub fn ensure_share_started(&mut self) -> Result<&ShareInfo, String> {
         // Two-step to dodge stable's lack of Polonius: do the bind work
         // first (which needs `&mut self`), then the unconditional final
@@ -337,28 +335,12 @@ impl App {
     }
 
     fn bind_share(&mut self) -> Result<ShareInfo, String> {
-        let cfg = Config::load();
-        let token = match cfg.share_token {
-            Some(t) => t,
-            None => serve::net::generate_token().map_err(|e| format!("token: {e}"))?,
-        };
-        let requested_port = cfg.share_port.unwrap_or(0);
-        let info = match serve::start(self.file_path.clone(), token.clone(), requested_port) {
-            Ok(info) => info,
-            Err(_) if requested_port != 0 => {
-                // Configured port is taken — fall back to OS-assigned.
-                serve::start(self.file_path.clone(), token.clone(), 0)
-                    .map_err(|e| format!("bind: {e}"))?
-            }
-            Err(e) => return Err(format!("bind: {e}")),
-        };
-        // Persist token + port back to config so phone bookmarks survive.
-        // Load fresh first so we don't clobber any prefs the user has
-        // toggled since this App was constructed.
-        let mut to_save = Config::load();
-        to_save.share_token = Some(info.token.clone());
-        to_save.share_port = Some(info.port);
-        if let Err(e) = to_save.save() {
+        if let Some(info) = serve::daemon::share_for(&self.file_path) {
+            return Ok(info);
+        }
+        let info =
+            serve::start_with_config(self.file_path.clone()).map_err(|e| format!("{e:#}"))?;
+        if let Err(e) = serve::persist(&info) {
             self.flash(format!("share config save failed: {e}"));
         }
         Ok(info)

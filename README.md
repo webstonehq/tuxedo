@@ -23,7 +23,7 @@ For a more in-depth walkthrough, please watch [this video](https://www.youtube.c
 - **Pure todo.txt.** Reads and writes the [standard format](https://github.com/todotxt/todo.txt) — every line is plain text you can edit with anything else.
 - **TUI and CLI in one binary.** Run `tuxedo` for the interactive UI, or `tuxedo <command>` for a [todo.txt-cli](https://github.com/todotxt/todo.txt-cli)-compatible command line (`add`, `ls`, `do`, `pri`, `archive`, …) — scriptable, with `--json` output and `$TODO_DIR` / `$TODO_FILE` / `$DONE_FILE` support.
 - **Natural-language add.** Type prose into the add prompt — `Pay rent monthly on the first, show 3 days before due, project home` — and tuxedo rewrites it to canonical todo.txt for you to review and save. Local, offline, no AI service.
-- **Phone capture.** Press `s` for a QR pointing at a tiny PWA on your machine's LAN — type tasks from your phone and they appear in the list. Captures land in a sibling `inbox.txt` first, so any tool that can append a line (shell, iOS Shortcuts, cron) is also a capture source.
+- **Phone capture.** Press `s` for a QR pointing at a tiny PWA on your machine's LAN — type tasks from your phone and they appear in the list. `tuxedo serve start` keeps it running in the background without the TUI. Captures land in a sibling `inbox.txt` first, so any tool that can append a line (shell, iOS Shortcuts, cron) is also a capture source.
 - **Vim keys, no surprises.** `j` / `k` to move, `dd` to delete, `gg` / `G` to jump (with vim counts: `5j`, `12G`, `5gg`), `u` to undo (50 levels), chord prompts (`gg`, `dd`, `fp`, `fc`) with a 600 ms window.
 - **Command palette.** `:` or `Ctrl-P` opens a fuzzy palette over every action — type a few letters, hit Enter. Same matcher as `/` search, ranked so start-of-label hits beat word-boundary hits beat mid-word hits.
 - **Atomic, sync-friendly writes.** Every change goes through write-temp-then-rename. If another process — Dropbox, an editor, a script — modifies the file, tuxedo reloads on the next keypress (or within ~250 ms while idle) and flashes a notice.
@@ -678,6 +678,34 @@ next session. Plain shell appends are useful for lightweight capture,
 but they do not take that lock; use the capture server or the same lock
 if a producer must be serialized with the TUI drain.
 
+### Without the TUI
+
+`tuxedo serve` runs the same capture server headless, for an always-on
+machine (a home server, or anything reachable over Tailscale/VPN):
+
+```sh
+tuxedo serve          # foreground: prints the URL and QR, runs until Ctrl-C
+tuxedo serve start    # same, detached in the background; prints the URL and QR, then returns
+tuxedo serve status   # running? prints the URL (exit 0 if running, 1 if not)
+tuxedo serve stop     # stop the background server
+```
+
+It captures into the same file the one-shot commands use (`$TODO_FILE`,
+`$TODO_DIR/todo.txt`, or `./todo.txt`) and reuses the `share_token` /
+`share_port` from `config.toml`, so a phone bookmark from `s` keeps working.
+With no TUI to drain `inbox.txt`, the headless server merges it into
+`todo.txt` itself every second — same pipeline, lock, and
+[`after_mutation` hook](#post-commit-hooks) as the TUI — so tasks show up without
+opening tuxedo.
+
+The running server is recorded in
+`${XDG_STATE_HOME:-$HOME/.local/state}/tuxedo/serve.pid`; a background
+server logs to `serve.log` beside it. One headless server runs per user at a
+time. Pressing `s` in a TUI on the same file shows the running server's QR
+instead of starting a second one; a TUI on a different file binds its own.
+On Windows the background server is started as a detached process and
+stopped with `taskkill`.
+
 ## Configuration
 
 Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling
@@ -708,7 +736,8 @@ group_by = "priority"
 Set `hook.after_mutation` to an absolute executable path. Tuxedo runs it
 directly, without a shell, after task files change: once per CLI command
 (so `tuxedo done 1 2` runs it once, after both tasks are done) and once per
-key press in the TUI.
+key press in the TUI, and once per inbox merge by the headless
+`tuxedo serve` (as `create`).
 
 ```toml
 hook.after_mutation = "/home/me/.config/tuxedo/hooks/todo-ledger-lint"

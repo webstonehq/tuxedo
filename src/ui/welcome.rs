@@ -29,13 +29,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.accent)
+                    .fg(theme.dialog_title())
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" · welcome ", Style::default().fg(theme.dim)),

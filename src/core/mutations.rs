@@ -83,45 +83,37 @@ impl Store {
         if let Err(e) = self.pre_commit(event, affected) {
             return CompleteOutcome::Error(e);
         }
-        self.push_history();
-        let result = if was_done {
-            self.tasks[abs].unmark_done()
-        } else {
-            self.tasks[abs].mark_done(&self.today)
-        };
-        let result = result.and_then(|()| match status {
-            Some(value) => {
-                let raw = todo::set_kv(&self.tasks[abs].raw, "status", value);
-                self.tasks[abs] = todo::parse_line(&raw)?;
-                Ok(())
+        let committed = self.commit(event, |store| {
+            if was_done {
+                store.tasks[abs].unmark_done()
+            } else {
+                store.tasks[abs].mark_done(&store.today)
             }
-            None => Ok(()),
+            .map_err(StoreError::Parse)?;
+            if let Some(value) = status {
+                let raw = todo::set_kv(&store.tasks[abs].raw, "status", value);
+                store.tasks[abs] = todo::parse_line(&raw).map_err(StoreError::Parse)?;
+            }
+            store.mark_rewritten(abs);
+            let spawned = successor.map(|task| {
+                store.tasks.insert(abs + 1, task);
+                abs + 1
+            });
+            let shift = usize::from(spawned.is_some());
+            // Parents completed by the cascade land in the same column
+            // the completed task was moved to (the `done_status`).
+            let parent_status = if was_done { None } else { status.flatten() };
+            let parents = store.complete_parents(
+                parents.iter().map(|&p| p + shift * usize::from(p > abs)),
+                parent_status,
+            );
+            Ok((spawned, parents))
         });
-        match result {
-            Ok(()) => {
-                self.mark_rewritten(abs);
-                let spawned = successor.map(|task| {
-                    self.tasks.insert(abs + 1, task);
-                    abs + 1
-                });
-                let shift = usize::from(spawned.is_some());
-                // Parents completed by the cascade land in the same column
-                // the completed task was moved to (the `done_status`).
-                let parent_status = if was_done { None } else { status.flatten() };
-                let parents = self.complete_parents(
-                    parents.iter().map(|&p| p + shift * usize::from(p > abs)),
-                    parent_status,
-                );
-                if let Err(e) = self.persist_with_hook(event) {
-                    return CompleteOutcome::Error(e);
-                }
-                match (was_done, spawned) {
-                    (true, _) => CompleteOutcome::Uncompleted { abs },
-                    (false, Some(next)) => CompleteOutcome::CompletedSpawned { abs, next, parents },
-                    (false, None) => CompleteOutcome::Completed { abs, parents },
-                }
-            }
-            Err(e) => CompleteOutcome::Error(StoreError::Parse(e)),
+        match committed {
+            Ok((_, _)) if was_done => CompleteOutcome::Uncompleted { abs },
+            Ok((Some(next), parents)) => CompleteOutcome::CompletedSpawned { abs, next, parents },
+            Ok((None, parents)) => CompleteOutcome::Completed { abs, parents },
+            Err(e) => CompleteOutcome::Error(e),
         }
     }
 
@@ -153,16 +145,16 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
             return PriorityOutcome::Error(e);
         }
-        self.push_history();
-        match self.tasks[abs].set_priority(priority) {
-            Ok(()) => {
-                self.mark_rewritten(abs);
-                match self.persist_with_hook(HookEvent::Update) {
-                    Ok(()) => PriorityOutcome::Changed { abs, priority },
-                    Err(e) => PriorityOutcome::Error(e),
-                }
-            }
-            Err(e) => PriorityOutcome::Error(StoreError::Parse(e)),
+        let committed = self.commit(HookEvent::Update, |store| {
+            store.tasks[abs]
+                .set_priority(priority)
+                .map_err(StoreError::Parse)?;
+            store.mark_rewritten(abs);
+            Ok(())
+        });
+        match committed {
+            Ok(()) => PriorityOutcome::Changed { abs, priority },
+            Err(e) => PriorityOutcome::Error(e),
         }
     }
 
@@ -184,19 +176,15 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Update, moved) {
             return MoveOutcome::Error(e);
         }
-        let previous = self.tasks.clone();
-        for &(abs, target) in swaps {
-            self.tasks.swap(abs, target);
-        }
-        match self.persist_with_hook(HookEvent::Update) {
-            Ok(()) => {
-                self.history.push(previous);
-                MoveOutcome::Moved
+        let committed = self.commit(HookEvent::Update, |store| {
+            for &(abs, target) in swaps {
+                store.tasks.swap(abs, target);
             }
-            Err(e) => {
-                self.tasks = previous;
-                MoveOutcome::Error(e)
-            }
+            Ok(())
+        });
+        match committed {
+            Ok(()) => MoveOutcome::Moved,
+            Err(e) => MoveOutcome::Error(e),
         }
     }
 
@@ -211,9 +199,11 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Delete, [self.tasks[abs].raw.as_str()]) {
             return DeleteOutcome::Error(e);
         }
-        self.push_history();
-        self.tasks.remove(abs);
-        match self.persist_with_hook(HookEvent::Delete) {
+        let committed = self.commit(HookEvent::Delete, |store| {
+            store.tasks.remove(abs);
+            Ok(())
+        });
+        match committed {
             Ok(()) => DeleteOutcome::Deleted { abs },
             Err(e) => DeleteOutcome::Error(e),
         }
@@ -255,18 +245,13 @@ impl Store {
                 if let Err(e) = self.pre_commit(HookEvent::Create, [task.raw.as_str()]) {
                     return AddOutcome::Error(e);
                 }
-                let previous = self.tasks.clone();
-                self.tasks.push(task);
-                let abs = self.tasks.len() - 1;
-                match self.persist_with_hook(HookEvent::Create) {
-                    Ok(()) => {
-                        self.history.push(previous);
-                        AddOutcome::Added { abs }
-                    }
-                    Err(e) => {
-                        self.tasks = previous;
-                        AddOutcome::Error(e)
-                    }
+                let committed = self.commit(HookEvent::Create, |store| {
+                    store.tasks.push(task);
+                    Ok(store.tasks.len() - 1)
+                });
+                match committed {
+                    Ok(abs) => AddOutcome::Added { abs },
+                    Err(e) => AddOutcome::Error(e),
                 }
             }
             Err(e) => AddOutcome::Error(StoreError::Parse(e)),
@@ -357,26 +342,22 @@ impl Store {
         self.rewrite_raw(abs, &new_raw)
     }
 
-    /// Parse `new_raw`, snapshot for undo, replace the task at `abs`, persist.
-    /// Caller is responsible for reconcile + bounds checks.
+    /// Parse `new_raw` and replace the task at `abs` with it as one undo
+    /// step. Caller is responsible for reconcile + bounds checks.
     fn rewrite_raw(&mut self, abs: usize, new_raw: &str) -> EditOutcome {
         match todo::parse_line(new_raw) {
             Ok(task) => {
                 if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
                     return EditOutcome::Error(e);
                 }
-                let previous = self.tasks.clone();
-                self.tasks[abs] = task;
-                self.mark_rewritten(abs);
-                match self.persist_with_hook(HookEvent::Update) {
-                    Ok(()) => {
-                        self.history.push(previous);
-                        EditOutcome::Saved { abs }
-                    }
-                    Err(e) => {
-                        self.tasks = previous;
-                        EditOutcome::Error(e)
-                    }
+                let committed = self.commit(HookEvent::Update, |store| {
+                    store.tasks[abs] = task;
+                    store.mark_rewritten(abs);
+                    Ok(())
+                });
+                match committed {
+                    Ok(()) => EditOutcome::Saved { abs },
+                    Err(e) => EditOutcome::Error(e),
                 }
             }
             Err(e) => EditOutcome::Error(StoreError::Parse(e)),
@@ -406,22 +387,21 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
             return RenameOutcome::Error(e);
         }
-        self.push_history();
-
-        let mut renamed = 0;
-        for abs in to_rename {
-            match self.tasks[abs].rename_project(name, new_name) {
-                Ok(true) => {
+        let committed = self.commit(HookEvent::Update, |store| {
+            let mut renamed = 0;
+            for abs in to_rename {
+                if store.tasks[abs]
+                    .rename_project(name, new_name)
+                    .map_err(StoreError::Tag)?
+                {
                     renamed += 1;
-                    self.mark_rewritten(abs);
+                    store.mark_rewritten(abs);
                 }
-                Ok(false) => {}
-                Err(e) => return RenameOutcome::Error(StoreError::Tag(e)),
             }
-        }
-
-        match self.persist_with_hook(HookEvent::Update) {
-            Ok(()) => RenameOutcome::Done { renamed },
+            Ok(renamed)
+        });
+        match committed {
+            Ok(renamed) => RenameOutcome::Done { renamed },
             Err(e) => RenameOutcome::Error(e),
         }
     }
@@ -449,22 +429,21 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
             return RenameOutcome::Error(e);
         }
-        self.push_history();
-
-        let mut renamed = 0;
-        for abs in to_rename {
-            match self.tasks[abs].rename_context(name, new_name) {
-                Ok(true) => {
+        let committed = self.commit(HookEvent::Update, |store| {
+            let mut renamed = 0;
+            for abs in to_rename {
+                if store.tasks[abs]
+                    .rename_context(name, new_name)
+                    .map_err(StoreError::Tag)?
+                {
                     renamed += 1;
-                    self.mark_rewritten(abs);
+                    store.mark_rewritten(abs);
                 }
-                Ok(false) => {}
-                Err(e) => return RenameOutcome::Error(StoreError::Tag(e)),
             }
-        }
-
-        match self.persist_with_hook(HookEvent::Update) {
-            Ok(()) => RenameOutcome::Done { renamed },
+            Ok(renamed)
+        });
+        match committed {
+            Ok(renamed) => RenameOutcome::Done { renamed },
             Err(e) => RenameOutcome::Error(e),
         }
     }
@@ -506,22 +485,21 @@ impl Store {
                 if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
                     return TagOutcome::Error(e);
                 }
-                self.push_history();
-                self.tasks[abs] = task;
-                self.mark_rewritten(abs);
-                if let Err(e) = self.persist_with_hook(HookEvent::Update) {
-                    return TagOutcome::Error(e);
-                }
-                if has {
-                    TagOutcome::Removed {
+                let committed = self.commit(HookEvent::Update, |store| {
+                    store.tasks[abs] = task;
+                    store.mark_rewritten(abs);
+                    Ok(())
+                });
+                match committed {
+                    Ok(()) if has => TagOutcome::Removed {
                         abs,
                         name: name.to_string(),
-                    }
-                } else {
-                    TagOutcome::Added {
+                    },
+                    Ok(()) => TagOutcome::Added {
                         abs,
                         name: name.to_string(),
-                    }
+                    },
+                    Err(e) => TagOutcome::Error(e),
                 }
             }
             Err(TagError::Invalid) => TagOutcome::InvalidName,
@@ -575,34 +553,35 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Complete, affected) {
             return BulkCompleteOutcome::Error(e);
         }
-        self.push_history();
-        for &abs in &to_complete {
-            // `mark_done` only fails if the rewritten line won't parse; the
-            // task is then left as-is, like before.
-            if self.tasks[abs].mark_done(&self.today).is_ok() {
-                set_done_status(&mut self.tasks[abs], done_status);
-                self.mark_rewritten(abs);
+        let committed = self.commit(HookEvent::Complete, |store| {
+            for &abs in &to_complete {
+                // `mark_done` only fails if the rewritten line won't parse;
+                // the task is then left as-is, like before.
+                if store.tasks[abs].mark_done(&store.today).is_ok() {
+                    set_done_status(&mut store.tasks[abs], done_status);
+                    store.mark_rewritten(abs);
+                }
             }
-        }
-        // Where each parent sits once the spawns are in: shifted by one for
-        // every successor inserted above it.
-        let shifted: Vec<usize> = parents
-            .iter()
-            .map(|&p| p + spawns.iter().filter(|(s, _)| *s < p).count())
-            .collect();
-        // Insert spawns at original_abs+1, descending, so later inserts
-        // can't shift earlier indices.
-        let mut spawns = spawns;
-        spawns.sort_by_key(|s| std::cmp::Reverse(s.0));
-        let spawned = spawns.len();
-        for (abs, parsed) in spawns {
-            self.tasks.insert(abs + 1, parsed);
-        }
-        let completed = to_complete.len();
-        let parents = self.complete_parents(shifted, done_status);
-        match self.persist_with_hook(HookEvent::Complete) {
-            Ok(()) => BulkCompleteOutcome::Done {
-                completed,
+            // Where each parent sits once the spawns are in: shifted by one
+            // for every successor inserted above it.
+            let shifted: Vec<usize> = parents
+                .iter()
+                .map(|&p| p + spawns.iter().filter(|(s, _)| *s < p).count())
+                .collect();
+            // Insert spawns at original_abs+1, descending, so later inserts
+            // can't shift earlier indices.
+            let mut spawns = spawns;
+            spawns.sort_by_key(|s| std::cmp::Reverse(s.0));
+            let spawned = spawns.len();
+            for (abs, parsed) in spawns {
+                store.tasks.insert(abs + 1, parsed);
+            }
+            let parents = store.complete_parents(shifted, done_status);
+            Ok((spawned, parents))
+        });
+        match committed {
+            Ok((spawned, parents)) => BulkCompleteOutcome::Done {
+                completed: to_complete.len(),
                 spawned,
                 parents,
             },
@@ -712,22 +691,17 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Create, affected) {
             return SubtaskOutcome::Error(e);
         }
-        let previous = self.tasks.clone();
-        if let Some(task) = new_parent {
-            self.tasks[parent] = task;
-            self.mark_rewritten(parent);
-        }
-        self.tasks.push(child);
-        let abs = self.tasks.len() - 1;
-        match self.persist_with_hook(HookEvent::Create) {
-            Ok(()) => {
-                self.history.push(previous);
-                SubtaskOutcome::Added { abs, id, assigned }
+        let committed = self.commit(HookEvent::Create, |store| {
+            if let Some(task) = new_parent {
+                store.tasks[parent] = task;
+                store.mark_rewritten(parent);
             }
-            Err(e) => {
-                self.tasks = previous;
-                SubtaskOutcome::Error(e)
-            }
+            store.tasks.push(child);
+            Ok(store.tasks.len() - 1)
+        });
+        match committed {
+            Ok(abs) => SubtaskOutcome::Added { abs, id, assigned },
+            Err(e) => SubtaskOutcome::Error(e),
         }
     }
 
@@ -764,12 +738,14 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Delete, affected) {
             return BulkDeleteOutcome::Error(e);
         }
-        self.push_history();
         let deleted = indices.len();
-        for abs in indices {
-            self.tasks.remove(abs);
-        }
-        match self.persist_with_hook(HookEvent::Delete) {
+        let committed = self.commit(HookEvent::Delete, |store| {
+            for abs in indices {
+                store.tasks.remove(abs);
+            }
+            Ok(())
+        });
+        match committed {
             Ok(()) => BulkDeleteOutcome::Done { deleted },
             Err(e) => BulkDeleteOutcome::Error(e),
         }
@@ -803,9 +779,11 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
             return ReplaceOutcome::Error(e);
         }
-        self.push_history();
-        self.tasks = tasks;
-        match self.persist_with_hook(HookEvent::Update) {
+        let committed = self.commit(HookEvent::Update, |store| {
+            store.tasks = tasks;
+            Ok(())
+        });
+        match committed {
             Ok(()) => ReplaceOutcome::Replaced,
             Err(e) => ReplaceOutcome::Error(e),
         }
@@ -840,13 +818,15 @@ impl Store {
         if let Err(e) = self.pre_commit(HookEvent::Update, before) {
             return BulkUpdateOutcome::Error(e);
         }
-        self.push_history();
         let changed = updated.len();
-        for (abs, task) in updated {
-            self.tasks[abs] = task;
-            self.mark_rewritten(abs);
-        }
-        match self.persist_with_hook(HookEvent::Update) {
+        let committed = self.commit(HookEvent::Update, |store| {
+            for (abs, task) in updated {
+                store.tasks[abs] = task;
+                store.mark_rewritten(abs);
+            }
+            Ok(())
+        });
+        match committed {
             Ok(()) => BulkUpdateOutcome::Done { changed },
             Err(e) => BulkUpdateOutcome::Error(e),
         }
@@ -1015,8 +995,9 @@ fn build_next_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::UndoOutcome;
     use crate::core::outcome::CompleteOutcome;
-    use crate::core::test_support::build_store;
+    use crate::core::test_support::{block_persist, build_store};
     use crate::hooks::{HookConfig, HookEvent, HookExecution};
 
     #[test]
@@ -1396,31 +1377,149 @@ mod tests {
         );
     }
 
+    /// Each todo.txt mutator, made to fail at the write: the task list, both
+    /// undo stacks and the file are exactly as before, and a retry commits.
     #[test]
-    fn move_tasks_rolls_back_when_persist_fails() {
-        let mut store = build_store("first\nsecond\n");
-        let tmp_path = store.file_path.with_extension("tmp");
-        let _ = std::fs::remove_file(&tmp_path);
-        let _ = std::fs::remove_dir_all(&tmp_path);
-        std::fs::create_dir(&tmp_path).expect("create blocking temp directory");
-        let history_len = store.history.len();
+    fn failed_persist_leaves_tasks_and_history_unchanged() {
+        const RAW: &str = "(B) plan +proj @desk id:1\n\
+                           pack p:1\n\
+                           water due:2026-05-06 rec:1d\n\
+                           x 2026-05-01 filed\n";
+        type Mutation = fn(&mut Store) -> bool;
+        let cases: &[(&str, Mutation)] = &[
+            ("priority", |s| {
+                matches!(
+                    s.set_priority_at(0, Some('A')),
+                    PriorityOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("complete recurring", |s| {
+                matches!(
+                    s.toggle_complete(2),
+                    CompleteOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("complete with status and parent", |s| {
+                matches!(
+                    s.toggle_complete_with_status(1, Some(Some("done"))),
+                    CompleteOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("uncomplete", |s| {
+                matches!(
+                    s.toggle_complete(3),
+                    CompleteOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("complete many", |s| {
+                matches!(
+                    s.complete_many(&[1, 2], Some("done")),
+                    BulkCompleteOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("delete", |s| {
+                matches!(s.delete(0), DeleteOutcome::Error(StoreError::Write(_)))
+            }),
+            ("delete many", |s| {
+                matches!(
+                    s.delete_many(&[0, 2]),
+                    BulkDeleteOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("update many", |s| {
+                matches!(
+                    s.update_many(&[0, 1], |t| t.add_project("work").map(|_| ())),
+                    BulkUpdateOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("status", |s| {
+                matches!(
+                    s.set_status_at(0, Some("doing")),
+                    EditOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("toggle project", |s| {
+                matches!(
+                    s.toggle_project(1, "new"),
+                    TagOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("toggle context", |s| {
+                matches!(
+                    s.toggle_context(0, "desk"),
+                    TagOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("rename project", |s| {
+                matches!(
+                    s.rename_project("proj", "renamed"),
+                    RenameOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("rename context", |s| {
+                matches!(
+                    s.rename_context("desk", "home"),
+                    RenameOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("move", |s| {
+                matches!(
+                    s.move_tasks(&[(0, 1)]),
+                    MoveOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("add", |s| {
+                matches!(
+                    s.add_line("call mom"),
+                    AddOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("add subtask", |s| {
+                matches!(
+                    s.add_subtask(1, "label"),
+                    SubtaskOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("replace all", |s| {
+                matches!(
+                    s.replace_all(Vec::new()),
+                    ReplaceOutcome::Error(StoreError::Write(_))
+                )
+            }),
+        ];
+        let raws = |s: &Store| -> Vec<String> { s.tasks().iter().map(|t| t.raw.clone()).collect() };
+        for &(name, mutate) in cases {
+            let mut store = build_store(RAW);
+            store.set_track_updated(true);
+            store.set_complete_parent_with_subtasks(true);
+            // One step on each stack, so a stray push or clear shows up.
+            assert!(matches!(store.add_line("seed"), AddOutcome::Added { .. }));
+            assert!(matches!(
+                store.add_line("redo me"),
+                AddOutcome::Added { .. }
+            ));
+            assert!(matches!(store.undo(), UndoOutcome::Undone));
+            let before = raws(&store);
+            let disk = std::fs::read_to_string(&store.file_path).expect("read todo.txt");
 
-        assert!(matches!(store.move_tasks(&[(0, 1)]), MoveOutcome::Error(_)));
-        assert_eq!(
-            store
-                .tasks()
-                .iter()
-                .map(|task| task.raw.as_str())
-                .collect::<Vec<_>>(),
-            ["first", "second"]
-        );
-        assert_eq!(store.history.len(), history_len);
-        assert_eq!(
-            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
-            "first\nsecond\n"
-        );
+            let block = block_persist(&store);
+            assert!(mutate(&mut store), "{name}: expected a write error");
+            drop(block);
+            assert_eq!(raws(&store), before, "{name}: tasks");
+            assert_eq!(store.history.len(), 1, "{name}: undo stack");
+            assert_eq!(store.history.redo_len(), 1, "{name}: redo stack");
+            assert_eq!(
+                std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+                disk,
+                "{name}: todo.txt"
+            );
 
-        std::fs::remove_dir(&tmp_path).expect("remove blocking temp directory");
+            assert!(!mutate(&mut store), "{name}: retry");
+            assert_eq!(store.history.len(), 2, "{name}: retry undo step");
+            assert_eq!(store.history.redo_len(), 0, "{name}: retry clears redo");
+            assert!(matches!(store.undo(), UndoOutcome::Undone));
+            assert_eq!(raws(&store), before, "{name}: undo of retry");
+        }
     }
 
     #[test]

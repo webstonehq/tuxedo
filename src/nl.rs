@@ -951,19 +951,24 @@ fn resolve_ordinal_month_phrase(
         }
     }
 
-    let target = if next_month {
-        today.checked_add_months(Months::new(1)).unwrap_or(today)
+    let resolved = if next_month {
+        // The user named the month, so stay in it: clamp to its last day
+        // (the 31st of next month in March is April 30).
+        let month = today.checked_add_months(Months::new(1)).unwrap_or(today);
+        (1..=day)
+            .rev()
+            .find_map(|d| NaiveDate::from_ymd_opt(month.year(), month.month(), d))
+            .unwrap_or(month)
     } else {
-        today
-    };
-    let candidate = NaiveDate::from_ymd_opt(target.year(), target.month(), day);
-    let resolved = match candidate {
-        Some(d) if !next_month && d < today => today
-            .checked_add_months(Months::new(1))
-            .and_then(|n| NaiveDate::from_ymd_opt(n.year(), n.month(), day))
-            .unwrap_or(d),
-        Some(d) => d,
-        None => today,
+        // First day `day` from this month on that isn't in the past,
+        // skipping months that lack it (the 31st in April, the 29th in a
+        // non-leap February). Any day in 1..=31 recurs within a few months,
+        // so the bounded scan always finds one for a valid ordinal.
+        (0..12)
+            .filter_map(|k| today.checked_add_months(Months::new(k)))
+            .filter_map(|m| NaiveDate::from_ymd_opt(m.year(), m.month(), day))
+            .find(|d| *d >= today)
+            .unwrap_or(today)
     };
     (resolved, extra)
 }
@@ -1360,6 +1365,45 @@ mod tests {
         let today = d("2026-05-11");
         let parsed = try_parse("Pay rent on the first of the month", today).unwrap();
         assert_eq!(parsed.due, Some(d("2026-06-01")));
+    }
+
+    #[test]
+    fn nth_skips_current_month_without_that_day() {
+        // April has no 31st: the next one is May 31, not today.
+        let parsed = try_parse("Pay rent on the 31st", d("2026-04-10")).unwrap();
+        assert_eq!(parsed.due, Some(d("2026-05-31")));
+    }
+
+    #[test]
+    fn nth_29th_skips_non_leap_february() {
+        let parsed = try_parse("Pay rent on the 29th", d("2026-02-10")).unwrap();
+        assert_eq!(parsed.due, Some(d("2026-03-29")));
+    }
+
+    #[test]
+    fn nth_past_this_month_skips_next_month_without_that_day() {
+        // Jan 30 has passed and February has no 30th.
+        let parsed = try_parse("Pay rent on the 30th", d("2026-01-31")).unwrap();
+        assert_eq!(parsed.due, Some(d("2026-03-30")));
+    }
+
+    #[test]
+    fn nth_29th_in_leap_february() {
+        let parsed = try_parse("Pay rent on the 29th", d("2028-02-10")).unwrap();
+        assert_eq!(parsed.due, Some(d("2028-02-29")));
+    }
+
+    #[test]
+    fn nth_of_next_month_clamps_to_its_last_day() {
+        // April (next month) has no 31st: stay in April.
+        let parsed = try_parse("Pay rent on the 31st of next month", d("2026-03-10")).unwrap();
+        assert_eq!(parsed.due, Some(d("2026-04-30")));
+        // Non-leap February clamps to the 28th.
+        let parsed = try_parse("Pay rent on the 30th of next month", d("2026-01-31")).unwrap();
+        assert_eq!(parsed.due, Some(d("2026-02-28")));
+        // A day the month has is kept as is.
+        let parsed = try_parse("Pay rent on the 15th of next month", d("2026-03-10")).unwrap();
+        assert_eq!(parsed.due, Some(d("2026-04-15")));
     }
 
     #[test]

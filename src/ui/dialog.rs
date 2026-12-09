@@ -862,6 +862,9 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
                     }
                     if is_focus {
                         style = style.bg(theme.cursor).add_modifier(Modifier::BOLD);
+                        if let Some(fg) = theme.el.list_cursor_fg {
+                            style = style.fg(fg);
+                        }
                     }
                     spans.push(Span::styled(format!(" {:>2} ", n), style));
                 }
@@ -904,9 +907,9 @@ fn calendar_footer<'a>(theme: &Theme) -> Line<'a> {
     spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
     spans.extend(chip("T", "tmw"));
     spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
-    spans.extend(chip("w", "+1w"));
+    spans.extend(chip("w/W", "±1w"));
     spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
-    spans.extend(chip("m", "+1mo"));
+    spans.extend(chip("m/M", "±1m"));
     spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
     spans.extend(chip("x", "clear"));
     Line::from(spans).style(Style::default().bg(theme.panel))

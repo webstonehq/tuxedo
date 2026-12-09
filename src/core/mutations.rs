@@ -503,12 +503,13 @@ impl Store {
 }
 
 /// Identity of a recurring task for duplicate-spawn detection: the body with
-/// the `due:` token removed and whitespace normalized. Two occurrences of the
-/// same recurrence share this identity regardless of due date.
+/// the `due:` and `t:` tokens removed and whitespace normalized. Two
+/// occurrences of the same recurrence share this identity regardless of their
+/// due and threshold dates.
 fn recurrence_identity(raw: &str) -> String {
     todo::body_after_priority(raw)
         .split_whitespace()
-        .filter(|tok| !tok.starts_with("due:"))
+        .filter(|tok| !tok.starts_with("due:") && !tok.starts_with("t:"))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -518,6 +519,11 @@ fn recurrence_identity(raw: &str) -> String {
 /// Inputs are the pre-completion `raw`, the pre-completion `due:` value
 /// (strict-mode anchor), the parsed `RecSpec`, and `today`. Strict mode anchors
 /// on the previous due date when present and parseable, else today + interval.
+///
+/// An absolute `t:YYYY-MM-DD` threshold moves with the task: with a parseable
+/// `due:` it keeps its gap to the due date; without one it advances by the
+/// interval itself, from the old threshold (strict) or from today. Relative
+/// thresholds (`t:-3d`) already follow `due:` and are copied verbatim.
 /// Date overflow returns `None` so the caller skips spawning.
 fn build_next_instance(
     raw: &str,
@@ -527,9 +533,9 @@ fn build_next_instance(
 ) -> Option<String> {
     use chrono::NaiveDate;
     let today_date = NaiveDate::parse_from_str(today, "%Y-%m-%d").ok()?;
+    let due_date = due.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
     let anchor = if spec.strict {
-        due.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-            .unwrap_or(today_date)
+        due_date.unwrap_or(today_date)
     } else {
         today_date
     };
@@ -538,9 +544,24 @@ fn build_next_instance(
 
     let body = todo::body_after_priority(raw);
 
-    // Substitute the first `due:` with the new value, drop later `due:` dups.
+    // The task's threshold is its first `t:` value; only an absolute one moves.
+    let threshold = body
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("t:").filter(|v| !v.is_empty()));
+    let next_threshold = match threshold.and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
+    {
+        Some(t) => Some(match due_date {
+            Some(d) => next_due.checked_add_signed(t.signed_duration_since(d))?,
+            None => recurrence::advance(if spec.strict { t } else { today_date }, spec)?,
+        }),
+        None => None,
+    };
+
+    // Substitute the first `due:` with the new value, drop later `due:` dups,
+    // and replace the threshold token when it moved.
     let mut out_tokens: Vec<String> = Vec::new();
     let mut due_seen = false;
+    let mut threshold_seen = false;
     for tok in body.split_whitespace() {
         if let Some(rest) = tok.strip_prefix("due:")
             && !rest.is_empty()
@@ -549,6 +570,14 @@ fn build_next_instance(
                 out_tokens.push(format!("due:{next_due_str}"));
                 due_seen = true;
             }
+            continue;
+        }
+        if let Some(next) = next_threshold
+            && !threshold_seen
+            && tok.strip_prefix("t:").is_some_and(|v| !v.is_empty())
+        {
+            out_tokens.push(format!("t:{}", next.format("%Y-%m-%d")));
+            threshold_seen = true;
             continue;
         }
         out_tokens.push(tok.to_string());
@@ -722,6 +751,60 @@ mod tests {
         let next_raw = &store.tasks()[1].raw;
         assert_eq!(next_raw.matches("due:").count(), 1);
         assert!(next_raw.contains("due:2026-05-16"));
+    }
+
+    fn spawned_raw(line: &str, today: &str) -> String {
+        let mut store = build_store(&format!("{line}\n"));
+        store.set_today(today.to_string());
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::CompletedSpawned { .. }
+        ));
+        store.tasks()[1].raw.clone()
+    }
+
+    #[test]
+    fn spawn_shifts_absolute_threshold_with_due_strict() {
+        let raw = spawned_raw("test due:2026-09-02 t:2026-09-01 rec:+1y", "2026-09-05");
+        assert_eq!(raw, "2026-09-05 test due:2027-09-02 t:2027-09-01 rec:+1y");
+    }
+
+    #[test]
+    fn spawn_keeps_threshold_gap_to_due_non_strict() {
+        // Completed late: the new due is today + 1y; t: stays one day before it.
+        let raw = spawned_raw("test due:2026-09-02 t:2026-09-01 rec:1y", "2026-09-05");
+        assert_eq!(raw, "2026-09-05 test due:2027-09-05 t:2027-09-04 rec:1y");
+    }
+
+    #[test]
+    fn spawn_keeps_threshold_gap_across_month_end_clamp() {
+        let raw = spawned_raw("Pay t:2026-01-21 due:2026-01-31 rec:+1m", "2026-01-31");
+        assert_eq!(raw, "2026-01-31 Pay t:2026-02-18 due:2026-02-28 rec:+1m");
+    }
+
+    #[test]
+    fn spawn_advances_threshold_without_due_strict_from_old_threshold() {
+        let raw = spawned_raw("Review t:2026-05-01 rec:+1m", "2026-05-20");
+        assert_eq!(raw, "2026-05-20 Review t:2026-06-01 rec:+1m due:2026-06-20");
+    }
+
+    #[test]
+    fn spawn_advances_threshold_without_due_non_strict_from_today() {
+        let raw = spawned_raw("Review t:2026-05-01 rec:1w", "2026-05-20");
+        assert_eq!(raw, "2026-05-20 Review t:2026-05-27 rec:1w due:2026-05-27");
+    }
+
+    #[test]
+    fn spawn_leaves_relative_threshold_untouched() {
+        let raw = spawned_raw("Rent due:2026-06-01 t:-3d rec:+1m", "2026-05-30");
+        assert_eq!(raw, "2026-05-30 Rent due:2026-07-01 t:-3d rec:+1m");
+    }
+
+    #[test]
+    fn complete_many_shifts_absolute_threshold() {
+        let mut store = build_store("test due:2026-09-02 t:2026-09-01 rec:+1y\n");
+        store.complete_many(&[0]);
+        assert_eq!(store.tasks()[1].threshold.as_deref(), Some("2027-09-01"));
     }
 
     #[test]

@@ -381,9 +381,10 @@ begin_prompt_project = "+"
 
 # Filtering, sort, view
 begin_search        = "/"
-arm_f               = "f"        # leader for the fp / fc / ff / fs / fg chords
+arm_f               = "f"        # leader for the fp / fc / fd / ff / fs / fg chords
 pick_project        = "fp"
 pick_context        = "fc"
+pick_due_date       = "fd"
 pick_saved_filter   = "ff"
 save_current_filter = "fs"
 cycle_sort          = "S"
@@ -569,6 +570,7 @@ date, `Enter` writes it and `Esc` cancels.
 | `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
 | `fp` | filter by project (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
 | `fc` | filter by context (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
+| `fd` | filter by due date, starting at the cursor task's due date or today (`j` / `k` ±1 day, `J` / `K` next / previous date with tasks, `Esc` clears); a timed `due:` matches on its date; `n` seeds `due:` in the new task |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
 | `S` | cycle sort: priority → due → file order |
@@ -627,11 +629,11 @@ when both are set. The header lists every selected tag (`+work|+home`), and
 | `Ctrl-O` | open the current task's link in your browser (see [Links](#links)) |
 | `q` | quit |
 
-Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`, `fg`,
-`za`) show a `g…` / `d…` / `y…` / `f…` / `z…` indicator in the status-bar mode
+Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `fd`, `ff`, `fs`,
+`fg`, `za`) show a `g…` / `d…` / `y…` / `f…` / `z…` indicator in the status-bar mode
 chip while the leader is armed; the window is 600 ms. While it is armed, the
 status-bar hints list the keys that can follow it and what they do (e.g.
-`p filter by project · c filter by context · f pick saved filter · …` after
+`p filter by project · c filter by context · d filter by due date · …` after
 `f`), including chords you define in `keybinds.toml` (a custom `mp` shows up
 after `m`) and leaving out chords a custom binding shadows. Entries that don't
 fit a narrow terminal are dropped and marked with `…`. The list disappears

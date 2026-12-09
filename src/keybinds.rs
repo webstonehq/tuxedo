@@ -243,6 +243,8 @@ impl KeyBindings {
             KeyCode::Char('E') => Action::LaunchEditor,
             KeyCode::Char('x') => Action::ToggleComplete,
             // 'dd' chord. First press arms; second fires.
+            // `fd` opens the due-date picker; checked before the `dd` toggle.
+            KeyCode::Char('d') if chord.consume('f') => Action::PickDueDate,
             KeyCode::Char('d') if chord.toggle('d') => Action::Delete,
             // 'yy' chord copies the whole line; 'yb' (after 'y' is armed) copies
             // the body only. Plain 'y' just arms the leader.
@@ -492,6 +494,7 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("f", Action::ArmF),
     ("fp", Action::PickProject),
     ("fc", Action::PickContext),
+    ("fd", Action::PickDueDate),
     ("ff", Action::PickSavedFilter),
     ("fs", Action::SaveCurrentFilter),
     ("S", Action::CycleSort),
@@ -1240,6 +1243,7 @@ mod tests {
             owned(&[
                 ("p", Action::PickProject),
                 ("c", Action::PickContext),
+                ("d", Action::PickDueDate),
                 ("f", Action::PickSavedFilter),
                 ("s", Action::SaveCurrentFilter),
                 ("g", Action::PickGrouping),
@@ -1320,6 +1324,7 @@ mod tests {
         assert_eq!(
             bindings.chord_continuations('f'),
             owned(&[
+                ("d", Action::PickDueDate),
                 ("s", Action::SaveCurrentFilter),
                 ("g", Action::PickGrouping),
                 ("c", Action::Undo),

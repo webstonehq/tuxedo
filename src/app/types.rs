@@ -33,6 +33,7 @@ pub enum Mode {
     PromptRenameContext, // text input → rename all context occurrences on current context in context list
     PickProject,         // j/k cycles through projects to filter by
     PickContext,         // j/k cycles through contexts to filter by
+    PickDueDate,         // j/k steps the due-date filter by day, J/K by populated date
     PickSavedFilter,     // j/k cycles through saved searches to apply
     PromptSaveFilter,    // text input → name the current search and save it
     CommandPalette,
@@ -296,35 +297,44 @@ impl FromStr for Density {
 }
 
 /// Active list filter. A task passes when it carries ANY of `projects`
-/// (if non-empty) and ANY of `contexts` (if non-empty) and matches
-/// `search`.
+/// (if non-empty) and ANY of `contexts` (if non-empty), is due on `due`
+/// (if set), and matches `search`.
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
     pub projects: Vec<String>,
     pub contexts: Vec<String>,
+    /// `YYYY-MM-DD` set by the `fd` picker; matches the date part of a
+    /// task's `due:`, so a timed `due:` counts for its day.
+    pub due: Option<String>,
     pub search: String,
 }
 
 impl Filter {
-    /// True when at least one of project / context / search is non-empty.
+    /// True when at least one of project / context / due / search is set.
     pub fn has_any(&self) -> bool {
-        !self.projects.is_empty() || !self.contexts.is_empty() || !self.search.is_empty()
+        !self.projects.is_empty()
+            || !self.contexts.is_empty()
+            || self.due.is_some()
+            || !self.search.is_empty()
     }
 
-    /// The active `+project` / `@context` tags as an add-prompt prefix, with
-    /// a trailing space; empty when neither is set. A task added under a
-    /// filter that doesn't carry its tags drops out of the view the moment it
-    /// saves. `search` contributes nothing — it is a needle, not a tag.
+    /// The active `+project` / `@context` tags and `due:` date as an
+    /// add-prompt prefix, with a trailing space; empty when none is set. A
+    /// task added under a filter that doesn't carry its tags drops out of
+    /// the view the moment it saves. `search` contributes nothing — it is a
+    /// needle, not a tag.
     pub fn tag_seed(&self) -> String {
         let projects = self.projects.iter().map(|p| format!("+{p} "));
         let contexts = self.contexts.iter().map(|c| format!("@{c} "));
-        projects.chain(contexts).collect()
+        let due = self.due.iter().map(|d| format!("due:{d} "));
+        projects.chain(contexts).chain(due).collect()
     }
 
     /// Drop every filter component back to its empty state.
     pub fn clear(&mut self) {
         self.projects.clear();
         self.contexts.clear();
+        self.due = None;
         self.search.clear();
     }
 }
@@ -356,7 +366,7 @@ mod tests {
         let filter = Filter {
             projects: vec!["work".to_string()],
             contexts: vec!["home".to_string()],
-            search: String::new(),
+            ..Filter::default()
         };
         // Trailing space: the seed is a prefix the body gets typed after.
         assert_eq!(filter.tag_seed(), "+work @home ");
@@ -376,8 +386,18 @@ mod tests {
         let filter = Filter {
             projects: vec!["work".to_string(), "home".to_string()],
             contexts: vec!["phone".to_string(), "pc".to_string()],
-            search: String::new(),
+            ..Filter::default()
         };
         assert_eq!(filter.tag_seed(), "+work +home @phone @pc ");
+    }
+
+    #[test]
+    fn tag_seed_appends_due_date_after_tags() {
+        let filter = Filter {
+            projects: vec!["work".to_string()],
+            due: Some("2026-05-06".to_string()),
+            ..Filter::default()
+        };
+        assert_eq!(filter.tag_seed(), "+work due:2026-05-06 ");
     }
 }

@@ -117,6 +117,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::PickContext,
     },
     PaletteEntry {
+        label: "filter by due date",
+        action: Action::PickDueDate,
+    },
+    PaletteEntry {
         label: "pick saved filter",
         action: Action::PickSavedFilter,
     },
@@ -534,6 +538,7 @@ mod tests {
             Action::ArchiveCompleted,
             Action::PickProject,
             Action::PickContext,
+            Action::PickDueDate,
             Action::CycleSort,
             Action::PickGrouping,
             Action::ToggleGroup,

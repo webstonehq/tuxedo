@@ -540,6 +540,20 @@ impl App {
         self.store.today()
     }
 
+    /// A `YYYY-MM-DD` day as task rows show it: the relative label when
+    /// relative dates are on and it is near, else the configured
+    /// `date_format` (ISO when unset).
+    pub fn display_day(&self, date: &str) -> String {
+        crate::ui::task_row::format_due(
+            date,
+            None,
+            self.today(),
+            self.prefs.relative_dates,
+            self.prefs.date_format.as_deref(),
+        )
+        .unwrap_or_else(|| date.to_string())
+    }
+
     /// The cached wall-clock time (`HH:MM`) rows use to flag timed dues.
     pub fn now_time(&self) -> &str {
         &self.now_time

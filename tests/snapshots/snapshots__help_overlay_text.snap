@@ -6,7 +6,7 @@ expression: buffer_to_text(&buf)
      ┌ tuxedo · help ─────────────────────────────────────────────────────────────────────────┐     
  PROJ│  NAVIGATION                                  VIEW                                      │     
    +w│    j, ↓ / k, ↑       next / previous task      /                 fuzzy search          │     
-   +h│    gg / G            first / last task         fp / fc           filter project/context│     
+   +h│    gg / G            first / last task         fp / fc / fd      filter proj/ctx/due   │     
    +f│    5j / 5k / 5G      count: move 5 / to #5     ff / fs           saved filter pick/save│     
    +h│    Ctrl-d / Ctrl-u   page down / up            S / fg / za       sort / group by / fold│     
    +l│                                                v                 visual / multi-select │     

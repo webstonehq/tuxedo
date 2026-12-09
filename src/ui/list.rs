@@ -20,7 +20,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
-    let filter_label = header::filter_label(&app.filter);
+    let filter_label = header::filter_label(&app.filter, |d| app.display_day(d));
     header::render(
         frame,
         header_area,

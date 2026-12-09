@@ -7,7 +7,7 @@ expression: buffer_to_text(&buf)
  PROJ│  NAVIGATION                                  VIEW                                      │     
    +w│    j / k  (↓ / ↑)    next / previous task      /                 fuzzy search          │     
    +h│    gg / G            first / last task         fp / fc           filter project/context│     
-   +f│    5j / 5k / 5G      count: move 5 / go to #5    ff / fs           saved filter pick/sa│     
+   +f│    5j / 5k / 5G      count: move 5 / to #5     ff / fs           saved filter pick/save│     
    +h│    Ctrl-d / Ctrl-u   page down / up            S                 cycle sort            │     
    +l│                                                v                 visual / multi-select │     
    +p│  EDITING                                       l                 list view             │     

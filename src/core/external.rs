@@ -126,6 +126,14 @@ impl Store {
             };
         }
 
+        // A vetoed batch is dropped, like unparseable lines: keeping it in
+        // staging would re-run the hook and re-flash on every tick.
+        if let Err(e) = self.pre_commit(HookEvent::Create, new_tasks.iter().map(|t| t.raw.as_str()))
+        {
+            let _ = std::fs::remove_file(&staging);
+            return err(e.to_string());
+        }
+
         // Step 3: snapshot for undo, append, persist atomically.
         self.push_history();
         let merged = new_tasks.len();
@@ -165,6 +173,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::core::Store;
+    use crate::core::UndoOutcome;
     use crate::core::test_support::{build_store, test_path};
     use crate::hooks::{HookConfig, HookEvent};
 
@@ -200,6 +209,21 @@ mod tests {
         assert_eq!(store.tasks().len(), 3);
         assert_eq!(store.tasks()[0].raw, "x");
         assert_eq!(store.reconcile(), Reconcile::Unchanged);
+    }
+
+    #[test]
+    fn redo_after_external_edit_reloads_and_clears_redo() {
+        let path = test_path();
+        std::fs::write(&path, "a\nb\n").unwrap();
+        let mut store = Store::open_sync(path.clone(), "a\nb\n".to_string(), "2026-05-06".into());
+        store.delete(0);
+        store.undo();
+        assert_eq!(store.history.redo_len(), 1);
+        std::fs::write(&path, "x\ny\nz\n").unwrap();
+        assert!(matches!(store.redo(), UndoOutcome::Aborted(_)));
+        assert_eq!(store.tasks().len(), 3);
+        assert_eq!(store.history.redo_len(), 0);
+        assert!(matches!(store.redo(), UndoOutcome::Nothing));
     }
 
     #[test]
@@ -274,6 +298,7 @@ mod tests {
         let (mut store, dir, _) = build_store_with_dir("existing\n");
         store.set_hooks(HookConfig {
             after_mutation: Some("/definitely/not/a/tuxedo-hook".into()),
+            ..Default::default()
         });
         std::fs::write(dir.join("inbox.txt"), "one\ntwo\n").unwrap();
 
@@ -312,6 +337,18 @@ mod tests {
         assert_eq!(report.skipped, 0);
         assert_eq!(store.tasks().len(), 2);
         assert!(store.tasks()[1].raw.contains("good line"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_removes_lock_file_afterwards() {
+        let (mut store, dir, _) = build_store_with_dir("a\n");
+        std::fs::write(dir.join("inbox.txt"), "captured\n").unwrap();
+        assert_eq!(store.drain_inbox().merged, 1);
+        assert!(
+            !dir.join(inbox::LOCK_FILENAME).exists(),
+            "drain must not leave a lock file behind",
+        );
     }
 
     #[test]

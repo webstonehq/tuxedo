@@ -21,8 +21,8 @@ use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
 use tuxedo::app::{
-    App, BuilderField, CalendarState, CalendarTarget, Density, DraftOverlay, Mode,
-    PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
+    App, BuilderField, CalendarState, CalendarTarget, Density, DraftOverlay, FilterOrder,
+    FilterSection, Mode, PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
 };
 use tuxedo::config::Config;
 use tuxedo::recurrence::RecUnit;
@@ -244,6 +244,17 @@ fn list_default() {
 }
 
 #[test]
+fn list_terminal_theme() {
+    let mut app = make_app();
+    let idx = tuxedo::theme::all()
+        .iter()
+        .position(|t| t.name == "Terminal")
+        .expect("Terminal theme registered");
+    app.prefs.set_theme_idx(idx);
+    snapshot_app("list_terminal_theme", &app);
+}
+
+#[test]
 fn list_with_search() {
     let mut app = make_app();
     app.set_search("work".to_string());
@@ -290,6 +301,21 @@ fn list_sidebar_empty_hints() {
     app.config_path = Some(scratch_config_path());
     app.prefs.density = Density::Compact;
     snapshot_app("list_sidebar_empty_hints", &app);
+}
+
+#[test]
+fn list_sidebar_alpha_saved_first() {
+    // `filter_order = alpha` + `filter_sections = saved, contexts`: SAVED on
+    // top, CONTEXTS before PROJECTS, names alphabetical rather than by count.
+    let mut app = make_app();
+    app.reload_config(Config {
+        filters: vec![("errands".into(), "@errands".into())],
+        filter_order: Some(FilterOrder::Alpha),
+        filter_sections: FilterSection::parse_list("saved, contexts"),
+        ..Config::default()
+    });
+    app.prefs.density = Density::Compact;
+    snapshot_app("list_sidebar_alpha_saved_first", &app);
 }
 
 #[test]
@@ -441,6 +467,7 @@ fn insert_calendar_for_due() {
             target: CalendarTarget::Due,
             focused: chrono::NaiveDate::from_ymd_opt(2026, 5, 7).expect("static date"),
             anchor: None,
+            bulk: false,
         })));
     snapshot_app("insert_calendar_for_due", &app);
 }

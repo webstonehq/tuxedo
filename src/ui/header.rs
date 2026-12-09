@@ -5,18 +5,26 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::app::Filter;
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 
 /// Build the human-readable filter chip shown in the header. Project,
 /// context, and search combine as AND'd filters, so every active one must
-/// appear in the label. `None` when no filter is active.
+/// appear in the label; several projects (or contexts) are alternatives and
+/// join with `|`. `None` when no filter is active.
 pub fn filter_label(filter: &Filter) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(p) = &filter.project {
-        parts.push(format!("+{p}"));
+    let any_of = |sigil: char, names: &[String]| {
+        names
+            .iter()
+            .map(|n| format!("{sigil}{n}"))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    if !filter.projects.is_empty() {
+        parts.push(any_of('+', &filter.projects));
     }
-    if let Some(c) = &filter.context {
-        parts.push(format!("@{c}"));
+    if !filter.contexts.is_empty() {
+        parts.push(any_of('@', &filter.contexts));
     }
     if !filter.search.is_empty() {
         parts.push(format!("/{}", filter.search));
@@ -41,40 +49,40 @@ pub fn render(frame: &mut Frame, area: Rect, theme: &Theme, props: HeaderProps<'
     // mark used in the empty state and help overlay.
     let mut spans: Vec<Span> = vec![
         Span::raw(" "),
-        Span::styled("▶", Style::default().fg(theme.header_logo())),
-        Span::styled("▮", Style::default().fg(theme.header_logo_knot())),
-        Span::styled("◀", Style::default().fg(theme.header_logo())),
+        Span::styled("▶", Style::default().ink(theme.header_logo())),
+        Span::styled("▮", Style::default().ink(theme.header_logo_knot())),
+        Span::styled("◀", Style::default().ink(theme.header_logo())),
         Span::raw(" "),
     ];
     if let Some(t) = props.title {
         spans.push(Span::styled(
             t.to_string(),
-            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.fg).add_modifier(Modifier::BOLD),
         ));
-        // spans.push(Span::styled("  •  ", Style::default().fg(theme.dim)),);
+        // spans.push(Span::styled("  •  ", Style::default().ink(theme.dim)),);
     }
     spans.extend([
-        // Span::styled(props.file.to_string(), Style::default().fg(theme.dim)),
-        Span::styled("  •  ", Style::default().fg(theme.dim)),
+        // Span::styled(props.file.to_string(), Style::default().ink(theme.dim)),
+        Span::styled("  •  ", Style::default().ink(theme.dim)),
         Span::styled(
             format!("{} tasks", props.count),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ),
-        Span::styled("  •  ", Style::default().fg(theme.dim)),
+        Span::styled("  •  ", Style::default().ink(theme.dim)),
         Span::styled(
             format!("sort:{}", props.sort),
-            Style::default().fg(theme.header_sort()),
+            Style::default().ink(theme.header_sort()),
         ),
     ]);
     if let Some(f) = props.filter {
         spans.push(Span::raw("   "));
         spans.push(Span::styled(
             format!("filter:{}", f),
-            Style::default().fg(theme.context),
+            Style::default().ink(theme.context),
         ));
     }
-    let line = Line::from(spans).style(Style::default().bg(theme.panel));
-    let para = Paragraph::new(line).style(Style::default().bg(theme.panel));
+    let line = Line::from(spans).style(Style::default().bg(theme.panel.color));
+    let para = Paragraph::new(line).style(Style::default().bg(theme.panel.color));
     frame.render_widget(para, area);
 }
 
@@ -84,8 +92,8 @@ mod tests {
 
     fn filter(project: Option<&str>, context: Option<&str>, search: &str) -> Filter {
         Filter {
-            project: project.map(String::from),
-            context: context.map(String::from),
+            projects: project.into_iter().map(String::from).collect(),
+            contexts: context.into_iter().map(String::from).collect(),
             search: search.to_string(),
         }
     }
@@ -125,5 +133,15 @@ mod tests {
             filter_label(&filter(Some("shop"), Some("home"), "milk")),
             Some("+shop @home /milk".to_string())
         );
+    }
+
+    #[test]
+    fn several_projects_and_contexts_all_show() {
+        let f = Filter {
+            projects: vec!["shop".into(), "work".into()],
+            contexts: vec!["home".into(), "pc".into()],
+            search: String::new(),
+        };
+        assert_eq!(filter_label(&f), Some("+shop|+work @home|@pc".to_string()));
     }
 }

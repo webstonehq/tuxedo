@@ -183,6 +183,10 @@ impl Store {
         if to_move.is_empty() {
             return ArchiveOutcome::Nothing;
         }
+        let moving = to_move.iter().map(|t| t.raw.as_str());
+        if let Err(e) = self.pre_commit(crate::hooks::HookEvent::Archive, moving) {
+            return ArchiveOutcome::Error(e);
+        }
         // Read fresh so an external edit to done.txt since startup isn't lost.
         let previous_archive_body = match self.read_archive_body() {
             Ok(b) => b,
@@ -233,6 +237,10 @@ impl Store {
         if archive_idx >= self.archive.tasks.len() {
             return UnarchiveOutcome::OutOfRange;
         }
+        let line = self.archive.tasks[archive_idx].raw.as_str();
+        if let Err(e) = self.pre_commit(crate::hooks::HookEvent::Unarchive, [line]) {
+            return UnarchiveOutcome::Error(e);
+        }
         let mut task = self.archive.tasks[archive_idx].clone();
         if let Err(e) = task.unmark_done() {
             return UnarchiveOutcome::Error(StoreError::Parse(e));
@@ -281,6 +289,10 @@ impl Store {
         }
         if archive_idx >= self.archive.tasks.len() {
             return ArchiveDeleteOutcome::OutOfRange;
+        }
+        let line = self.archive.tasks[archive_idx].raw.as_str();
+        if let Err(e) = self.pre_commit(crate::hooks::HookEvent::Delete, [line]) {
+            return ArchiveDeleteOutcome::Error(e);
         }
         let new_archive: Vec<Task> = self
             .archive
@@ -388,6 +400,7 @@ mod tests {
         let mut store = build_store("x 2026-05-05 2026-05-01 done\n");
         store.set_hooks(HookConfig {
             after_mutation: Some("/definitely/not/a/tuxedo-hook".into()),
+            ..Default::default()
         });
 
         assert!(matches!(
@@ -411,6 +424,7 @@ mod tests {
         let mut store = Store::open_sync(todo_path.clone(), "".into(), "2026-05-06".into());
         store.set_hooks(HookConfig {
             after_mutation: Some(generic.clone()),
+            ..Default::default()
         });
         assert!(matches!(store.unarchive(0), UnarchiveOutcome::Unarchived));
         let report = store.run_pending_hook().expect("unarchive report").report;
@@ -422,6 +436,7 @@ mod tests {
         let mut store = Store::open_sync(todo_path, "".into(), "2026-05-06".into());
         store.set_hooks(HookConfig {
             after_mutation: Some("/definitely/not/a/generic-hook".into()),
+            ..Default::default()
         });
         assert!(matches!(
             store.archive_delete(0),
@@ -650,6 +665,52 @@ mod tests {
         assert!(matches!(store.undo(), UndoOutcome::DoneChanged));
         assert_eq!(read(&dir, "done.txt"), edited);
         assert_eq!(read(&dir, "todo.txt"), "open\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redo_after_undo_of_archive_moves_tasks_back_into_done() {
+        let todo = "open\nx 2026-05-05 2026-05-01 finished\n";
+        let (mut store, dir) = store_with_done("redo-archive", todo, OLD_DONE);
+        store.archive_completed();
+        let archived_done = read(&dir, "done.txt");
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(read(&dir, "todo.txt"), "open\n");
+        assert_eq!(read(&dir, "done.txt"), archived_done);
+        assert_eq!(store.archive.len(), 2);
+        // And it undoes again cleanly.
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(read(&dir, "todo.txt"), todo);
+        assert_eq!(read(&dir, "done.txt"), OLD_DONE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redo_after_undo_of_unarchive_takes_the_task_out_of_done_again() {
+        let done = format!("{OLD_DONE}x 2026-05-05 2026-05-01 finished\n");
+        let (mut store, dir) = store_with_done("redo-unarchive", "open\n", &done);
+        assert!(matches!(store.unarchive(1), UnarchiveOutcome::Unarchived));
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(read(&dir, "done.txt"), OLD_DONE);
+        assert_eq!(store.tasks().len(), 2);
+        assert_eq!(store.archive.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redo_of_archive_leaves_an_externally_edited_done_alone() {
+        let todo = "open\nx 2026-05-05 2026-05-01 finished\n";
+        let (mut store, dir) = store_with_done("redo-external", todo, OLD_DONE);
+        store.archive_completed();
+        store.undo();
+        let edited = format!("{OLD_DONE}x 2026-05-06 2026-05-06 synced in\n");
+        std::fs::write(dir.join("done.txt"), &edited).unwrap();
+        assert!(matches!(store.redo(), UndoOutcome::DoneChanged));
+        assert_eq!(read(&dir, "done.txt"), edited);
+        assert_eq!(read(&dir, "todo.txt"), todo);
+        assert_eq!(store.history.redo_len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

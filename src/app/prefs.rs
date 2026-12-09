@@ -51,6 +51,9 @@ pub struct Prefs {
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
     /// `Config::recurrence_builder`.
     pub recurrence_builder: bool,
+    /// Whether the TUI captures the mouse. Config-only (no in-app toggle);
+    /// see `Config::mouse`.
+    pub mouse: bool,
     /// Priority letters the `p` key and the dialog's priority chooser cycle
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
@@ -86,6 +89,7 @@ impl Prefs {
             include_in_autocomplete: cfg.include_in_autocomplete,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
+            mouse: cfg.mouse.unwrap_or(true),
             priority_presets: if cfg.priorities.is_empty() {
                 DEFAULT_PRIORITIES.to_vec()
             } else {

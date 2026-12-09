@@ -101,6 +101,11 @@ pub struct Config {
     /// dialog a single plain text field — `rec:` is typed by hand. Defaults
     /// to `true`. Serialized as `recurrence_builder = false`.
     pub recurrence_builder: Option<bool>,
+    /// Whether the TUI captures the mouse (click to select, wheel to
+    /// scroll, click filters). `false` leaves the terminal's native
+    /// clicking and text selection alone. Defaults to `true`. Serialized as
+    /// `mouse = false`.
+    pub mouse: Option<bool>,
     /// Priority letters the `p` key cycles through, in order. Parsed as a
     /// comma-separated list of single A-Z letters, uppercased, duplicates
     /// dropped so the cycle position stays unambiguous. Empty means unset;
@@ -239,6 +244,7 @@ fn parse(s: &str) -> Config {
             "priorities" => c.priorities = parse_priorities(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
+            "mouse" => c.mouse = parse_bool(v),
             "include_in_autocomplete" => {
                 c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
             }
@@ -331,6 +337,9 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.recurrence_builder {
         let _ = writeln!(out, "recurrence_builder = {v}");
+    }
+    if let Some(v) = c.mouse {
+        let _ = writeln!(out, "mouse = {v}");
     }
     match &c.include_in_autocomplete {
         None => {}
@@ -430,6 +439,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mouse_key_parses_and_defaults_to_capture_on() {
+        assert_eq!(parse("mouse = false\n").mouse, Some(false));
+        assert_eq!(parse("").mouse, None);
+        assert!(crate::app::Prefs::from_config(Config::default()).mouse);
+        assert!(!crate::app::Prefs::from_config(parse("mouse = false\n")).mouse);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
@@ -461,6 +478,7 @@ mod tests {
             ])),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
         };
 
@@ -721,6 +739,7 @@ mod tests {
             include_in_autocomplete: Some(ArchiveAutocomplete::All),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
         };
         written.save_to(&path).expect("save should succeed");

@@ -149,9 +149,35 @@ impl App {
         self.visible_cache = idxs;
     }
 
-    fn rebuild_archive_cache(&mut self) {
+    /// Indices of the active view's tasks passing `user_filter` (unsorted):
+    /// [`App::list_matches`] in List view, done.txt in Archive view.
+    pub(super) fn view_matches(&self, user_filter: &Filter) -> Vec<usize> {
+        match self.view {
+            View::List => self.list_matches(user_filter, &blocked_flags(self.store.tasks())),
+            View::Archive => self.archive_matches(user_filter),
+        }
+    }
+
+    /// Archived tasks passing `user_filter`. The archive has its own filter
+    /// (see `set_view`): project/context lists, due date and search narrow
+    /// done.txt the same way they narrow the list.
+    fn archive_matches(&self, user_filter: &Filter) -> Vec<usize> {
         let archive = self.store.archive().tasks();
-        let mut idxs: Vec<usize> = (0..archive.len()).collect();
+        let needle = (!user_filter.search.is_empty()).then(|| {
+            filter::resolve_needle(
+                &user_filter.search,
+                self.store.today(),
+                self.prefs.search_mode,
+            )
+        });
+        (0..archive.len())
+            .filter(|&i| filter::passes_user_filter(&archive[i], user_filter, needle.as_ref()))
+            .collect()
+    }
+
+    fn rebuild_archive_cache(&mut self) {
+        let mut idxs = self.archive_matches(&self.filter);
+        let archive = self.store.archive().tasks();
         idxs.sort_by(|&a, &b| {
             archive[b]
                 .done_date
@@ -319,7 +345,7 @@ impl App {
 /// Per-task blocked flag, indexed like `tasks`. Topydo convention: a task with
 /// `id:X` is blocked while any undone task carries `p:X`. Tasks in a `p:`
 /// cycle block each other, so they all stay blocked until one is completed.
-pub(super) fn blocked_flags(tasks: &[Task]) -> Vec<bool> {
+fn blocked_flags(tasks: &[Task]) -> Vec<bool> {
     let waited_on: HashSet<&str> = tasks
         .iter()
         .filter(|t| !t.done)

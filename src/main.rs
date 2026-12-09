@@ -1104,6 +1104,8 @@ fn handle_pick(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('j') | KeyCode::Down => app.pick_step(true),
         KeyCode::Char('k') | KeyCode::Up => app.pick_step(false),
+        // Renaming rewrites todo.txt; done.txt stays read-only.
+        KeyCode::Char('r') if app.view() == View::Archive => app.flash("read-only in archive"),
         KeyCode::Char('J') if app.mode == Mode::PickDueDate => app.pick_due_jump(true),
         KeyCode::Char('K') if app.mode == Mode::PickDueDate => app.pick_due_jump(false),
         KeyCode::Char('r') => match app.mode {
@@ -1266,6 +1268,7 @@ fn apply_action(app: &mut App, action: Action) {
     // Archive view is read-only with two exceptions: `x` un-archives the
     // row at the cursor, `dd` permanently removes it from done.txt. Other
     // mutating actions flash a hint and abort. Navigation, view-switch,
+    // `/` search, `fp`/`fc`/`fd` pickers (over done.txt's own tasks),
     // theme/density/layout toggles, and overlays (help/settings) fall
     // through to the normal handler below.
     if app.view() == View::Archive {
@@ -1291,12 +1294,8 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::MoveTaskUp
             | Action::ToggleVisual
             | Action::ToggleSelected
-            | Action::BeginSearch
             | Action::BeginPromptProject
             | Action::BeginPromptContext
-            | Action::PickProject
-            | Action::PickContext
-            | Action::PickDueDate
             | Action::PickSavedFilter
             | Action::SaveCurrentFilter
             | Action::CycleSort
@@ -1646,7 +1645,7 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use tuxedo::app::{Density, Sort};
+    use tuxedo::app::{Density, GroupKey, Sort};
     use tuxedo::config::Config;
 
     fn key(c: char) -> KeyEvent {
@@ -2701,6 +2700,135 @@ mod tests {
         apply_action(&mut app, Action::MoveTaskDown);
         assert_eq!(app.flash_active(), Some("read-only in archive"));
         assert!(app.archive().tasks()[0].done);
+    }
+
+    const ARCHIVE_TAGGED: &str = "x 2026-05-03 2026-04-01 ship +release @laptop\n\
+                                  x 2026-05-02 2026-04-01 plant +garden @home\n\
+                                  x 2026-05-01 2026-04-01 tag +release @phone\n";
+
+    fn archive_bodies(app: &App) -> Vec<String> {
+        app.visible_indices()
+            .iter()
+            .map(|&i| app.archive().tasks()[i].raw.clone())
+            .collect()
+    }
+
+    #[test]
+    fn archive_project_picker_cycles_done_txt_projects() {
+        let mut app = build_app_with_archive("live +work @desk\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickProject);
+        assert_eq!(app.mode, Mode::PickProject);
+        // Seeded from the cursor row (newest first), never from todo.txt.
+        assert_eq!(app.filter().projects, ["release"]);
+        let mut seen = app.filter().projects.clone();
+        for _ in 0..2 {
+            app.pick_step(true);
+            seen.extend(app.filter().projects.clone());
+        }
+        assert_eq!(seen, ["release", "garden", "release"]);
+        assert!(!seen.iter().any(|p| p == "work"));
+        // `space` pins a value, so either project shows.
+        app.pick_toggle();
+        app.pick_step(true);
+        assert_eq!(app.filter().projects, ["release", "garden"]);
+        assert_eq!(archive_bodies(&app).len(), 3);
+    }
+
+    #[test]
+    fn archive_due_picker_walks_done_txt_due_dates() {
+        let archive = "x 2026-05-03 2026-04-01 ship +release due:2026-05-02T09:00\n\
+                       x 2026-05-02 2026-04-01 plant +garden due:2026-04-20\n\
+                       x 2026-05-01 2026-04-01 tag +release\n";
+        let mut app = build_app_with_archive("live due:2026-04-25\n", Some(archive));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickDueDate);
+        assert_eq!(app.mode, Mode::PickDueDate);
+        // Seeded from the cursor row's timed due, matched by its date part.
+        assert_eq!(app.filter().due.as_deref(), Some("2026-05-02"));
+        assert_eq!(
+            archive_bodies(&app),
+            ["x 2026-05-03 2026-04-01 ship +release due:2026-05-02T09:00"]
+        );
+        // `K` skips todo.txt's 2026-04-25: only done.txt dates count here.
+        handle_pick(&mut app, key('K'));
+        assert_eq!(app.filter().due.as_deref(), Some("2026-04-20"));
+        app.pick_accept();
+        // The archive's due filter stays with the archive.
+        app.set_view(View::List);
+        assert_eq!(app.filter().due, None);
+        assert_eq!(app.visible_indices().len(), 1);
+        app.set_view(View::Archive);
+        assert_eq!(app.filter().due.as_deref(), Some("2026-04-20"));
+    }
+
+    #[test]
+    fn archive_context_picker_filters_rows_keeping_date_groups() {
+        let mut app = build_app_with_archive("live @desk\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickContext);
+        assert_eq!(app.filter().contexts, ["laptop"]);
+        assert_eq!(
+            archive_bodies(&app),
+            ["x 2026-05-03 2026-04-01 ship +release @laptop"]
+        );
+        app.pick_cancel();
+        app.set_project_filter(Some("release".into()));
+        assert_eq!(
+            archive_bodies(&app),
+            [
+                "x 2026-05-03 2026-04-01 ship +release @laptop",
+                "x 2026-05-01 2026-04-01 tag +release @phone",
+            ]
+        );
+        assert_eq!(
+            app.visible_groups(),
+            [
+                GroupKey::ArchiveDate("2026-05-03".into()),
+                GroupKey::ArchiveDate("2026-05-01".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn archive_search_filters_archived_rows() {
+        let mut app = build_app_with_archive("a\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::BeginSearch);
+        assert_eq!(app.mode, Mode::Search);
+        app.set_search("plant".into());
+        assert_eq!(
+            archive_bodies(&app),
+            ["x 2026-05-02 2026-04-01 plant +garden @home"]
+        );
+    }
+
+    #[test]
+    fn archive_and_list_filters_are_independent() {
+        let mut app = build_app_with_archive("a +work\nb +home\n", Some(ARCHIVE_TAGGED));
+        app.set_project_filter(Some("work".into()));
+        app.set_view(View::Archive);
+        assert!(
+            app.filter().projects.is_empty(),
+            "list filter leaked into archive"
+        );
+        app.set_project_filter(Some("garden".into()));
+        app.set_view(View::List);
+        assert_eq!(app.filter().projects, ["work"]);
+        assert_eq!(app.visible_indices().len(), 1);
+        app.set_view(View::Archive);
+        assert_eq!(app.filter().projects, ["garden"]);
+        assert_eq!(app.visible_indices().len(), 1);
+    }
+
+    #[test]
+    fn archive_picker_rename_is_read_only() {
+        let mut app = build_app_with_archive("a\n", Some(ARCHIVE_TAGGED));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::PickProject);
+        handle_pick(&mut app, key('r'));
+        assert_eq!(app.mode, Mode::PickProject);
+        assert_eq!(app.flash_active(), Some("read-only in archive"));
     }
 
     #[test]

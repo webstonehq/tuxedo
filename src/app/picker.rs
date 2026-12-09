@@ -1,7 +1,5 @@
 use super::App;
 use super::types::{Filter, Mode};
-use super::visibility::blocked_flags;
-use crate::core::filter::unique_values;
 use crate::todo::Task;
 use chrono::NaiveDate;
 
@@ -52,7 +50,7 @@ impl App {
     }
 
     fn enter_pick(&mut self, dim: PickDim, mode: Mode) {
-        let all = unique_values(self.store.tasks(), self.prefs.filter_order, dim.tags());
+        let all = self.view_tag_values(dim.tags());
         if all.is_empty() {
             self.flash(match dim {
                 PickDim::Project => "no projects",
@@ -65,7 +63,7 @@ impl App {
             first.clone()
         } else {
             self.cur_abs()
-                .and_then(|i| dim.tags()(&self.store.tasks()[i]).first().cloned())
+                .and_then(|i| dim.tags()(&self.view_tasks()[i]).first().cloned())
                 .filter(|p| all.contains(p))
                 .unwrap_or_else(|| all[0].clone())
         };
@@ -121,11 +119,11 @@ impl App {
     /// date (the date part of a timed `due:`), else the active due filter,
     /// else today. Inside the picker `j`/`k` step one calendar day and
     /// `J`/`K` jump to the nearest date that would show tasks under the
-    /// other active filters.
+    /// other active filters. Works on done.txt in the archive view.
     pub fn enter_pick_due(&mut self) {
         let seed = self
-            .cur_abs()
-            .and_then(|i| self.store.tasks()[i].due.clone())
+            .cur_task()
+            .and_then(|t| t.due.clone())
             .filter(|d| parse_iso(d).is_some())
             .or_else(|| self.filter.due.clone())
             .unwrap_or_else(|| self.store.today().to_string());
@@ -144,10 +142,9 @@ impl App {
             due: None,
             ..self.filter.clone()
         };
-        let tasks = self.store.tasks();
-        let blocked = blocked_flags(tasks);
+        let tasks = self.view_tasks();
         let target = self
-            .list_matches(&others, &blocked)
+            .view_matches(&others)
             .into_iter()
             .filter_map(|i| tasks[i].due.as_deref())
             .filter(|d| parse_iso(d).is_some())
@@ -261,7 +258,7 @@ impl App {
     /// Step through projects/contexts within picker mode.
     pub fn pick_step(&mut self, forward: bool) {
         if let Some(dim) = PickDim::of(self.mode) {
-            let all = unique_values(self.store.tasks(), self.prefs.filter_order, dim.tags());
+            let all = self.view_tag_values(dim.tags());
             if all.is_empty() {
                 return;
             }
@@ -303,7 +300,7 @@ impl App {
     /// `+work  (1/7)` for the previewed value, plus `· N selected` once
     /// more than one value filters the list.
     fn flash_pick(&mut self, dim: PickDim) {
-        let all = unique_values(self.store.tasks(), self.prefs.filter_order, dim.tags());
+        let all = self.view_tag_values(dim.tags());
         let Some(cur) = self.pick_current.clone() else {
             return;
         };
@@ -322,6 +319,14 @@ impl App {
             let name = f.name.clone();
             self.flash(format!("{}  ({}/{})", name, self.saved_pick_idx + 1, len));
         }
+    }
+
+    /// Project or context names of the active view, in sidebar order.
+    fn view_tag_values(&self, pick: fn(&Task) -> &Vec<String>) -> Vec<String> {
+        self.view_tag_counts(pick)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
     }
 }
 

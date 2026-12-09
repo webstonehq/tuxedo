@@ -22,6 +22,8 @@ pub struct RowOpts<'a> {
     pub hidden_keys: &'a [String],
     /// True when an undone task carries a `p:` pointing at this task's `id:`.
     pub blocked: bool,
+    /// Render `due:`/`t:` dates as relative labels (see `relative_date_label`).
+    pub relative_dates: bool,
 }
 
 pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<'a> {
@@ -165,9 +167,19 @@ fn push_token_spans<'a>(
         return;
     }
     if let Some(rest) = token.strip_prefix("due:") {
+        let style = due_token_style(task.done, rest, opts.today, theme);
+        match relative_token(opts, rest) {
+            Some(label) => spans.push(Span::styled(format!("due:{label}"), style)),
+            None => spans.push(Span::styled(token, style)),
+        }
+        return;
+    }
+    if let Some(rest) = token.strip_prefix("t:")
+        && let Some(label) = relative_token(opts, rest)
+    {
         spans.push(Span::styled(
-            token,
-            due_token_style(task.done, rest, opts.today, theme),
+            format!("t:{label}"),
+            Style::default().fg(theme.dim),
         ));
         return;
     }
@@ -368,6 +380,37 @@ pub fn due_label(due: &str, today: &str) -> String {
     due.to_string()
 }
 
+/// Relative label for a `YYYY-MM-DD` date when `opts.relative_dates` is on.
+fn relative_token(opts: RowOpts<'_>, date: &str) -> Option<String> {
+    if opts.relative_dates {
+        relative_date_label(date, opts.today)
+    } else {
+        None
+    }
+}
+
+/// Days either side of today that get a relative label; dates further out
+/// keep their absolute form so long-range plans stay unambiguous.
+const RELATIVE_WINDOW_DAYS: i64 = 14;
+
+/// Human label for `date` relative to `today` (both `YYYY-MM-DD`):
+/// `today`, `tomorrow`, `yesterday`, `in Nd`, `Nd ago`. `None` when either
+/// date is malformed or `date` is more than two weeks away.
+pub fn relative_date_label(date: &str, today: &str) -> Option<String> {
+    if date.len() != 10 || today.len() != 10 {
+        return None;
+    }
+    let d = day_diff(date, today)?;
+    Some(match d {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        2..=RELATIVE_WINDOW_DAYS => format!("in {d}d"),
+        _ if (-RELATIVE_WINDOW_DAYS..=-2).contains(&d) => format!("{}d ago", -d),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -393,6 +436,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
         };
         // Build must not panic; we don't assert on the rendered spans.
         let _ = build_line(&task, opts, &MUTED);
@@ -415,6 +459,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let highlight_bg = MUTED.matched;
@@ -444,6 +489,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: hidden,
             blocked: false,
+            relative_dates: false,
         };
         let line = build_line(&task, opts, &MUTED);
         line.spans
@@ -512,6 +558,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -544,6 +591,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: false,
+            relative_dates: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -582,11 +630,77 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             blocked: true,
+            relative_dates: false,
         };
         let line = build_line(&task, opts, &MUTED);
         assert!(
             line.style.add_modifier.contains(Modifier::DIM),
             "blocked row line style must carry DIM"
+        );
+    }
+
+    #[test]
+    fn relative_date_label_boundaries() {
+        let today = "2026-05-06";
+        let l = |d| relative_date_label(d, today);
+        assert_eq!(l("2026-05-06").as_deref(), Some("today"));
+        assert_eq!(l("2026-05-07").as_deref(), Some("tomorrow"));
+        assert_eq!(l("2026-05-05").as_deref(), Some("yesterday"));
+        assert_eq!(l("2026-05-08").as_deref(), Some("in 2d"));
+        assert_eq!(l("2026-05-20").as_deref(), Some("in 14d"));
+        assert_eq!(l("2026-05-21"), None);
+        assert_eq!(l("2026-05-04").as_deref(), Some("2d ago"));
+        assert_eq!(l("2026-04-22").as_deref(), Some("14d ago"));
+        assert_eq!(l("2026-04-21"), None);
+        // Month/year rollover uses calendar days.
+        assert_eq!(
+            relative_date_label("2027-01-01", "2026-12-31").as_deref(),
+            Some("tomorrow")
+        );
+        assert_eq!(l("2026-02-30"), None);
+        assert_eq!(l("soon"), None);
+    }
+
+    fn rendered(raw: &str, relative_dates: bool) -> String {
+        let task = parse_line(raw).unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            relative_dates,
+            ..RowOpts::default()
+        };
+        build_line(&task, opts, &MUTED)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn relative_dates_render_only_when_enabled() {
+        let raw = "Pay rent due:2026-05-07 t:2026-05-04 due:2027-01-01";
+        let off = rendered(raw, false);
+        assert!(off.ends_with("Pay rent due:2026-05-07 t:2026-05-04 due:2027-01-01"));
+        let on = rendered(raw, true);
+        assert!(on.ends_with("Pay rent due:tomorrow t:2d ago due:2027-01-01"));
+    }
+
+    #[test]
+    fn relative_due_keeps_due_color() {
+        let task = parse_line("Pay rent due:2026-05-06").unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            relative_dates: true,
+            ..RowOpts::default()
+        };
+        let line = build_line(&task, opts, &MUTED);
+        let span = line
+            .spans
+            .iter()
+            .find(|s| s.content == "due:today")
+            .unwrap();
+        assert_eq!(
+            span.style,
+            due_token_style(false, "2026-05-06", "2026-05-06", &MUTED)
         );
     }
 }

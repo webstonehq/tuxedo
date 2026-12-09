@@ -1016,6 +1016,7 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char('H') => apply_action(app, Action::ToggleShowDone),
         KeyCode::Char('F') => apply_action(app, Action::ToggleShowFuture),
         KeyCode::Char('B') => apply_action(app, Action::ToggleShowBlocked),
+        KeyCode::Char('R') => apply_action(app, Action::ToggleRelativeDates),
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
         KeyCode::Char('f') => app.chord.arm('f'),
         KeyCode::Char('g') if app.chord.consume('f') => app.enter_pick_grouping(),
@@ -1415,6 +1416,10 @@ fn apply_action(app: &mut App, action: Action) {
         Action::CycleDensity => app.cycle_density(),
         Action::ToggleLineNum => {
             app.prefs.toggle_line_num();
+            app.save_prefs();
+        }
+        Action::ToggleRelativeDates => {
+            app.prefs.toggle_relative_dates();
             app.save_prefs();
         }
         Action::ToggleShowDone => {

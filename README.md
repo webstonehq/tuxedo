@@ -351,6 +351,7 @@ toggle_right_pane = "]"
 open_theme_picker = "T"
 cycle_density     = "D"
 toggle_line_num   = "L"
+toggle_relative_dates = "R"
 # cycle_theme has no default — bind a key to cycle themes without the picker:
 # cycle_theme = "Ctrl-t"
 
@@ -503,6 +504,7 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | `T` | open theme picker |
 | `D` | cycle density: compact → comfortable → cozy |
 | `L` | toggle line numbers |
+| `R` | toggle relative dates (`due:tomorrow`, `t:3d ago`) |
 
 ### System
 
@@ -878,6 +880,19 @@ show_blocked = false
 ```
 
 `B` toggles the setting in-app and writes it back to `config.toml`.
+
+### Relative dates
+
+Show `due:` and `t:` dates as relative labels in the list and detail pane:
+`today`, `tomorrow`, `yesterday`, `in 5d`, `3d ago`. Dates more than two
+weeks away keep their absolute form. Display only: the todo file and the
+edit dialog keep the raw `YYYY-MM-DD` text.
+
+```toml
+relative_dates = true
+```
+
+`R` toggles the setting in-app and writes it back to `config.toml`.
 
 ## Development
 

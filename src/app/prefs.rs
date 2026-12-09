@@ -40,6 +40,8 @@ pub struct Prefs {
     pub show_done: bool,
     pub show_future: bool,
     pub show_blocked: bool,
+    /// Show `due:`/`t:` dates as relative labels. Display only.
+    pub relative_dates: bool,
     /// Metadata keys whose `key:value` tokens are hidden from task rows.
     /// Config-only (no in-app toggle); see `Config::hidden_keys`.
     pub hidden_keys: Vec<String>,
@@ -88,6 +90,7 @@ impl Prefs {
             show_done: cfg.show_done.unwrap_or(false),
             show_future: cfg.show_future.unwrap_or(false),
             show_blocked: cfg.show_blocked.unwrap_or(true),
+            relative_dates: cfg.relative_dates.unwrap_or(false),
             hidden_keys: cfg.hidden_keys,
             include_in_autocomplete: cfg.include_in_autocomplete,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
@@ -169,6 +172,10 @@ impl Prefs {
         self.show_blocked = !self.show_blocked;
     }
 
+    pub fn toggle_relative_dates(&mut self) {
+        self.relative_dates = !self.relative_dates;
+    }
+
     pub fn cycle_week_start(&mut self) -> String {
         self.week_start = match self.week_start {
             WeekStart::Sunday => WeekStart::Monday,
@@ -193,6 +200,7 @@ impl Prefs {
         cfg.show_done = Some(self.show_done);
         cfg.show_future = Some(self.show_future);
         cfg.show_blocked = Some(self.show_blocked);
+        cfg.relative_dates = Some(self.relative_dates);
         cfg.hidden_keys = self.hidden_keys.clone();
         cfg.week_start = Some(self.week_start);
         cfg.save_to(path)
@@ -240,5 +248,19 @@ mod tests {
             Prefs::from_config(cfg).priority_presets,
             vec!['A', 'B', 'C']
         );
+    }
+
+    #[test]
+    fn relative_dates_default_off_and_toggle_persists() {
+        let mut p = Prefs::from_config(Config::default());
+        assert!(!p.relative_dates);
+        p.toggle_relative_dates();
+        let path =
+            std::env::temp_dir().join(format!("tuxedo-relative-dates-{}.toml", std::process::id()));
+        p.save_to(&path).expect("save prefs");
+        let loaded = Config::load_from(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.relative_dates, Some(true));
+        assert!(Prefs::from_config(loaded).relative_dates);
     }
 }

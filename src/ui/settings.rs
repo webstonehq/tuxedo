@@ -80,6 +80,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             "  show blocked in list",
             Some(format!("{}  (B to toggle)", on(app.prefs.show_blocked))),
         ),
+        (
+            "  relative dates",
+            Some(format!("{}  (R to toggle)", on(app.prefs.relative_dates))),
+        ),
         ("", Some("".into())),
         ("BEHAVIOR", None),
         (

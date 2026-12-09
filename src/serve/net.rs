@@ -29,7 +29,7 @@ pub fn discover_lan_ip() -> IpAddr {
 /// entropy. Used as a path-prefix gate on the protected serve routes.
 pub fn generate_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|e| io::Error::other(format!("getrandom: {e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(format!("getrandom: {e}")))?;
     let mut out = String::with_capacity(64);
     for b in bytes {
         out.push(hex_nibble(b >> 4));

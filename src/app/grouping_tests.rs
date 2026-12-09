@@ -90,11 +90,11 @@ fn grouping_picker_applies_persists_and_cancels() {
     assert_eq!(app.mode, Mode::Normal);
 
     app.enter_pick_grouping();
-    app.pick_grouping_step(false); // auto -> due (wraps)
+    app.pick_grouping_step(false); // auto -> status (wraps)
     app.pick_grouping_accept();
-    assert_eq!(app.prefs.group_by, GroupBy::Due);
+    assert_eq!(app.prefs.group_by, GroupBy::Status);
     let saved = crate::config::Config::load_from(app.config_path.as_ref().unwrap());
-    assert_eq!(saved.group_by, Some(GroupBy::Due));
+    assert_eq!(saved.group_by, Some(GroupBy::Status));
 }
 
 #[test]

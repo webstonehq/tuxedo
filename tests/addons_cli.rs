@@ -220,3 +220,49 @@ fn builtin_actions_are_case_insensitive() {
     assert!(stdout(&out).contains("builtin task"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tuxedo_commands_are_never_shadowed_by_addons() {
+    let dir = sandbox();
+    let actions = dir.join("actions");
+    for name in ["help", "listaddons", "command"] {
+        script(&actions.join(name), "echo hijacked; exit 9", true);
+    }
+    let out = run(&dir, &actions, &["listaddons"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stdout(&out), "command\nhelp\nlistaddons\n");
+    let out = run(&dir, &actions, &["help"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stdout(&out).contains("usage: tuxedo"), "{}", stdout(&out));
+    let out = run(&dir, &actions, &["command", "ls"]);
+    assert!(stdout(&out).contains("builtin task"), "{}", stdout(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn addon_follows_search_up_and_color_flags_before_it() {
+    let dir = sandbox();
+    let actions = dir.join("actions");
+    std::fs::write(dir.join("todo.txt"), "ancestor task\n").expect("seed ancestor");
+    script(
+        &actions.join("where"),
+        r#"echo "dir=$TODO_DIR"
+echo "file=$TODO_FILE"
+"$TODO_FULL_SH" ls"#,
+        true,
+    );
+    let out = run(&dir, &actions, &["--search-up", "-p", "where"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {:?}", out.stderr);
+    let text = stdout(&out);
+    let name = dir.file_name().expect("sandbox name").to_string_lossy();
+    assert!(text.contains(&format!("{name}/todo.txt\n")), "{text}");
+    // `TODO_DIR` agrees with the ancestor `TODO_FILE`.
+    assert!(text.contains(&format!("{name}\nfile=")), "{text}");
+    assert!(text.contains("ancestor task"), "{text}");
+    // Without it, `$TODO_DIR` decides as before.
+    let out = run(&dir, &actions, &["-c", "where"]);
+    let text = stdout(&out);
+    assert!(text.contains("todo/todo.txt\n"), "{text}");
+    assert!(text.contains("builtin task"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -121,18 +121,20 @@ pub fn list() -> Option<Vec<String>> {
 }
 
 /// Run add-on `exe` as `exe <action> [args...]` with the todo.sh environment,
-/// returning its exit code.
-pub fn run(exe: &Path, action: &str, args: &[String], force: bool) -> Result<i32> {
-    let todo = crate::cli::resolve_path(None).context("resolving todo file")?;
-    let done = crate::cli::done_path(&todo);
-    let todo_dir = std::env::var_os("TODO_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            todo.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
+/// returning its exit code. `TODO_FILE` / `DONE_FILE` follow the built-in
+/// commands' resolution (`./todo.txt`, or with `search_up` the nearest
+/// ancestor `todo.txt`, then `$TODO_FILE` / `$TODO_DIR` / `$DONE_FILE`).
+pub fn run(exe: &Path, action: &str, args: &[String], force: bool, search_up: bool) -> Result<i32> {
+    let crate::cli::Resolved { todo, done } =
+        crate::cli::resolve_path(None, search_up).context("resolving todo file")?;
+    // The directory of the file actually resolved, so `TODO_DIR` and
+    // `TODO_FILE` agree even when `./todo.txt` or `--search-up` won over
+    // `$TODO_DIR`.
+    let todo_dir = todo
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     let self_exe: OsString = std::env::current_exe()
         .map(PathBuf::into_os_string)
         .unwrap_or_else(|_| "tuxedo".into());

@@ -18,6 +18,8 @@ pub enum StoreError {
     Parse(ParseError),
     /// A `+project` / `@context` mutation was rejected.
     Tag(TagError),
+    /// The `before_mutation` hook vetoed the change; carries its reason.
+    Vetoed(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -27,6 +29,7 @@ impl std::fmt::Display for StoreError {
             StoreError::ArchiveIo(e) => write!(f, "done.txt: {e}"),
             StoreError::Parse(e) => write!(f, "{e}"),
             StoreError::Tag(e) => write!(f, "{e}"),
+            StoreError::Vetoed(reason) => write!(f, "blocked by hook: {reason}"),
         }
     }
 }
@@ -45,15 +48,19 @@ pub enum Reconcile {
     ReadError,
 }
 
+/// `parents` counts tasks completed by `complete_parent_with_subtasks`
+/// because the completed task was their last open subtask.
 #[derive(Debug)]
 pub enum CompleteOutcome {
     Completed {
         abs: usize,
+        parents: usize,
     },
     /// Completed a recurring task; the successor was inserted at `next`.
     CompletedSpawned {
         abs: usize,
         next: usize,
+        parents: usize,
     },
     Uncompleted {
         abs: usize,
@@ -65,9 +72,15 @@ pub enum CompleteOutcome {
 
 #[derive(Debug)]
 pub enum PriorityOutcome {
-    Changed { abs: usize, priority: Option<char> },
+    Changed {
+        abs: usize,
+        priority: Option<char>,
+    },
     Aborted(Reconcile),
     OutOfRange,
+    /// The task is completed; its priority lives in a `pri:` tag until it is
+    /// reactivated, so it can't be changed.
+    TaskDone,
     Error(StoreError),
 }
 
@@ -95,6 +108,22 @@ pub enum DeleteOutcome {
 pub enum AddOutcome {
     Added { abs: usize },
     Empty,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
+/// Result of [`Store::add_subtask`](super::Store::add_subtask).
+#[derive(Debug)]
+pub enum SubtaskOutcome {
+    /// The child was appended at `abs` carrying `p:<id>`. `assigned` is true
+    /// when this call also gave the parent its `id:`.
+    Added {
+        abs: usize,
+        id: String,
+        assigned: bool,
+    },
+    Empty,
+    OutOfRange,
     Aborted(Reconcile),
     Error(StoreError),
 }
@@ -144,7 +173,13 @@ pub enum RenameOutcome {
 
 #[derive(Debug)]
 pub enum BulkCompleteOutcome {
-    Done { completed: usize, spawned: usize },
+    /// `parents`: tasks completed by `complete_parent_with_subtasks` because
+    /// their last open subtask was among the completed ones.
+    Done {
+        completed: usize,
+        spawned: usize,
+        parents: usize,
+    },
     NothingToComplete,
     Aborted(Reconcile),
     Error(StoreError),
@@ -154,6 +189,21 @@ pub enum BulkCompleteOutcome {
 pub enum BulkDeleteOutcome {
     Done { deleted: usize },
     Nothing,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
+/// Result of [`Store::update_many`](super::Store::update_many).
+#[derive(Debug)]
+pub enum BulkUpdateOutcome {
+    /// `changed` tasks were rewritten, as one undo step.
+    Done {
+        changed: usize,
+    },
+    /// Every task already had the requested state; nothing was written.
+    Unchanged,
+    /// The edit was rejected (e.g. an invalid tag name); nothing was written.
+    InvalidName,
     Aborted(Reconcile),
     Error(StoreError),
 }

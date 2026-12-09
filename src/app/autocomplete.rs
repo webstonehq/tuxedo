@@ -7,6 +7,19 @@ use crate::todo::{self, Task};
 pub enum TokenKind {
     Project,
     Context,
+    /// `status:` board column.
+    Status,
+}
+
+impl TokenKind {
+    /// The text that opens a token of this kind.
+    pub fn sigil(self) -> &'static str {
+        match self {
+            TokenKind::Project => "+",
+            TokenKind::Context => "@",
+            TokenKind::Status => "status:",
+        }
+    }
 }
 
 /// The `+project` / `@context` token currently under the input cursor, if any.
@@ -51,13 +64,34 @@ pub fn active_token(draft: &str, cursor: usize) -> Option<ActiveToken<'_>> {
     let kind = match draft.as_bytes()[start] {
         b'+' => TokenKind::Project,
         b'@' => TokenKind::Context,
+        _ if draft[start..cursor].starts_with(TokenKind::Status.sigil()) => TokenKind::Status,
         _ => return None,
     };
     Some(ActiveToken {
         kind,
-        prefix: &draft[start + 1..cursor],
+        prefix: &draft[start + kind.sigil().len()..cursor],
         start,
     })
+}
+
+/// Prefix matches first, then contains-only matches, each keeping the
+/// order of `candidates`.
+fn rank_matches<'a>(
+    candidates: impl IntoIterator<Item = &'a str>,
+    prefix_lc: &str,
+) -> Vec<&'a str> {
+    let mut prefix_hits: Vec<&str> = Vec::new();
+    let mut contains_hits: Vec<&str> = Vec::new();
+    for s in candidates {
+        let lc = s.to_lowercase();
+        if lc.starts_with(prefix_lc) {
+            prefix_hits.push(s);
+        } else if !prefix_lc.is_empty() && lc.contains(prefix_lc) {
+            contains_hits.push(s);
+        }
+    }
+    prefix_hits.extend(contains_hits);
+    prefix_hits
 }
 
 impl App {
@@ -65,11 +99,11 @@ impl App {
     /// based on the current app mode.
     pub fn autocomplete_target(&self) -> Option<AutocompleteTarget<'_>> {
         match self.mode {
-            Mode::PromptProject | Mode::PromptContext => {
-                let kind = if self.mode == Mode::PromptProject {
-                    TokenKind::Project
-                } else {
-                    TokenKind::Context
+            Mode::PromptProject | Mode::PromptContext | Mode::PromptStatus => {
+                let kind = match self.mode {
+                    Mode::PromptProject => TokenKind::Project,
+                    Mode::PromptContext => TokenKind::Context,
+                    _ => TokenKind::Status,
                 };
                 let text = self.draft.text();
                 let cursor = self.draft.cursor().min(text.len());
@@ -82,18 +116,18 @@ impl App {
             }
             _ => {
                 let tok = active_token(self.draft.text(), self.draft.cursor())?;
-                let token_start = tok.start;
-                let after_sigil = &self.draft.text()[token_start + 1..];
+                let value_start = tok.start + tok.kind.sigil().len();
+                let after_sigil = &self.draft.text()[value_start..];
                 let end_offset = after_sigil
                     .char_indices()
                     .find(|(_, c)| c.is_whitespace())
                     .map(|(i, _)| i)
                     .unwrap_or(after_sigil.len());
-                let end = token_start + 1 + end_offset;
+                let end = value_start + end_offset;
                 Some(AutocompleteTarget {
                     kind: tok.kind,
                     prefix: tok.prefix,
-                    replace_start: token_start + 1,
+                    replace_start: value_start,
                     replace_end: end,
                 })
             }
@@ -101,16 +135,24 @@ impl App {
     }
 
     /// Whether the autocomplete popup should render and consume keys. False
-    /// when there's no active token, the corpus has no matches, or the user
-    /// has explicitly dismissed the popup with Esc.
+    /// when there's no active token, the corpus has no matches, the user
+    /// has explicitly dismissed the popup with Esc, or the add/edit dialog is
+    /// in its vim Normal sub-mode (where Ctrl-n/Ctrl-p/Tab can't reach it).
     pub fn autocomplete_visible(&self) -> bool {
+        if self.mode == Mode::Insert && self.draft.input_mode() == super::DialogInputMode::Normal {
+            return false;
+        }
         !self.draft.autocomplete_suppressed() && !self.autocomplete_matches().is_empty()
     }
 
     /// Suggestions for the `+project` / `@context` token currently under the
     /// cursor. Empty when no token is active or the corpus has nothing
     /// matching the prefix. Sorted prefix-matches-first then contains-only,
-    /// each group alphabetical, capped at 8.
+    /// each group alphabetical, capped at 8. When the whole token already
+    /// names an existing tag (e.g. editing a task's `+work`), every tag of
+    /// that kind is offered, the current one first, so Ctrl-n/Ctrl-p can
+    /// swap it for another. Statuses keep board order and are not capped,
+    /// so the `m` prompt can list every column.
     pub fn autocomplete_matches(&self) -> Vec<&str> {
         let Some(target) = self.autocomplete_target() else {
             return Vec::new();
@@ -120,6 +162,10 @@ impl App {
         let (sigil, tags): (char, fn(&Task) -> &Vec<String>) = match target.kind {
             TokenKind::Project => ('+', |t| &t.projects),
             TokenKind::Context => ('@', |t| &t.contexts),
+            TokenKind::Status => {
+                let columns = self.prefs.statuses.columns(self.store.tasks());
+                return rank_matches(columns, &prefix_lc);
+            }
         };
         for t in self.store.tasks() {
             seen.extend(tags(t).iter().map(String::as_str));
@@ -134,19 +180,17 @@ impl App {
                 );
             }
         }
-        let mut prefix_hits: Vec<&str> = Vec::new();
-        let mut contains_hits: Vec<&str> = Vec::new();
-        for s in seen {
-            let lc = s.to_lowercase();
-            if lc.starts_with(&prefix_lc) {
-                prefix_hits.push(s);
-            } else if !prefix_lc.is_empty() && lc.contains(&prefix_lc) {
-                contains_hits.push(s);
-            }
+        // An existing tag under the cursor: offer it first, then every
+        // other tag of that kind, so the token can be swapped wholesale.
+        let token = &self.draft.text()[target.replace_start..target.replace_end];
+        if let Some(current) = seen.take(token) {
+            let mut all: Vec<&str> = std::iter::once(current).chain(seen).collect();
+            all.truncate(AUTOCOMPLETE_CAP);
+            return all;
         }
-        prefix_hits.extend(contains_hits);
-        prefix_hits.truncate(AUTOCOMPLETE_CAP);
-        prefix_hits
+        let mut hits = rank_matches(seen, &prefix_lc);
+        hits.truncate(AUTOCOMPLETE_CAP);
+        hits
     }
 
     /// Move the autocomplete selection. No-op when no matches exist.
@@ -315,6 +359,34 @@ mod tests {
         let mut app = build_app("a +Work\n");
         app.draft_set("Foo +wo".into());
         assert!(app.autocomplete_matches().contains(&"Work"));
+    }
+
+    #[test]
+    fn status_token_suggests_columns_in_board_order() {
+        let mut app = build_app("a status:qa\n");
+        app.draft_set("Foo status:".into());
+        assert_eq!(
+            app.autocomplete_matches(),
+            ["backlog", "todo", "in_progress", "in_review", "done", "qa"]
+        );
+        app.draft_set("Foo status:rev".into());
+        // Prefix matches first, then substring matches in board order.
+        assert_eq!(app.autocomplete_matches(), ["in_review"]);
+        app.autocomplete_accept();
+        assert_eq!(app.draft.text(), "Foo status:in_review");
+    }
+
+    #[test]
+    fn status_prompt_lists_every_column_uncapped() {
+        let statuses: Vec<String> = (0..12).map(|i| format!("s{i:02}")).collect();
+        let cfg = crate::config::Config {
+            statuses: statuses.clone(),
+            ..crate::config::Config::default()
+        };
+        let mut app = crate::app::test_support::build_app_with_config("a\n", cfg);
+        app.mode = Mode::PromptStatus;
+        app.draft_clear();
+        assert_eq!(app.autocomplete_matches(), statuses);
     }
 
     #[test]

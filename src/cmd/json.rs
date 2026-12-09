@@ -74,6 +74,8 @@ pub fn task_object(n: usize, t: &Task, out: &mut String) {
     out.push(',');
     opt(out, "due", &t.due);
     out.push(',');
+    opt(out, "due_time", &t.due_time);
+    out.push(',');
     opt(out, "rec", &t.rec);
     out.push(',');
     opt(out, "t", &t.threshold);

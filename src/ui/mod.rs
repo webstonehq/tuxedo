@@ -6,6 +6,7 @@ use ratatui::widgets::{Block, Clear};
 use crate::app::{App, Mode, View};
 
 pub mod archive;
+pub mod calendar;
 pub mod command_palette;
 pub mod detail;
 pub mod dialog;
@@ -32,7 +33,6 @@ const LEFT_PANE_W: u16 = 26;
 const RIGHT_PANE_W: u16 = 34;
 const MIN_BODY_W: u16 = 40;
 
-const DIALOG_H: u16 = 8;
 const DIALOG_MIN_W: u16 = 40;
 const DIALOG_MAX_W: u16 = 100;
 
@@ -48,7 +48,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
 
     // Paint full background.
-    frame.render_widget(Block::default().style(Style::default().bg(theme.bg)), area);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(theme.bg.color)),
+        area,
+    );
 
     // With the status bar hidden, the search line still pops in while typing
     // a search so the query and match count stay visible.
@@ -98,9 +101,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match app.view() {
         View::List => list::render(frame, center_area, app),
         View::Archive => archive::render(frame, center_area, app),
+        View::Calendar => calendar::render(frame, center_area, app),
     }
     if let Some(ra) = right_area {
-        detail::render(frame, ra, app);
+        if app.view() == View::Calendar {
+            calendar::render_day_panel(frame, ra, app);
+        } else {
+            detail::render(frame, ra, app);
+        }
     } else {
         app.detail_rect.set(Rect::default());
         app.detail_token_index.replace(Vec::new());
@@ -118,7 +126,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let dlg_w: u16 = (u32::from(center_area.width) * 4 / 5)
                 .clamp(u32::from(DIALOG_MIN_W), u32::from(DIALOG_MAX_W))
                 as u16;
-            let dlg = centered_in(area, dlg_w, DIALOG_H);
+            let dlg = centered_in(area, dlg_w, dialog::height(app, dlg_w));
             frame.render_widget(Clear, dlg);
             dialog::render(frame, dlg, app);
             // At most one overlay shows at a time. The autocomplete popup is

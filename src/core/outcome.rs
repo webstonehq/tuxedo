@@ -18,6 +18,8 @@ pub enum StoreError {
     Parse(ParseError),
     /// A `+project` / `@context` mutation was rejected.
     Tag(TagError),
+    /// The `before_mutation` hook vetoed the change; carries its reason.
+    Vetoed(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -27,6 +29,7 @@ impl std::fmt::Display for StoreError {
             StoreError::ArchiveIo(e) => write!(f, "done.txt: {e}"),
             StoreError::Parse(e) => write!(f, "{e}"),
             StoreError::Tag(e) => write!(f, "{e}"),
+            StoreError::Vetoed(reason) => write!(f, "blocked by hook: {reason}"),
         }
     }
 }
@@ -69,9 +72,15 @@ pub enum CompleteOutcome {
 
 #[derive(Debug)]
 pub enum PriorityOutcome {
-    Changed { abs: usize, priority: Option<char> },
+    Changed {
+        abs: usize,
+        priority: Option<char>,
+    },
     Aborted(Reconcile),
     OutOfRange,
+    /// The task is completed; its priority lives in a `pri:` tag until it is
+    /// reactivated, so it can't be changed.
+    TaskDone,
     Error(StoreError),
 }
 
@@ -180,6 +189,21 @@ pub enum BulkCompleteOutcome {
 pub enum BulkDeleteOutcome {
     Done { deleted: usize },
     Nothing,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
+/// Result of [`Store::update_many`](super::Store::update_many).
+#[derive(Debug)]
+pub enum BulkUpdateOutcome {
+    /// `changed` tasks were rewritten, as one undo step.
+    Done {
+        changed: usize,
+    },
+    /// Every task already had the requested state; nothing was written.
+    Unchanged,
+    /// The edit was rejected (e.g. an invalid tag name); nothing was written.
+    InvalidName,
     Aborted(Reconcile),
     Error(StoreError),
 }

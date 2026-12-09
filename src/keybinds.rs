@@ -4,7 +4,9 @@
 //!
 //! Format: a `[normal]` table whose keys are `Action` names in snake_case and
 //! whose values are a string or array of strings, for example:
-//! `open_help = "F1"` or `begin_add = ["N", "Ctrl-n"]`.
+//! `open_help = "F1"` or `begin_add = ["N", "Ctrl-n"]`. The file is standard
+//! TOML; one that isn't (e.g. an unquoted `open_help = F1`) is read by the
+//! older line-based parser instead.
 //!
 //! A `[recurrence]` table binds motions inside the `↻ REPEAT` overlay to
 //! [`RecAction`] names, e.g. `focus_next = ["j", "Tab"]`. Overlay keys are a
@@ -16,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use toml_edit::{Document, Value};
 
 use crate::action::{Action, RecAction};
 use crate::app::{Chord, Count};
@@ -54,7 +57,36 @@ impl KeyBindings {
         }
     }
 
+    /// Standard TOML first; a file that isn't valid TOML falls back to the
+    /// legacy line-based reader.
     pub fn parse(s: &str) -> Self {
+        let Ok(doc) = Document::parse(s) else {
+            return Self::parse_legacy(s);
+        };
+        let mut bindings = Self::default();
+        for (name, item) in doc.as_table().iter() {
+            match item.as_table_like() {
+                Some(table) => {
+                    let section = name.to_ascii_lowercase();
+                    for (name, item) in table.iter() {
+                        let keys = item.as_value().map(toml_keys).unwrap_or_default();
+                        bindings.bind(&section, name, keys);
+                    }
+                }
+                // A top-level key means `[normal]`, preserving the original
+                // header-less format.
+                None => {
+                    let keys = item.as_value().map(toml_keys).unwrap_or_default();
+                    bindings.bind("normal", name, keys);
+                }
+            }
+        }
+        bindings
+    }
+
+    /// The pre-TOML reader: `[table]` headers and `name = value` lines,
+    /// where a value is a bare or `"`-quoted key or an array of quoted keys.
+    fn parse_legacy(s: &str) -> Self {
         let mut bindings = Self::default();
         let mut section: Option<String> = None;
         for raw_line in s.lines() {
@@ -72,36 +104,43 @@ impl KeyBindings {
             let Some((name, value)) = line.split_once('=') else {
                 continue;
             };
-            match table {
-                "normal" => {
-                    let Some(action) = Action::from_keybind_name(name) else {
-                        continue;
-                    };
-                    for key_text in parse_value_strings(value) {
-                        if let Some(binding) = Binding::parse(action, &key_text) {
-                            bindings.push_normal(binding);
-                        }
-                    }
-                }
-                "recurrence" => {
-                    let Some(action) = RecAction::from_keybind_name(name) else {
-                        continue;
-                    };
-                    for key_text in parse_value_strings(value) {
-                        // Overlay keys are single presses — a chord here would
-                        // have no leader state to arm, so drop it rather than
-                        // bind something that could never fire.
-                        if let Some(binding) = Binding::parse(action, &key_text)
-                            && binding.second.is_none()
-                        {
-                            bindings.push_recurrence(binding);
-                        }
-                    }
-                }
-                _ => continue,
-            }
+            let keys = parse_value_strings(value);
+            bindings.bind(table, name, keys.iter().map(String::as_str));
         }
         bindings
+    }
+
+    /// Bind each of `keys` to action `name` in `table` (`normal` or
+    /// `recurrence`); unknown tables, actions and keys are ignored.
+    fn bind<'k>(&mut self, table: &str, name: &str, keys: impl IntoIterator<Item = &'k str>) {
+        match table {
+            "normal" => {
+                let Some(action) = Action::from_keybind_name(name) else {
+                    return;
+                };
+                for key_text in keys {
+                    if let Some(binding) = Binding::parse(action, key_text) {
+                        self.push_normal(binding);
+                    }
+                }
+            }
+            "recurrence" => {
+                let Some(action) = RecAction::from_keybind_name(name) else {
+                    return;
+                };
+                for key_text in keys {
+                    // Overlay keys are single presses — a chord here would
+                    // have no leader state to arm, so drop it rather than
+                    // bind something that could never fire.
+                    if let Some(binding) = Binding::parse(action, key_text)
+                        && binding.second.is_none()
+                    {
+                        self.push_recurrence(binding);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Resolve a custom normal-mode binding. Custom bindings are checked
@@ -165,6 +204,7 @@ impl KeyBindings {
                 KeyCode::Char('u') => Some(Action::HalfPageUp),
                 KeyCode::Char('p') => Some(Action::OpenCommandPalette),
                 KeyCode::Char('o') => Some(Action::OpenLink),
+                KeyCode::Char('r') => Some(Action::Redo),
                 _ => None,
             };
         }
@@ -197,14 +237,16 @@ impl KeyBindings {
             KeyCode::Char('N') => Action::AddSubtask,
             KeyCode::Char('r') => Action::Reschedule,
             KeyCode::Char('a') => Action::ToggleArchiveView,
+            KeyCode::Char('C') => Action::ToggleCalendarView,
             KeyCode::Char('l') => Action::GoList,
             KeyCode::Char('e') => Action::BeginEdit,
             KeyCode::Char('i') => Action::BeginEditInsert,
             KeyCode::Char('o') => Action::OpenNote,
-            KeyCode::Char('O') => Action::CreateOrOpenNote,
             KeyCode::Char('E') => Action::LaunchEditor,
             KeyCode::Char('x') => Action::ToggleComplete,
             // 'dd' chord. First press arms; second fires.
+            // `fd` opens the due-date picker; checked before the `dd` toggle.
+            KeyCode::Char('d') if chord.consume('f') => Action::PickDueDate,
             KeyCode::Char('d') if chord.toggle('d') => Action::Delete,
             // 'yy' chord copies the whole line; 'yb' (after 'y' is armed) copies
             // the body only. Plain 'y' just arms the leader.
@@ -231,6 +273,7 @@ impl KeyBindings {
             KeyCode::Char(',') => Action::OpenSettings,
             KeyCode::Char(':') => Action::OpenCommandPalette,
             KeyCode::Char('u') => Action::Undo,
+            KeyCode::Char('.') => Action::RepeatLast,
             KeyCode::Char('v') => Action::ToggleVisual,
             KeyCode::Char(' ') => Action::ToggleSelected,
             KeyCode::Char('A') => Action::ArchiveCompleted,
@@ -261,6 +304,7 @@ impl KeyBindings {
             KeyCode::Char('H') => Action::ToggleShowDone,
             KeyCode::Char('F') => Action::ToggleShowFuture,
             KeyCode::Char('B') => Action::ToggleShowBlocked,
+            KeyCode::Char('R') => Action::ToggleRelativeDates,
             KeyCode::Esc => Action::EscapeStack,
             KeyCode::Char('W') => Action::ChangeWeekStart,
             KeyCode::Char('#') => Action::BeginPromptGithub,
@@ -330,6 +374,33 @@ impl KeyBindings {
     /// available only through the command palette.
     pub fn keys_label(&self, action: Action) -> String {
         self.effective_keys(action).join(" / ")
+    }
+
+    /// Second keys that complete a chord while `leader` is armed, as
+    /// `(key label, action)` in binding order. Each candidate is replayed
+    /// from the armed state through `resolve_action`, so chords shadowed by
+    /// a custom binding drop out and a rebound chord reports its new action.
+    pub fn chord_continuations(&self, leader: char) -> Vec<(String, Action)> {
+        let defaults = NORMAL_DEFAULTS
+            .iter()
+            .filter_map(|(text, action)| default_binding(*action, text));
+        let mut out: Vec<(String, Action)> = Vec::new();
+        for binding in defaults.chain(self.normal.iter().cloned()) {
+            let Some(second) = &binding.second else {
+                continue;
+            };
+            if binding.first.leader_char() != Some(leader) {
+                continue;
+            }
+            let mut chord = Chord::default();
+            chord.arm(leader);
+            let resolved = self.resolve_action(second.event(), &mut chord, &mut Count::default());
+            let key = second.label();
+            if resolved == Some(binding.action) && !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, binding.action));
+            }
+        }
+        out
     }
 
     /// Reachable keys inside the recurrence overlay's separate namespace.
@@ -416,14 +487,18 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     (":", Action::OpenCommandPalette),
     ("Ctrl-p", Action::OpenCommandPalette),
     ("u", Action::Undo),
+    ("Ctrl-r", Action::Redo),
+    (".", Action::RepeatLast),
     ("v", Action::ToggleVisual),
     ("Space", Action::ToggleSelected),
     ("l", Action::GoList),
     ("a", Action::ToggleArchiveView),
+    ("C", Action::ToggleCalendarView),
     ("A", Action::ArchiveCompleted),
     ("f", Action::ArmF),
     ("fp", Action::PickProject),
     ("fc", Action::PickContext),
+    ("fd", Action::PickDueDate),
     ("ff", Action::PickSavedFilter),
     ("fs", Action::SaveCurrentFilter),
     ("S", Action::CycleSort),
@@ -439,10 +514,10 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("H", Action::ToggleShowDone),
     ("F", Action::ToggleShowFuture),
     ("B", Action::ToggleShowBlocked),
+    ("R", Action::ToggleRelativeDates),
     ("yy", Action::CopyLine),
     ("yb", Action::CopyBody),
     ("o", Action::OpenNote),
-    ("O", Action::CreateOrOpenNote),
     ("E", Action::LaunchEditor),
     ("Esc", Action::EscapeStack),
     ("s", Action::OpenShare),
@@ -709,6 +784,15 @@ fn table_name(line: &str) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// The key strings of a TOML binding value: one string or an array of
+/// them. Anything else binds nothing.
+fn toml_keys(value: &Value) -> Vec<&str> {
+    match value {
+        Value::Array(keys) => keys.iter().filter_map(Value::as_str).collect(),
+        other => other.as_str().into_iter().collect(),
+    }
 }
 
 fn parse_value_strings(value: &str) -> Vec<String> {
@@ -1145,6 +1229,131 @@ mod tests {
         assert_eq!(
             bindings.resolve_recurrence(key('n')),
             Some(RecAction::FocusNext)
+        );
+    }
+
+    fn owned(items: &[(&str, Action)]) -> Vec<(String, Action)> {
+        items
+            .iter()
+            .map(|(key, action)| (key.to_string(), *action))
+            .collect()
+    }
+
+    #[test]
+    fn builtin_f_prefix_lists_every_f_chord() {
+        let bindings = KeyBindings::default();
+        assert_eq!(
+            bindings.chord_continuations('f'),
+            owned(&[
+                ("p", Action::PickProject),
+                ("c", Action::PickContext),
+                ("d", Action::PickDueDate),
+                ("f", Action::PickSavedFilter),
+                ("s", Action::SaveCurrentFilter),
+                ("g", Action::PickGrouping),
+            ])
+        );
+        assert_eq!(
+            bindings.chord_continuations('y'),
+            owned(&[("y", Action::CopyLine), ("b", Action::CopyBody)])
+        );
+        assert_eq!(
+            bindings.chord_continuations('g'),
+            owned(&[("g", Action::CursorTop)])
+        );
+        assert_eq!(
+            bindings.chord_continuations('d'),
+            owned(&[("d", Action::Delete)])
+        );
+        assert_eq!(
+            bindings.chord_continuations('z'),
+            owned(&[("a", Action::ToggleGroup)])
+        );
+        assert!(bindings.chord_continuations('q').is_empty());
+    }
+
+    #[test]
+    fn custom_prefix_lists_its_chords() {
+        let bindings = KeyBindings::parse(
+            r#"
+            [normal]
+            pick_project = "mp"
+            undo = ["mu", "m Ctrl-z"]
+            "#,
+        );
+        assert_eq!(
+            bindings.chord_continuations('m'),
+            owned(&[
+                ("p", Action::PickProject),
+                ("u", Action::Undo),
+                ("Ctrl-z", Action::Undo),
+            ])
+        );
+    }
+
+    #[test]
+    fn toml_file_decodes_escapes_and_comments() {
+        let bindings = KeyBindings::parse(
+            "quit = 'Q' # header-less keys mean [normal]\n\
+             [normal]\n\
+             open_help = [\"\\\\\", \"F1\"] # backslash or F1\n",
+        );
+        let mut chord = Chord::default();
+        assert_eq!(
+            bindings.resolve_normal(key('Q'), &mut chord),
+            Some(ResolvedKey::Action(Action::Quit))
+        );
+        assert_eq!(
+            bindings.resolve_normal(key('\\'), &mut chord),
+            Some(ResolvedKey::Action(Action::OpenHelp))
+        );
+        assert_eq!(
+            bindings.resolve_normal(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE), &mut chord),
+            Some(ResolvedKey::Action(Action::OpenHelp))
+        );
+    }
+
+    #[test]
+    fn shadowed_chords_are_excluded_and_rebound_chords_relabelled() {
+        // A custom single `p` shadows `fp`; a custom `fc` replaces the
+        // built-in context picker, and its `f` re-arms the leader, which
+        // shadows `ff`.
+        let bindings = KeyBindings::parse(
+            r#"
+            [normal]
+            open_help = "p"
+            undo = "fc"
+            "#,
+        );
+        assert_eq!(
+            bindings.chord_continuations('f'),
+            owned(&[
+                ("d", Action::PickDueDate),
+                ("s", Action::SaveCurrentFilter),
+                ("g", Action::PickGrouping),
+                ("c", Action::Undo),
+            ])
+        );
+    }
+
+    #[test]
+    fn non_toml_file_falls_back_to_legacy_reader() {
+        let text = "[normal]\nopen_help = F1\nquit = \"x\"\nquit = \"y\"\n";
+        assert!(Document::parse(text).is_err());
+        let bindings = KeyBindings::parse(text);
+        let mut chord = Chord::default();
+        assert_eq!(
+            bindings.resolve_normal(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE), &mut chord),
+            Some(ResolvedKey::Action(Action::OpenHelp))
+        );
+        // Duplicate keys (invalid TOML) still bind every line.
+        assert_eq!(
+            bindings.resolve_normal(key('x'), &mut chord),
+            Some(ResolvedKey::Action(Action::Quit))
+        );
+        assert_eq!(
+            bindings.resolve_normal(key('y'), &mut chord),
+            Some(ResolvedKey::Action(Action::Quit))
         );
     }
 }

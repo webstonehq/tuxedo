@@ -21,8 +21,8 @@ use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
 use tuxedo::app::{
-    App, BuilderField, CalendarState, CalendarTarget, Density, DraftOverlay, Mode,
-    PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
+    App, BuilderField, CalendarState, CalendarTarget, Density, DraftOverlay, FilterOrder,
+    FilterSection, Mode, PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
 };
 use tuxedo::config::Config;
 use tuxedo::recurrence::RecUnit;
@@ -244,6 +244,17 @@ fn list_default() {
 }
 
 #[test]
+fn list_terminal_theme() {
+    let mut app = make_app();
+    let idx = tuxedo::theme::all()
+        .iter()
+        .position(|t| t.name == "Terminal")
+        .expect("Terminal theme registered");
+    app.prefs.set_theme_idx(idx);
+    snapshot_app("list_terminal_theme", &app);
+}
+
+#[test]
 fn list_with_search() {
     let mut app = make_app();
     app.set_search("work".to_string());
@@ -293,6 +304,21 @@ fn list_sidebar_empty_hints() {
 }
 
 #[test]
+fn list_sidebar_alpha_saved_first() {
+    // `filter_order = alpha` + `filter_sections = saved, contexts`: SAVED on
+    // top, CONTEXTS before PROJECTS, names alphabetical rather than by count.
+    let mut app = make_app();
+    app.reload_config(Config {
+        filters: vec![("errands".into(), "@errands".into())],
+        filter_order: Some(FilterOrder::Alpha),
+        filter_sections: FilterSection::parse_list("saved, contexts"),
+        ..Config::default()
+    });
+    app.prefs.density = Density::Compact;
+    snapshot_app("list_sidebar_alpha_saved_first", &app);
+}
+
+#[test]
 fn list_collapsed_group() {
     // `za` on the first task folds its group into one `[+]` row.
     let mut app = make_app();
@@ -313,6 +339,87 @@ fn archive_view() {
     let mut app = make_app();
     app.set_view(View::Archive);
     snapshot_app("archive_view", &app);
+}
+
+/// Sample tasks plus an overdue one, with the selection on a day that has
+/// tasks: pins the grid, today/overdue/selected styling, and the day panel.
+fn make_calendar_app() -> App {
+    let body = format!(
+        "{}\n2026-04-20 Return library books due:2026-05-04\n",
+        sample::TODO_RAW.trim_end()
+    );
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        body,
+        "2026-05-06".to_string(),
+        Config::default(),
+    );
+    app.config_path = Some(scratch_config_path());
+    app.prefs.density = Density::Compact;
+    app.toggle_calendar_view();
+    app.calendar_move_days(9);
+    app
+}
+
+#[test]
+fn calendar_view() {
+    let app = make_calendar_app();
+    snapshot_app("calendar_view", &app);
+}
+
+#[test]
+fn calendar_view_without_sidebars() {
+    let mut app = make_calendar_app();
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    snapshot_app("calendar_view_without_sidebars", &app);
+}
+
+/// Day cells and the day panel lead timed tasks with their due time; the
+/// panel's date follows `date_format`, and with relative dates on it names
+/// the day relative to today.
+#[test]
+fn calendar_shows_due_times_and_date_display_rules() {
+    let cfg = Config {
+        date_format: Some("%d.%m.%Y".into()),
+        ..Config::default()
+    };
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        "Standup +work due:2026-05-08T09:30\nUntimed +work due:2026-05-08\n".into(),
+        "2026-05-06".to_string(),
+        cfg,
+    );
+    app.config_path = Some(scratch_config_path());
+    app.toggle_calendar_view();
+    app.calendar_move_days(2);
+    let text = render_text(&app, COLS, ROWS);
+    assert!(text.contains("Fri 08.05.2026"), "{text}");
+    assert!(text.contains("09:30 Standup"), "{text}");
+    assert!(
+        text.contains(" 09…"),
+        "grid cell leads with the time: {text}"
+    );
+    app.prefs.relative_dates = true;
+    let text = render_text(&app, COLS, ROWS);
+    assert!(text.contains("Fri 08.05.2026  in 2d"), "{text}");
+}
+
+/// Small terminals: cells shrink to the day number with a `+N` overflow
+/// count, and a frame too small for the grid says so instead of garbling.
+#[test]
+fn calendar_view_on_small_terminals() {
+    let mut app = make_calendar_app();
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    let small = render_text(&app, 56, 12);
+    assert!(small.contains("May 2026"), "{small}");
+    assert!(small.contains(" 15 +2 "), "{small}");
+    assert!(small.contains(" 20 +1 "), "{small}");
+    assert!(!small.contains("window too small"), "{small}");
+
+    let tiny = render_text(&app, 30, 8);
+    assert!(tiny.contains("window too small"), "{tiny}");
 }
 
 #[test]
@@ -389,6 +496,36 @@ fn insert_dialog() {
     snapshot_app("insert_dialog", &app);
 }
 
+/// A task longer than the dialog soft-wraps onto extra input rows (breaking
+/// after spaces) and the dialog grows to show all of it. The cursor sits at
+/// the start after `0`, drawn on the first wrapped row.
+#[test]
+fn insert_dialog_long_task_wraps() {
+    let mut app = make_app();
+    app.mode = Mode::Insert;
+    app.draft_set(
+        "(A) 2026-05-01 Renew the passport before the summer trip and book the visa \
+         appointment +travel @errands due:2026-06-15 id:pass sec:home zone:eu note:passport.md"
+            .to_string(),
+    );
+    app.draft_home();
+    snapshot_app("insert_dialog_long_task_wraps", &app);
+}
+
+/// The autocomplete popup anchors below the grown dialog, not over the
+/// wrapped input rows.
+#[test]
+fn insert_dialog_wrapped_autocomplete_anchors_below() {
+    let mut app = make_app();
+    app.mode = Mode::Insert;
+    app.draft_set_insert(
+        "Pick up the dry cleaning on the way home and drop the library books at the branch \
+         before it closes +fin"
+            .to_string(),
+    );
+    snapshot_app("insert_dialog_wrapped_autocomplete_anchors_below", &app);
+}
+
 #[test]
 fn insert_dialog_after_nl_parse() {
     // Type a prose buffer, press Enter once: the NL pre-pass rewrites the
@@ -441,6 +578,7 @@ fn insert_calendar_for_due() {
             target: CalendarTarget::Due,
             focused: chrono::NaiveDate::from_ymd_opt(2026, 5, 7).expect("static date"),
             anchor: None,
+            bulk: false,
         })));
     snapshot_app("insert_calendar_for_due", &app);
 }
@@ -612,4 +750,42 @@ fn list_scrolls_to_keep_cursor_visible_when_below_fold() {
         text.contains(&label),
         "cursor row {label:?} should be visible in the scrolled viewport:\n{text}"
     );
+}
+
+#[test]
+fn archive_view_filtered() {
+    // Dedicated done.txt so this scene doesn't depend on whatever sits next
+    // to the shared fixture path.
+    let done =
+        std::env::temp_dir().join(format!("tuxedo-snapshot-done-{}.txt", std::process::id()));
+    std::fs::write(
+        &done,
+        "x 2026-05-04 2026-05-01 ship release +work @laptop\n\
+         x 2026-05-04 2026-05-01 water plants +home\n\
+         x 2026-05-03 2026-04-28 review PR +work @laptop\n\
+         x 2026-05-02 2026-04-20 call bank +finance @phone\n",
+    )
+    .expect("seed done file");
+    std::fs::write(FIXTURE_PATH, sample::TODO_RAW).expect("seed fixture file");
+    let mut app = App::new_with_done(
+        PathBuf::from(FIXTURE_PATH),
+        done.clone(),
+        sample::TODO_RAW.to_string(),
+        "2026-05-06".to_string(),
+        Config::default(),
+    );
+    app.config_path = Some(scratch_config_path());
+    app.prefs.density = Density::Compact;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.archive().len() < 4 && std::time::Instant::now() < deadline {
+        app.poll_archive();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let _ = std::fs::remove_file(&done);
+    assert_eq!(app.archive().len(), 4, "done.txt failed to load");
+    app.set_view(View::Archive);
+    app.set_project_filter(Some("work".into()));
+    // Detail pane off so the header has room for the filter chip.
+    app.prefs.layout.right = false;
+    snapshot_app("archive_view_filtered", &app);
 }

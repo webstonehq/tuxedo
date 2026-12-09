@@ -14,7 +14,7 @@
 //! second Enter on the canonical output falls through to the existing save
 //! path.
 
-use chrono::{Datelike, Days, Months, NaiveDate, Weekday};
+use chrono::{Datelike, Days, Months, NaiveDate, NaiveTime, Weekday};
 
 use crate::todo;
 
@@ -26,6 +26,9 @@ use crate::todo;
 pub struct ParsedNl {
     pub body: String,
     pub due: Option<NaiveDate>,
+    /// Time of day from `at 3pm` / `at 15:30` / `9am`. A time with no date
+    /// phrase lands on `today`.
+    pub due_time: Option<NaiveTime>,
     pub rec: Option<String>,
     pub threshold: Option<String>,
     pub projects: Vec<String>,
@@ -60,7 +63,11 @@ pub fn try_parse(text: &str, today: NaiveDate) -> Option<ParsedNl> {
     pass_sigiled(&mut scratch, &mut parsed);
     pass_threshold(&mut scratch, &mut parsed);
     let weekday_hint = pass_recurrence(&mut scratch, &mut parsed);
+    pass_time(&mut scratch, &mut parsed);
     pass_date(&mut scratch, &mut parsed, today, weekday_hint);
+    if parsed.due_time.is_some() && parsed.due.is_none() {
+        parsed.due = Some(today);
+    }
     pass_project_context(&mut scratch, &mut parsed);
     pass_priority(&mut scratch, &mut parsed);
 
@@ -104,6 +111,10 @@ pub fn format_as_todo_txt(p: &ParsedNl) -> String {
     if let Some(d) = p.due {
         out.push_str(" due:");
         out.push_str(&d.format("%Y-%m-%d").to_string());
+        if let Some(t) = p.due_time {
+            out.push('T');
+            out.push_str(&t.format("%H:%M").to_string());
+        }
     }
     if let Some(r) = &p.rec {
         out.push_str(" rec:");
@@ -188,6 +199,13 @@ fn contains_trigger(text: &str) -> bool {
             return true;
         }
         if parse_month(w).is_some() {
+            return true;
+        }
+    }
+
+    // Clock times: "at 15:30", "3pm", "at 9 am".
+    for i in 0..words.len() {
+        if match_clock(&words, i, i > 0 && words[i - 1] == "at").is_some() {
             return true;
         }
     }
@@ -615,7 +633,79 @@ fn parse_weekday(s: &str) -> Option<Weekday> {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 4: date
+// Pass 4: time of day ("at 3pm", "at 15:30", "9:30am", "at 9 am")
+// ---------------------------------------------------------------------------
+
+fn pass_time(scratch: &mut Scratch, p: &mut ParsedNl) {
+    let words = scratch.word_cache.clone();
+    for i in 0..words.len() {
+        if !scratch.is_live(words[i].0, words[i].1) {
+            continue;
+        }
+        let after_at = scratch.word_lc(words[i]) == "at";
+        let first = if after_at { i + 1 } else { i };
+        let live: Vec<&str> = words[first..]
+            .iter()
+            .take(2)
+            .take_while(|w| scratch.is_live(w.0, w.1))
+            .map(|&w| scratch.word_lc(w))
+            .collect();
+        if let Some((time, count)) = match_clock(&live, 0, after_at) {
+            scratch.mark(words[i].0, words[first + count - 1].1);
+            p.due_time = Some(time);
+            return;
+        }
+    }
+}
+
+/// Match a clock time at `words[i]`, returning it and the words consumed.
+/// `am`/`pm` forms (`3pm`, `9:30am`, `9 am`) always match; a bare 24h
+/// `HH:MM` only after `at`, so stray ratios and scores stay body text.
+fn match_clock(words: &[&str], i: usize, after_at: bool) -> Option<(NaiveTime, usize)> {
+    let w = *words.get(i)?;
+    if let Some(&m) = words.get(i + 1)
+        && matches!(m, "am" | "pm")
+        && let Some(t) = parse_clock(&format!("{w}{m}"))
+    {
+        return Some((t, 2));
+    }
+    let t = parse_clock(w)?;
+    if after_at || w.ends_with("am") || w.ends_with("pm") {
+        Some((t, 1))
+    } else {
+        None
+    }
+}
+
+/// `15:30`, `3pm`, `3:30pm`, `12am` → time of day. Lowercase input.
+fn parse_clock(s: &str) -> Option<NaiveTime> {
+    let (num, pm) = match (s.strip_suffix("am"), s.strip_suffix("pm")) {
+        (Some(n), _) => (n, Some(false)),
+        (_, Some(n)) => (n, Some(true)),
+        _ => (s, None),
+    };
+    let (h, m) = match num.split_once(':') {
+        Some((h, m)) if m.len() == 2 => (h, m),
+        Some(_) => return None,
+        None if pm.is_some() => (num, "00"),
+        None => return None,
+    };
+    let digits = |x: &str| (1..=2).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_digit());
+    if !digits(h) || !digits(m) {
+        return None;
+    }
+    let h: u32 = h.parse().ok()?;
+    let m: u32 = m.parse().ok()?;
+    let h = match pm {
+        Some(_) if !(1..=12).contains(&h) => return None,
+        Some(pm) => h % 12 + if pm { 12 } else { 0 },
+        None => h,
+    };
+    NaiveTime::from_hms_opt(h, m, 0)
+}
+
+// ---------------------------------------------------------------------------
+// Pass 5: date
 // ---------------------------------------------------------------------------
 
 fn pass_date(
@@ -964,7 +1054,7 @@ fn parse_day_ordinal(s: &str) -> Option<u32> {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 5: project / context prose
+// Pass 6: project / context prose
 // ---------------------------------------------------------------------------
 
 fn pass_project_context(scratch: &mut Scratch, p: &mut ParsedNl) {
@@ -1025,7 +1115,7 @@ fn pass_project_context(scratch: &mut Scratch, p: &mut ParsedNl) {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 6: priority words
+// Pass 7: priority words
 // ---------------------------------------------------------------------------
 
 fn pass_priority(scratch: &mut Scratch, p: &mut ParsedNl) {
@@ -1137,6 +1227,40 @@ mod tests {
         let parsed = try_parse("Приготовить ужин (на 2 дня) today", today).unwrap();
         assert_eq!(parsed.due, Some(today));
         assert_eq!(parsed.body, "Приготовить ужин (на 2 дня)");
+    }
+
+    #[test]
+    fn parses_times_of_day_into_due_time() {
+        let today = d("2026-05-11");
+        let cases = [
+            ("Call mom at 3pm", "Call mom due:2026-05-11T15:00"),
+            ("Call mom at 15:30", "Call mom due:2026-05-11T15:30"),
+            ("Standup tomorrow at 9am", "Standup due:2026-05-12T09:00"),
+            ("Standup at 9:45am tomorrow", "Standup due:2026-05-12T09:45"),
+            ("Dinner friday at 7 pm", "Dinner due:2026-05-15T19:00"),
+            ("Midnight run at 12am", "Midnight run due:2026-05-11T00:00"),
+            ("Lunch 12pm", "Lunch due:2026-05-11T12:00"),
+        ];
+        for (input, want) in cases {
+            assert!(looks_like_natural_language(input), "{input}");
+            let parsed = try_parse(input, today).unwrap();
+            assert_eq!(format_as_todo_txt(&parsed), want, "{input}");
+        }
+        let parsed = try_parse("Gym every day at 06:30", today).unwrap();
+        assert_eq!(parsed.due_time, NaiveTime::from_hms_opt(6, 30, 0));
+        assert_eq!(parsed.rec.as_deref(), Some("+1d"));
+    }
+
+    #[test]
+    fn ignores_non_times() {
+        let today = d("2026-05-11");
+        // A bare 24h time needs `at`; out-of-range clocks never match.
+        assert!(!looks_like_natural_language("Score was 15:30"));
+        assert!(!looks_like_natural_language("Look at 13pm"));
+        assert!(!looks_like_natural_language("Look at 9:5"));
+        let parsed = try_parse("Look at the report tomorrow", today).unwrap();
+        assert_eq!(parsed.due_time, None);
+        assert_eq!(parsed.body, "Look at the report");
     }
 
     #[test]

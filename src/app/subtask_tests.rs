@@ -215,6 +215,84 @@ fn list_renders_tree_glyph_and_fold_marker() {
     assert!(screen.contains("ship id:1 [+1]"), "{screen}");
 }
 
+#[test]
+fn subtask_folds_and_group_folds_coexist() {
+    let raw = "(A) ship id:1\n(A) docs p:1\n(A) lone\n(B) other\n";
+    let mut app = build_app(raw);
+    app.prefs.group_by = GroupBy::Priority;
+    app.recompute_visible();
+    let a = GroupKey::ListPriority(Some('A'));
+    let b = GroupKey::ListPriority(Some('B'));
+
+    // Fold ship's subtasks, then group B.
+    app.cursor = 0;
+    app.toggle_group();
+    app.cursor = 2; // other
+    app.toggle_group();
+    assert_eq!(
+        app.rows(),
+        [Row::Task(0), Row::Task(2), Row::Folded(b.clone())]
+    );
+    assert!(app.visible_tree()[0].folded);
+
+    // Folding group A from a task outside the tree hides the folded parent
+    // too; unfolding it brings the parent back still folded.
+    app.cursor = 1; // lone
+    app.toggle_group();
+    assert_eq!(app.rows(), [Row::Folded(a.clone()), Row::Folded(b.clone())]);
+    app.cursor = 0;
+    app.toggle_group();
+    assert!(!app.is_collapsed(&a));
+    assert_eq!(
+        app.rows(),
+        [Row::Task(0), Row::Task(2), Row::Folded(b.clone())]
+    );
+
+    // Unfolding the subtasks leaves group B folded.
+    app.cursor = 0;
+    app.toggle_group();
+    assert_eq!(
+        app.rows(),
+        [
+            Row::Task(0),
+            Row::Task(1),
+            Row::Task(2),
+            Row::Folded(b.clone())
+        ]
+    );
+    assert!(app.is_collapsed(&b));
+}
+
+#[test]
+fn due_filter_nests_only_matching_subtasks() {
+    let mut app = file_order("ship id:1 due:2026-05-07\ndocs p:1 due:2026-05-07\ntag p:1\n");
+    app.filter.due = Some("2026-05-07".into());
+    app.recompute_visible();
+    assert_eq!(
+        raws(&app),
+        ["ship id:1 due:2026-05-07", "docs p:1 due:2026-05-07"]
+    );
+    assert_eq!(depths(&app), [0, 1]);
+    assert_eq!(app.visible_tree()[0].subtasks, 1);
+}
+
+#[test]
+fn visual_complete_cascades_to_the_parent_in_one_undo_step() {
+    let cfg = crate::config::Config {
+        complete_parent_with_subtasks: Some(true),
+        ..Default::default()
+    };
+    let mut app = build_app_with_config("ship id:1\ndocs p:1\ntag p:1\n", cfg);
+    app.mode = Mode::Visual;
+    app.selection.toggle(1);
+    app.selection.toggle(2);
+    app.complete_selected();
+    assert!(app.tasks().iter().all(|t| t.done));
+    assert_eq!(app.flash_active(), Some("completed 2 (+parent)"));
+    app.undo();
+    assert!(app.tasks().iter().all(|t| !t.done));
+}
+
 fn render(app: &App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|f| crate::ui::draw(f, app)).unwrap();

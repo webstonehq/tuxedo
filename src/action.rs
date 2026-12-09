@@ -31,6 +31,8 @@ pub enum Action {
     ToggleSelected,
     GoList,
     ToggleArchiveView,
+    /// `C` — switch between the list and the month-grid calendar view.
+    ToggleCalendarView,
     ArchiveCompleted,
     ArmF,
     PickProject,
@@ -108,6 +110,7 @@ impl Action {
             "toggle_selected" => Some(Self::ToggleSelected),
             "go_list" | "list" => Some(Self::GoList),
             "toggle_archive_view" | "archive_view" => Some(Self::ToggleArchiveView),
+            "toggle_calendar_view" | "calendar_view" | "calendar" => Some(Self::ToggleCalendarView),
             "archive_completed" => Some(Self::ArchiveCompleted),
             "arm_f" => Some(Self::ArmF),
             "pick_project" => Some(Self::PickProject),

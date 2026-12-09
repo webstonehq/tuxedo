@@ -1240,6 +1240,41 @@ fn apply_action(app: &mut App, action: Action) {
             _ => {}
         }
     }
+    // Calendar view has no task cursor: anything that targets "the current
+    // task" or the `/`-search (which the grid ignores) would act on rows the
+    // user can't see. Enter filters the list to the selected day instead.
+    if app.view() == View::Calendar
+        && matches!(
+            action,
+            Action::BeginEdit
+                | Action::BeginEditInsert
+                | Action::LaunchEditor
+                | Action::ToggleComplete
+                | Action::Delete
+                | Action::Reschedule
+                | Action::CyclePriority
+                | Action::MoveTaskDown
+                | Action::MoveTaskUp
+                | Action::ToggleVisual
+                | Action::ToggleSelected
+                | Action::BeginSearch
+                | Action::PickSavedFilter
+                | Action::SaveCurrentFilter
+                | Action::PickGrouping
+                | Action::ToggleGroup
+                | Action::BeginPromptProject
+                | Action::BeginPromptContext
+                | Action::BeginPromptGithub
+                | Action::CopyLine
+                | Action::CopyBody
+                | Action::OpenNote
+                | Action::CreateOrOpenNote
+                | Action::OpenLink
+        )
+    {
+        app.flash("not in calendar · Enter lists the day");
+        return;
+    }
     let len = app.rows().len();
     match action {
         Action::Quit => app.should_quit = true,
@@ -1371,6 +1406,7 @@ fn apply_action(app: &mut App, action: Action) {
             };
             app.set_view(next);
         }
+        Action::ToggleCalendarView => app.toggle_calendar_view(),
         Action::ArchiveCompleted => {
             if app.view() == View::Archive {
                 app.flash("already in archive");
@@ -1504,6 +1540,10 @@ fn apply_action(app: &mut App, action: Action) {
 }
 
 fn handle_normal(app: &mut App, key: KeyEvent) {
+    if app.view() == View::Calendar && app.chord.active().is_none() && handle_calendar(app, key) {
+        app.count.clear();
+        return;
+    }
     if let Some(action) = resolve_normal_key(app, key) {
         apply_action(app, action);
         // A count applies only to the action it prefixes (e.g. `3x` must
@@ -1511,6 +1551,34 @@ fn handle_normal(app: &mut App, key: KeyEvent) {
         app.count.clear();
     }
     app.clamp_cursor();
+}
+
+/// Calendar-view motions. Fixed keys (not rebindable): the grid owns
+/// h/j/k/l and arrows, so `l` moves right instead of returning to the list.
+/// A count prefix repeats the motion (`3j` = three weeks). Returns `false`
+/// for any other key so global actions (`?`, `:`, `H`, `C`, `q`, …) still
+/// resolve through the normal bindings.
+fn handle_calendar(app: &mut App, key: KeyEvent) -> bool {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return false;
+    }
+    let n = i64::from(app.count.active().unwrap_or(1).max(1));
+    match key.code {
+        KeyCode::Char('h') | KeyCode::Left => app.calendar_move_days(-n),
+        KeyCode::Char('l') | KeyCode::Right => app.calendar_move_days(n),
+        KeyCode::Char('k') | KeyCode::Up => app.calendar_move_days(-7 * n),
+        KeyCode::Char('j') | KeyCode::Down => app.calendar_move_days(7 * n),
+        KeyCode::Char('<') | KeyCode::PageUp => app.calendar_move_months(-(n as i32)),
+        KeyCode::Char('>') | KeyCode::PageDown => app.calendar_move_months(n as i32),
+        KeyCode::Char('t') => app.calendar_go_today(),
+        KeyCode::Enter => app.calendar_filter_selected_day(),
+        KeyCode::Esc => app.set_view(View::List),
+        _ => return false,
+    }
+    true
 }
 
 fn copy_current_task(app: &mut App, body_only: bool) {
@@ -1941,6 +2009,48 @@ mod tests {
         assert_eq!(app.view(), View::Archive);
         apply_action(&mut app, Action::ToggleArchiveView);
         assert_eq!(app.view(), View::List);
+    }
+
+    #[test]
+    fn calendar_keys_move_day_and_enter_filters_list() {
+        let mut app = build_app_with_raw("a due:2026-05-08\nb due:2026-06-09\nc due:2026-05-08\n");
+        press(&mut app, "C");
+        assert_eq!(app.view(), View::Calendar);
+        // Today is 2026-05-07: `l` is a day right (not "go list"), `>` next
+        // month, `2k` two weeks up, `t` back to today.
+        press(&mut app, "l");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 5, 8).expect("valid date")
+        );
+        press(&mut app, ">2k");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 5, 25).expect("valid date")
+        );
+        press(&mut app, "t>j");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 6, 14).expect("valid date")
+        );
+        press(&mut app, "hhhhh");
+        handle_normal(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.view(), View::List);
+        assert_eq!(app.filter().search, "due:2026-06-09");
+        assert_eq!(app.visible_indices(), &[1]);
+    }
+
+    #[test]
+    fn calendar_esc_returns_to_list_and_task_actions_are_blocked() {
+        let mut app = build_app_with_raw("a due:2026-05-07\n");
+        press(&mut app, "C");
+        press(&mut app, "x");
+        assert!(!app.tasks()[0].done, "x must not complete a hidden row");
+        handle_normal(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.view(), View::List);
+        press(&mut app, "C");
+        press(&mut app, "C");
+        assert_eq!(app.view(), View::List, "C toggles back");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use ratatui::widgets::{Block, Clear};
 use crate::app::{App, Mode, View};
 
 pub mod archive;
+pub mod calendar;
 pub mod command_palette;
 pub mod detail;
 pub mod dialog;
@@ -98,9 +99,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match app.view() {
         View::List => list::render(frame, center_area, app),
         View::Archive => archive::render(frame, center_area, app),
+        View::Calendar => calendar::render(frame, center_area, app),
     }
     if let Some(ra) = right_area {
-        detail::render(frame, ra, app);
+        if app.view() == View::Calendar {
+            calendar::render_day_panel(frame, ra, app);
+        } else {
+            detail::render(frame, ra, app);
+        }
     } else {
         app.detail_rect.set(Rect::default());
         app.detail_token_index.replace(Vec::new());

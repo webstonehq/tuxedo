@@ -315,6 +315,57 @@ fn archive_view() {
     snapshot_app("archive_view", &app);
 }
 
+/// Sample tasks plus an overdue one, with the selection on a day that has
+/// tasks: pins the grid, today/overdue/selected styling, and the day panel.
+fn make_calendar_app() -> App {
+    let body = format!(
+        "{}\n2026-04-20 Return library books due:2026-05-04\n",
+        sample::TODO_RAW.trim_end()
+    );
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        body,
+        "2026-05-06".to_string(),
+        Config::default(),
+    );
+    app.config_path = Some(scratch_config_path());
+    app.prefs.density = Density::Compact;
+    app.toggle_calendar_view();
+    app.calendar_move_days(9);
+    app
+}
+
+#[test]
+fn calendar_view() {
+    let app = make_calendar_app();
+    snapshot_app("calendar_view", &app);
+}
+
+#[test]
+fn calendar_view_without_sidebars() {
+    let mut app = make_calendar_app();
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    snapshot_app("calendar_view_without_sidebars", &app);
+}
+
+/// Small terminals: cells shrink to the day number with a `+N` overflow
+/// count, and a frame too small for the grid says so instead of garbling.
+#[test]
+fn calendar_view_on_small_terminals() {
+    let mut app = make_calendar_app();
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    let small = render_text(&app, 56, 12);
+    assert!(small.contains("May 2026"), "{small}");
+    assert!(small.contains(" 15 +2 "), "{small}");
+    assert!(small.contains(" 20 +1 "), "{small}");
+    assert!(!small.contains("window too small"), "{small}");
+
+    let tiny = render_text(&app, 30, 8);
+    assert!(tiny.contains("window too small"), "{tiny}");
+}
+
 #[test]
 fn help_overlay() {
     let mut app = make_app();

@@ -149,6 +149,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::ToggleArchiveView,
     },
     PaletteEntry {
+        label: "toggle calendar view",
+        action: Action::ToggleCalendarView,
+    },
+    PaletteEntry {
         label: "archive completed tasks",
         action: Action::ArchiveCompleted,
     },
@@ -515,6 +519,7 @@ mod tests {
             Action::ToggleSelected,
             Action::GoList,
             Action::ToggleArchiveView,
+            Action::ToggleCalendarView,
             Action::ArchiveCompleted,
             Action::PickProject,
             Action::PickContext,

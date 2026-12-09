@@ -57,6 +57,9 @@ pub enum Mode {
 pub enum View {
     List,
     Archive,
+    /// Month grid of due tasks (`C`). Shares the list's visible cache so
+    /// counts and the detail pane stay consistent on the way back.
+    Calendar,
 }
 
 impl View {
@@ -66,6 +69,7 @@ impl View {
         match self {
             View::List => 0,
             View::Archive => 1,
+            View::Calendar => 2,
         }
     }
 }

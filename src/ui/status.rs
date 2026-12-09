@@ -36,8 +36,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Welcome => "WELCOME".into(),
         Mode::PromptGithub => "GITHUB".into(),
     };
-    if matches!(app.view, View::Archive) {
-        mode_label = "ARCHIVE".into();
+    match app.view {
+        View::Archive => mode_label = "ARCHIVE".into(),
+        View::Calendar => mode_label = "CALENDAR".into(),
+        View::List => {}
     }
     if let Some(f) = app.flash_active() {
         mode_label = format!("{mode_label} · {f}").into();
@@ -68,6 +70,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Share => "scan the QR · any key dismisses",
         Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
         Mode::PromptGithub => "issue number (123 or #123) · Enter save · Esc cancel",
+        Mode::Normal if app.view == View::Calendar => "hjkl day · </> month · t today · Enter list",
         _ => {
             hint_text = normal_hint(app);
             &hint_text

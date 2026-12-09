@@ -340,6 +340,7 @@ toggle_visual       = "v"
 toggle_selected     = "space"
 go_list             = "l"
 toggle_archive_view = "a"
+toggle_calendar_view = "C"
 archive_completed   = "A"
 toggle_show_done    = "H"
 toggle_show_future  = "F"
@@ -474,6 +475,7 @@ The modal keys below apply in Normal mode:
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
 | `l` | list (default) view |
 | `a` | toggle archive view |
+| `C` | toggle [calendar view](#calendar-view) |
 | `A` | archive completed tasks → `done.txt` |
 | `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
@@ -493,6 +495,30 @@ unfolds everything.
 While a `+project` or `@context` filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
 backspace to drop them. A `/`-search filter seeds nothing.
+
+### Calendar view
+
+`C` opens a month grid of tasks by `due:` date, one square per day, columns
+starting on the configured `week_start`. Each square lists as many task bodies
+as fit and a `+N` count for the rest; today and overdue days use the theme's
+today / overdue colors. The grid follows the list's visibility: active
+`+project` / `@context` filters apply, done tasks show only with `H`, and the
+show-future / show-blocked toggles count too (a `/`-search does not). The
+detail sidebar lists the selected day's tasks.
+
+| Key | Action |
+| --- | --- |
+| `h` / `l`, `←` / `→` | previous / next day (a count repeats, e.g. `3l`) |
+| `k` / `j`, `↑` / `↓` | previous / next week |
+| `<` / `>`, `Page-Up` / `Page-Down` | previous / next month |
+| `t` | jump to today |
+| `Enter` | back to the list, searched to the selected day (`due:YYYY-MM-DD`) |
+| `Esc` / `C` | back to the list |
+
+These keys are fixed rather than set in `keybinds.toml`; `l` moves right
+inside the grid instead of switching to the list. Task actions such as `x` or
+`e` are unavailable in the calendar: press `Enter` to work on a day's tasks in
+the list.
 
 ### Layout & theme
 

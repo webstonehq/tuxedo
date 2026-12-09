@@ -13,9 +13,49 @@ use std::path::{Path, PathBuf};
 
 use crate::app::WeekStart;
 use crate::app::{Density, Sort};
+use crate::hooks::HookConfig;
+
+/// Archive (done.txt) tags offered by autocomplete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveAutocomplete {
+    /// Every project and context in done.txt.
+    All,
+    /// Only these sigil-prefixed tags (`+proj`, `@ctx`).
+    Tags(Vec<String>),
+}
+
+impl ArchiveAutocomplete {
+    /// `true`/`false` (and the other `parse_bool` spellings) or a
+    /// comma-separated list of `+project` / `@context` tags. Entries without
+    /// a sigil are ignored; an empty list means off.
+    fn parse(v: &str) -> Option<Self> {
+        if let Some(b) = parse_bool(v) {
+            return b.then_some(Self::All);
+        }
+        let tags: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|t| t.len() > 1 && (t.starts_with('+') || t.starts_with('@')))
+            .map(str::to_string)
+            .collect();
+        (!tags.is_empty()).then_some(Self::Tags(tags))
+    }
+
+    /// Whether the archive tag `name` (without sigil) of kind `sigil`
+    /// (`'+'` or `'@'`) should be offered.
+    pub fn includes(&self, sigil: char, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Tags(tags) => tags
+                .iter()
+                .any(|t| t.strip_prefix(sigil).is_some_and(|n| n == name)),
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub hooks: HookConfig,
     pub theme: Option<String>,
     pub density: Option<Density>,
     pub sort: Option<Sort>,
@@ -26,6 +66,7 @@ pub struct Config {
     pub show_status_bar: Option<bool>,
     pub show_done: Option<bool>,
     pub show_future: Option<bool>,
+    pub show_blocked: Option<bool>,
     /// 64-character lowercase-hex token gating the in-TUI capture server.
     /// Persisted across sessions so phone bookmarks survive a relaunch.
     /// Stored on disk; only meaningful for LAN access, but flagged here
@@ -48,6 +89,10 @@ pub struct Config {
     /// task rows (list + archive). The line is stored on disk untouched;
     /// this only affects display. Serialized as `hide_keys = a, b, c`.
     pub hidden_keys: Vec<String>,
+    /// Which done.txt projects/contexts feed `+`/`@` autocomplete. `None`
+    /// (the default) offers only todo.txt tags. Serialized as
+    /// `include_in_autocomplete = true` or `= +proj, @ctx`.
+    pub include_in_autocomplete: Option<ArchiveAutocomplete>,
     pub week_start: Option<WeekStart>,
     /// Whether typing `rec:` (or picking `/rec`) inside the create/edit
     /// dialog opens the recurrence builder overlay. `false` keeps the
@@ -59,6 +104,12 @@ pub struct Config {
     /// clicking and text selection alone. Defaults to `true`. Serialized as
     /// `mouse = false`.
     pub mouse: Option<bool>,
+    /// Priority letters the `p` key cycles through, in order. Parsed as a
+    /// comma-separated list of single A-Z letters, uppercased, duplicates
+    /// dropped so the cycle position stays unambiguous. Empty means unset;
+    /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
+    /// `priorities = A, B, C`.
+    pub priorities: Vec<char>,
 }
 
 impl Config {
@@ -151,6 +202,9 @@ fn parse(s: &str) -> Config {
         let v = unquote(v.trim());
         let v: &str = &v;
         match k {
+            "hook.after_mutation" => {
+                c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+            }
             "theme" => c.theme = Some(v.to_string()),
             "density" => c.density = v.parse().ok(),
             "sort" => c.sort = v.parse().ok(),
@@ -161,6 +215,7 @@ fn parse(s: &str) -> Config {
             "show_status_bar" => c.show_status_bar = parse_bool(v),
             "show_done" => c.show_done = parse_bool(v),
             "show_future" => c.show_future = parse_bool(v),
+            "show_blocked" => c.show_blocked = parse_bool(v),
             // Reject anything that isn't a valid hex token so we don't
             // carry forward a corrupt value that the server would later
             // refuse to compare against.
@@ -180,9 +235,16 @@ fn parse(s: &str) -> Config {
                     .map(str::to_string)
                     .collect();
             }
+            // Same forgiving comma split as `hide_keys`. Anything that is
+            // not a single ASCII letter is dropped rather than failing the
+            // whole file, matching this parser's forward-compatible habit.
+            "priorities" => c.priorities = parse_priorities(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
+            "include_in_autocomplete" => {
+                c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
+            }
             // Saved searches: `filter.<name> = <query>`. The name is the
             // (trimmed) text after the `filter.` prefix; the query is the
             // (unquoted) value, which may itself contain `=`. A repeated
@@ -209,6 +271,9 @@ fn parse(s: &str) -> Config {
 fn serialize(c: &Config) -> String {
     let mut out = String::from("# tuxedo config\n");
     // writeln! against a String is infallible; the unwrap can never fire.
+    if let Some(v) = &c.hooks.after_mutation {
+        let _ = writeln!(out, "hook.after_mutation = {}", quote(&v.to_string_lossy()));
+    }
     if let Some(v) = &c.theme {
         let _ = writeln!(out, "theme = {}", quote(v));
     }
@@ -239,6 +304,9 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.show_future {
         let _ = writeln!(out, "show_future = {v}");
     }
+    if let Some(v) = c.show_blocked {
+        let _ = writeln!(out, "show_blocked = {v}");
+    }
     if let Some(v) = &c.share_token {
         let _ = writeln!(out, "share_token = {}", quote(v));
     }
@@ -254,6 +322,10 @@ fn serialize(c: &Config) -> String {
     if !c.hidden_keys.is_empty() {
         let _ = writeln!(out, "hide_keys = {}", quote(&c.hidden_keys.join(", ")));
     }
+    if !c.priorities.is_empty() {
+        let joined: Vec<String> = c.priorities.iter().map(char::to_string).collect();
+        let _ = writeln!(out, "priorities = {}", quote(&joined.join(", ")));
+    }
     if let Some(v) = c.week_start {
         let _ = writeln!(out, "week_start = {}", quote(&v.to_string()));
     }
@@ -262,6 +334,15 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
+    }
+    match &c.include_in_autocomplete {
+        None => {}
+        Some(ArchiveAutocomplete::All) => {
+            let _ = writeln!(out, "include_in_autocomplete = true");
+        }
+        Some(ArchiveAutocomplete::Tags(tags)) => {
+            let _ = writeln!(out, "include_in_autocomplete = {}", quote(&tags.join(", ")));
+        }
     }
     out
 }
@@ -278,6 +359,35 @@ fn quote(s: &str) -> String {
         out.push(ch);
     }
     out.push('"');
+    out
+}
+
+/// Accepts `A, B, C` and the TOML-array form `["A", "B", "C"]`.
+fn parse_priorities(v: &str) -> Vec<char> {
+    let v = v.trim();
+    let v = v
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(v);
+    let mut out: Vec<char> = Vec::new();
+    for entry in v.split(',') {
+        let entry = entry.trim();
+        let entry = ['"', '\'']
+            .iter()
+            .find_map(|&q| entry.strip_prefix(q)?.strip_suffix(q))
+            .unwrap_or(entry);
+        let mut chars = entry.chars();
+        let (Some(ch), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        if !ch.is_ascii_alphabetic() {
+            continue;
+        }
+        let ch = ch.to_ascii_uppercase();
+        if !out.contains(&ch) {
+            out.push(ch);
+        }
+    }
     out
 }
 
@@ -333,6 +443,9 @@ mod tests {
     #[test]
     fn round_trips() {
         let c = Config {
+            hooks: HookConfig {
+                after_mutation: Some("/opt/tuxedo/hooks/mutation".into()),
+            },
             theme: Some("Nord".into()),
             density: Some(Density::Cozy),
             sort: Some(Sort::Due),
@@ -343,6 +456,7 @@ mod tests {
             show_status_bar: Some(true),
             show_done: Some(true),
             show_future: Some(true),
+            show_blocked: Some(true),
             share_token: Some("a".repeat(64)),
             share_port: Some(18080),
             filters: vec![
@@ -351,14 +465,70 @@ mod tests {
             ],
             notes_dir: Some("~/notes".into()),
             hidden_keys: vec!["uid".into(), "sync".into()],
+            include_in_autocomplete: Some(ArchiveAutocomplete::Tags(vec![
+                "+proj".into(),
+                "@ctx".into(),
+            ])),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
             mouse: Some(false),
+            priorities: vec!['A', 'C', 'E'],
         };
 
         let s = serialize(&c);
         let parsed = parse(&s);
         assert_eq!(parsed, c);
+    }
+
+    #[test]
+    fn include_in_autocomplete_parses_bool_and_tag_list() {
+        assert_eq!(parse("").include_in_autocomplete, None);
+        assert_eq!(
+            parse("include_in_autocomplete = false").include_in_autocomplete,
+            None
+        );
+        assert_eq!(
+            parse("include_in_autocomplete = true").include_in_autocomplete,
+            Some(ArchiveAutocomplete::All)
+        );
+        // Bare words without a sigil are dropped.
+        assert_eq!(
+            parse("include_in_autocomplete = +work , @home, misc").include_in_autocomplete,
+            Some(ArchiveAutocomplete::Tags(vec![
+                "+work".into(),
+                "@home".into()
+            ]))
+        );
+        assert_eq!(
+            parse("include_in_autocomplete = misc").include_in_autocomplete,
+            None
+        );
+    }
+
+    #[test]
+    fn priorities_normalize_case_and_drop_duplicates() {
+        let c = parse("priorities = a, B, a, c\n");
+        assert_eq!(c.priorities, vec!['A', 'B', 'C']);
+    }
+
+    #[test]
+    fn priorities_drop_invalid_entries() {
+        let c = parse("priorities = A, , AB, 3, !, z\n");
+        assert_eq!(c.priorities, vec!['A', 'Z']);
+    }
+
+    #[test]
+    fn priorities_accept_bracketed_quoted_list() {
+        let c = parse("priorities = [\"A\", \"c\", 'E']\n");
+        assert_eq!(c.priorities, vec!['A', 'C', 'E']);
+        let c = parse("priorities = [A, B]\n");
+        assert_eq!(c.priorities, vec!['A', 'B']);
+    }
+
+    #[test]
+    fn priorities_empty_value_yields_empty_vec() {
+        let c = parse("priorities =\n");
+        assert!(c.priorities.is_empty());
     }
 
     #[test]
@@ -539,6 +709,9 @@ mod tests {
         assert!(path.ends_with("tuxedo/config.toml"));
 
         let written = Config {
+            hooks: HookConfig {
+                after_mutation: Some("/tmp/tuxedo-all-hook".into()),
+            },
             theme: Some("Dawn".into()),
             density: Some(Density::Compact),
             sort: Some(Sort::File),
@@ -549,19 +722,30 @@ mod tests {
             show_status_bar: Some(false),
             show_done: Some(true),
             show_future: Some(false),
+            show_blocked: Some(false),
             share_token: None,
             share_port: None,
             filters: vec![("errand".into(), "@errand".into())],
             notes_dir: Some("/tmp/notes".into()),
             hidden_keys: vec!["uid".into()],
+            include_in_autocomplete: Some(ArchiveAutocomplete::All),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
             mouse: Some(false),
+            priorities: vec!['A', 'C', 'E'],
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());
         let loaded = Config::load_from(&path);
         assert_eq!(loaded, written);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn empty_hook_path_is_disabled() {
+        assert_eq!(
+            parse("hook.after_mutation = \"\"\n").hooks.after_mutation,
+            None
+        );
     }
 }

@@ -17,6 +17,7 @@ use crate::todo::Task;
 mod autocomplete;
 mod bulk;
 mod chord;
+mod count;
 mod draft;
 mod draft_overlay;
 mod flash;
@@ -37,6 +38,7 @@ pub use crate::core::History;
 pub use crate::core::filter::{ListDueBucket, ordered_unique};
 pub use autocomplete::{ActiveToken, AutocompleteTarget, TokenKind, active_token};
 pub use chord::Chord;
+pub use count::Count;
 pub use draft::{DialogInputMode, DraftCursor, DraftState};
 pub use draft_overlay::{
     BuilderField, CalendarState, CalendarTarget, DraftOverlay, OverlayKind, PriorityChooserState,
@@ -108,6 +110,7 @@ pub struct App {
     pub selection: Selection,
     flash_state: Flash,
     pub chord: Chord,
+    pub count: Count,
     pub file_path: PathBuf,
     /// Config path set by the binary, shared by preference saves, reloads and
     /// the settings display. `None` uses the XDG default for preference saves.
@@ -119,6 +122,9 @@ pub struct App {
     /// `Sort::File`; priority/due bucket keys under other List sorts; date
     /// keys for Archive. Renderers read this to draw section headers.
     visible_groups: Vec<crate::app::visibility::GroupKey>,
+    /// Parallel to `visible_cache`: `visible_blocked[i]` is true when the row
+    /// is blocked by an undone `p:` child. Always false in Archive.
+    visible_blocked: Vec<bool>,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `CARGO_PKG_VERSION` to
@@ -205,9 +211,10 @@ impl App {
         Self::from_store(store, file_path, cfg)
     }
 
-    fn from_store(store: Store, file_path: PathBuf, cfg: Config) -> Self {
+    fn from_store(mut store: Store, file_path: PathBuf, cfg: Config) -> Self {
         // Read saved filters before `cfg` is moved into `Prefs::from_config`.
         let note_dir = note::notes_dir_from_config(cfg.notes_dir.as_deref());
+        store.set_hooks(cfg.hooks.clone());
         let saved_filters = cfg
             .filters
             .iter()
@@ -228,11 +235,13 @@ impl App {
             selection: Selection::default(),
             flash_state: Flash::default(),
             chord: Chord::default(),
+            count: Count::default(),
             file_path,
             config_path: None,
             should_quit: false,
             visible_cache: Vec::new(),
             visible_groups: Vec::new(),
+            visible_blocked: Vec::new(),
             latest_version: None,
             update_check: None,
             saved_filters,
@@ -264,7 +273,9 @@ impl App {
     /// chosen one. Resets the cursor and recomputes the visible cache.
     pub fn open_file(&mut self, file_path: PathBuf, done_path: PathBuf, body: String) {
         let today = self.store.today().to_string();
+        let hooks = self.store.hooks();
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
+        self.store.set_hooks(hooks);
         self.file_path = file_path;
         self.cursor = 0;
         self.recompute_visible();
@@ -757,11 +768,31 @@ impl App {
         }
     }
 
+    /// Run the post-mutation hook for whatever the last key (or inbox drain)
+    /// committed. If the hook rewrote the task files the store has already
+    /// taken the rewrite in, keeping undo history and without the "file
+    /// changed on disk" flash; refresh the view and drop the selection, whose
+    /// indices may now point at different tasks. A failed hook only flashes.
+    pub fn run_pending_hook(&mut self) {
+        let Some(run) = self.store.run_pending_hook() else {
+            return;
+        };
+        if run.adopted {
+            self.selection.clear();
+            self.recompute_visible();
+            self.clamp_cursor();
+        }
+        if run.report.failed() {
+            self.flash(run.report.diagnostic());
+        }
+    }
+
     /// Apply a freshly loaded [`Config`] at runtime — used by the hot-reload
     /// watcher. Rebuilds `prefs` and `saved_filters` from the new config
     /// values, then refreshes the visible task cache so theme/density/sort/
     /// layout changes take effect immediately.
     pub fn reload_config(&mut self, new_cfg: Config) {
+        self.store.set_hooks(new_cfg.hooks.clone());
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters
@@ -784,6 +815,7 @@ impl App {
         }
         let report = self.store.drain_inbox();
         self.apply_drain(report);
+        self.run_pending_hook();
         matches!(reconcile, Reconcile::Unchanged)
     }
 }

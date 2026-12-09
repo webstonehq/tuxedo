@@ -381,10 +381,18 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
                         .add_modifier(Modifier::BOLD),
                 ));
             }
-            if let Some(d) = t.due {
+            if let (Some(date), Some(stored)) = (t.due.as_deref(), t.due_display()) {
+                let d = crate::ui::task_row::format_due(
+                    date,
+                    t.due_time.as_deref(),
+                    app.today(),
+                    app.prefs.relative_dates,
+                    app.prefs.date_format.as_deref(),
+                )
+                .unwrap_or(stored);
                 spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
                 spans.push(Span::styled(
-                    format!("due {} ", app.prefs.display_date(&d)),
+                    format!("due {d} "),
                     Style::default().ink(theme.due),
                 ));
             }

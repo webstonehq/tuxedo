@@ -11,8 +11,10 @@ use crate::app::{App, FilterTarget};
 use crate::config::display_date;
 use crate::link;
 use crate::theme::{InkStyle, Theme};
-use crate::todo::Task;
-use crate::ui::task_row::{due_label, due_token_style, relative_date_label, url_token_style};
+use crate::todo::{self, Task};
+use crate::ui::task_row::{
+    due_label, due_token_style, format_due, relative_date_label, url_token_style,
+};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
@@ -26,6 +28,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         theme,
         task,
         app.today(),
+        app.now_time(),
         app.prefs.relative_dates,
         app.prefs.date_format.as_deref(),
         wrap_w,
@@ -45,6 +48,7 @@ fn build_lines<'a>(
     theme: &Theme,
     task: Option<&'a Task>,
     today: &'a str,
+    now: &'a str,
     relative_dates: bool,
     date_format: Option<&str>,
     wrap_w: usize,
@@ -97,24 +101,34 @@ fn build_lines<'a>(
             ),
         ],
     ));
-    if let Some(due) = &t.due {
+    if let (Some(due), Some(stored)) = (&t.due, t.due_display()) {
+        let time = t.due_time.as_deref();
         let relative = if relative_dates {
             relative_date_label(due, today)
         } else {
             None
         };
-        let absolute = display_date(due, date_format);
         let value = match relative {
-            // Relative label leads in the due colors; the absolute date stays
-            // alongside so the exact day is never hidden.
+            // Relative label (plus any time) leads in the due colors; the
+            // absolute date stays alongside so the exact day is never hidden.
             Some(label) => vec![
-                Span::styled(label, due_token_style(t.done, due, today, theme)),
+                Span::styled(
+                    match time {
+                        Some(time) => format!("{label} {time}"),
+                        None => label,
+                    },
+                    due_token_style(t.done, &todo::join_due(due, time), today, now, theme),
+                ),
                 Span::raw("  "),
-                Span::styled(absolute, Style::default().ink(theme.dim)),
+                Span::styled(
+                    display_date(due, date_format),
+                    Style::default().ink(theme.dim),
+                ),
             ],
             None => {
-                let mut v = vec![Span::styled(absolute, Style::default().ink(theme.fg))];
-                if let Some(label) = due_label(due, today) {
+                let shown = format_due(due, time, today, false, date_format).unwrap_or(stored);
+                let mut v = vec![Span::styled(shown, Style::default().ink(theme.fg))];
+                if let Some(label) = due_label(due, time, today, now) {
                     v.push(Span::raw("  "));
                     v.push(Span::styled(label, Style::default().ink(theme.overdue)));
                 }
@@ -186,7 +200,7 @@ fn build_lines<'a>(
     rows.push(line_panel(theme, vec![Span::raw(" ")]));
     let mut state = RawWalk::default();
     let chunks = wrap_words(&t.raw, wrap_w, |word| {
-        raw_token_style(word, t, today, theme, &mut state)
+        raw_token_style(word, t, today, now, theme, &mut state)
     });
     for mut spans in chunks {
         spans.insert(0, Span::raw(" "));
@@ -234,6 +248,7 @@ fn raw_token_style(
     token: &str,
     task: &Task,
     today: &str,
+    now: &str,
     theme: &Theme,
     state: &mut RawWalk,
 ) -> Style {
@@ -256,7 +271,7 @@ fn raw_token_style(
             .add_modifier(Modifier::BOLD);
     }
     if let Some(rest) = token.strip_prefix("due:") {
-        return due_token_style(task.done, rest, today, theme);
+        return due_token_style(task.done, rest, today, now, theme);
     }
     if link::is_url(token) {
         return url_token_style(task.done, theme);
@@ -409,7 +424,7 @@ mod tests {
     #[test]
     fn raw_continuation_inherits_the_original_token_style() {
         let task = parse_line("(A) 中文测试 +研究计划 @工作 due:2026-12-01").unwrap();
-        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", false, None, 6);
+        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", "12:00", false, None, 6);
         let raw = lines
             .iter()
             .skip_while(|line| line_text(&line.spans) != " RAW")
@@ -444,6 +459,7 @@ mod tests {
             &MUTED,
             Some(&task),
             "2026-05-10",
+            "12:00",
             false,
             Some("%d.%m.%Y"),
             80,
@@ -495,7 +511,15 @@ mod tests {
     fn due_row_leads_with_relative_label_only_when_enabled() {
         let task = parse_line("Pay rent due:2026-11-20").unwrap();
         let due_row = |relative| {
-            let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", relative, None, 40);
+            let (lines, _) = build_lines(
+                &MUTED,
+                Some(&task),
+                "2026-11-19",
+                "12:00",
+                relative,
+                None,
+                40,
+            );
             lines
                 .iter()
                 .map(|l| line_text(&l.spans))
@@ -514,6 +538,7 @@ mod tests {
                 &MUTED,
                 Some(&task),
                 "2026-11-19",
+                "12:00",
                 relative,
                 Some("%d.%m.%Y"),
                 40,
@@ -537,6 +562,24 @@ mod tests {
         assert_eq!(
             due_row("Pay rent due:2026-11-20", false),
             " due       20.11.2026  tomorrow"
+        );
+        // A due time follows the relative label or the formatted date.
+        assert_eq!(
+            due_row("Pay rent due:2026-11-20T14:30", true),
+            " due       tomorrow 14:30  20.11.2026"
+        );
+        assert_eq!(
+            due_row("Pay rent due:2026-11-20T14:30", false),
+            " due       20.11.2026 14:30  tomorrow"
+        );
+        assert_eq!(
+            due_row("Pay rent due:2027-01-05T09:00", true),
+            " due       05.01.2027 09:00"
+        );
+        // Past its time today, the countdown reads overdue.
+        assert_eq!(
+            due_row("Pay rent due:2026-11-19T08:00", false),
+            " due       19.11.2026 08:00  overdue"
         );
     }
 }

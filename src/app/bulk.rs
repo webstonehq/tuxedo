@@ -102,10 +102,16 @@ impl App {
     }
 
     /// Visual `r`: set (or with `None` clear) `due:` on every selected task.
+    /// A plain date keeps each task's own `due:` time, like the single-task
+    /// calendar does.
     pub fn set_due_on_selected(&mut self, date: Option<&str>) {
         let label = date.map_or_else(|| "cleared due".to_string(), |d| format!("due:{d}"));
         self.update_selected(&label, |t| {
-            let raw = super::draft_overlay::with_kv(&t.raw, "due", date);
+            let value = date.map(|d| match (todo::split_due(d), t.due_time.as_deref()) {
+                ((_, None), Some(time)) => todo::join_due(d, Some(time)),
+                _ => d.to_string(),
+            });
+            let raw = super::draft_overlay::with_kv(&t.raw, "due", value.as_deref());
             *t = todo::parse_line(&raw).map_err(TagError::Parse)?;
             Ok(())
         });
@@ -226,5 +232,27 @@ mod tests {
         assert_eq!(app.tasks()[1].raw, "c");
         assert!(app.selection.is_empty());
         assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn bulk_due_keeps_each_tasks_time() {
+        let mut app = build_app("a due:2026-05-01T09:30\nb due:2026-05-02\nc\n");
+        for i in 0..3 {
+            app.selection.toggle(i);
+        }
+        app.mode = Mode::Visual;
+        app.set_due_on_selected(Some("2026-06-01"));
+        let raws: Vec<&str> = app.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "a due:2026-06-01T09:30",
+                "b due:2026-06-01",
+                "c due:2026-06-01"
+            ]
+        );
+        // An explicit time replaces the stored one.
+        app.set_due_on_selected(Some("2026-06-02T08:00"));
+        assert_eq!(app.tasks()[0].raw, "a due:2026-06-02T08:00");
     }
 }

@@ -17,8 +17,8 @@ use crate::todo::{self, Task};
 
 fn same_sort_key(sort: Sort, a: &Task, b: &Task) -> bool {
     match sort {
-        Sort::Priority => a.priority == b.priority && a.due == b.due,
-        Sort::Due => a.due == b.due && a.priority == b.priority,
+        Sort::Priority => a.priority == b.priority && a.due == b.due && a.due_time == b.due_time,
+        Sort::Due => a.due == b.due && a.due_time == b.due_time && a.priority == b.priority,
         Sort::File => true,
     }
 }

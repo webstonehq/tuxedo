@@ -1,8 +1,8 @@
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -89,9 +89,9 @@ fn rec_keys(app: &App, actions: &[RecAction]) -> String {
         .join(" / ")
 }
 
-// Opposed key pairs share a row. The overlay is height-bound (it fills a
-// 32-row terminal exactly), so pairing is what buys the room for RECURRENCE
-// without pushing FORMAT off the bottom.
+// Opposed key pairs share a row. The overlay grows to fit its content and
+// scrolls when the terminal is too short; pairing is what lets everything fit
+// a 32-row terminal without scrolling.
 fn navigation(app: &App) -> Section {
     use Action::*;
     (
@@ -240,9 +240,29 @@ const FORMAT: (&str, &[(&str, &str)]) = (
     ],
 );
 
+/// Overlay width bounds; the height follows the content.
+const HELP_MIN_W: u16 = 76;
+const HELP_MAX_W: u16 = 120;
+
+/// Draw the help overlay centered in `area` (the whole frame). It is as tall
+/// as its content, capped so the header and status rows stay visible. When
+/// capped, the body scrolls from [`App::help_scroll`] (clamped here, so key
+/// handlers can overshoot) and the bottom border shows the visible range.
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    let block = Block::default()
+    let w = ((u32::from(area.width) * 9 / 10).clamp(u32::from(HELP_MIN_W), u32::from(HELP_MAX_W))
+        as u16)
+        .min(area.width);
+    let lines = body_lines(app, w.saturating_sub(2));
+    let total = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let h = total.saturating_add(2).min(area.height.saturating_sub(2));
+    let r = super::centered_in(area, w, h);
+
+    let visible = h.saturating_sub(2);
+    let top = app.help_scroll().min(total.saturating_sub(visible));
+    app.set_help_scroll(top);
+
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(vec![
@@ -256,83 +276,100 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled(" · help ".to_string(), Style::default().fg(theme.dim)),
         ]))
         .style(Style::default().bg(theme.panel));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    if visible < total {
+        block = block.title_bottom(
+            Line::from(Span::styled(
+                format!(" j/k scroll · {}–{} of {} ", top + 1, top + visible, total),
+                Style::default().fg(theme.dim),
+            ))
+            .right_aligned(),
+        );
+    }
+    frame.render_widget(Clear, r);
+    let inner = block.inner(r);
+    frame.render_widget(block, r);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(theme.panel).fg(theme.fg))
+            .scroll((top, 0)),
+        inner,
+    );
+}
 
-    let bg = Style::default().bg(theme.panel).fg(theme.fg);
-
-    // Keybindings (top, two columns) — divider — Format (bottom, two columns).
-    // Each half splits sections across left/right; the last section in each
-    // column drops its trailing blank so the divider lands tight.
-    let kb_lines = two_columns(
+/// Every body row, top to bottom: keybindings in two columns, a divider
+/// carrying the FORMAT title, then FORMAT in two columns.
+fn body_lines<'a>(app: &App, width: u16) -> Vec<Line<'a>> {
+    let theme = app.theme();
+    let mut lines = two_columns(
         theme,
-        inner.width,
+        width,
         &[navigation(app), editing(app), recurrence(app)],
         &[view(app), system(app)],
     );
-    let kb_height = u16::try_from(kb_lines.len()).unwrap_or(u16::MAX);
-
-    let format_entries = |items: &[(&str, &'static str)]| -> Vec<Entry> {
+    lines.push(divider(theme, width, FORMAT.0));
+    let entries = |items: &[(&str, &'static str)]| -> Vec<Entry> {
         items
             .iter()
             .map(|&(k, d)| (k.to_string(), d.into()))
             .collect()
     };
     let (fmt_left, fmt_right) = FORMAT.1.split_at(FORMAT.1.len().div_ceil(2));
-    let fmt_left_section: Section = (FORMAT.0, format_entries(fmt_left));
-    let fmt_right_section: Section = ("", format_entries(fmt_right));
-    let fmt_lines = two_columns(
-        theme,
-        inner.width,
-        &[fmt_left_section],
-        &[fmt_right_section],
-    );
-
-    let [kb_area, divider, fmt_area] = Layout::vertical([
-        Constraint::Length(kb_height),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(inner);
-
-    frame.render_widget(Paragraph::new(kb_lines).style(bg), kb_area);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            "─".repeat(usize::from(divider.width)),
-            Style::default().fg(theme.border),
-        )))
-        .style(bg),
-        divider,
-    );
-    frame.render_widget(Paragraph::new(fmt_lines).style(bg), fmt_area);
+    lines.extend(zip_columns(
+        width,
+        render_entries(theme, &entries(fmt_left)),
+        render_entries(theme, &entries(fmt_right)),
+    ));
+    lines
 }
 
-/// Render `left` and `right` section lists side-by-side. Each side gets half
-/// the available width; rows are zipped so column heights stay aligned. The
-/// trailing blank that `render_sections` adds after every section is dropped
-/// from the last section in each column — visually that just means the column
-/// ends flush with its final entry rather than carrying dead space below.
+/// A full-width rule with `title` set into it like a section header.
+fn divider<'a>(theme: &Theme, width: u16, title: &str) -> Line<'a> {
+    let rule = Style::default().fg(theme.border);
+    let tail = usize::from(width).saturating_sub(title.width() + 4);
+    Line::from(vec![
+        Span::styled("── ", rule),
+        Span::styled(
+            title.to_string(),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" {}", "─".repeat(tail)), rule),
+    ])
+}
+
+/// Render `left` and `right` section lists side-by-side. The trailing blank
+/// that `render_sections` adds after every section is dropped from the last
+/// section in each column, so a column ends flush with its final entry.
 fn two_columns<'a>(
     theme: &Theme,
     total_width: u16,
     left: &[Section],
     right: &[Section],
 ) -> Vec<Line<'a>> {
-    let left_lines = render_sections_trimmed(theme, left);
-    let right_lines = render_sections_trimmed(theme, right);
-    let rows = left_lines.len().max(right_lines.len());
+    zip_columns(
+        total_width,
+        render_sections_trimmed(theme, left),
+        render_sections_trimmed(theme, right),
+    )
+}
+
+/// Place two line lists side-by-side, each getting half the width; rows are
+/// zipped so column heights stay aligned.
+fn zip_columns<'a>(total_width: u16, left: Vec<Line<'a>>, right: Vec<Line<'a>>) -> Vec<Line<'a>> {
+    let rows = left.len().max(right.len());
     let half = usize::from(total_width / 2);
+    let mut left = left.into_iter();
+    let mut right = right.into_iter();
     let mut out: Vec<Line> = Vec::with_capacity(rows);
-    for i in 0..rows {
-        let mut spans: Vec<Span> = Vec::new();
-        let left_spans: Vec<Span> = left_lines.get(i).map_or_else(Vec::new, |l| l.spans.clone());
-        let left_width: usize = left_spans.iter().map(Span::width).sum();
-        spans.extend(left_spans);
+    for _ in 0..rows {
+        let mut spans: Vec<Span> = left.next().map_or_else(Vec::new, |l| l.spans);
+        let left_width: usize = spans.iter().map(Span::width).sum();
         if left_width < half {
             spans.push(Span::raw(" ".repeat(half - left_width)));
         }
-        if let Some(r) = right_lines.get(i) {
-            spans.extend(r.spans.clone());
+        if let Some(r) = right.next() {
+            spans.extend(r.spans);
         }
         out.push(Line::from(spans));
     }
@@ -371,41 +408,42 @@ fn line_is_blank(line: &Line) -> bool {
 fn render_sections<'a>(theme: &Theme, sections: &[Section]) -> Vec<Line<'a>> {
     let mut lines: Vec<Line> = Vec::new();
     for (title, items) in sections {
-        // An empty title means "this is a continuation column, skip the
-        // header row" — used to align the right half of a 2-col section
-        // (e.g. FORMAT) with the left half that owns the header.
-        if title.is_empty() {
-            lines.push(Line::raw(" "));
-        } else {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(
-                    (*title).to_string(),
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
-        }
-        for (k, d) in items {
-            let key_style = Style::default()
-                .fg(theme.context)
-                .add_modifier(Modifier::BOLD);
-            for (i, key_row) in wrap_keys(k, KEY_W - 2).into_iter().enumerate() {
-                let mut spans = vec![
-                    Span::raw("    "),
-                    Span::styled(pad_str(&key_row, KEY_W), key_style),
-                ];
-                if i == 0 {
-                    spans.push(Span::styled(
-                        (*d).to_string(),
-                        Style::default().fg(theme.fg),
-                    ));
-                }
-                lines.push(Line::from(spans));
-            }
-        }
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                (*title).to_string(),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        lines.extend(render_entries(theme, items));
         lines.push(Line::raw(" "));
+    }
+    lines
+}
+
+/// One row per entry; a key label too wide for its column wraps onto
+/// continuation rows below it.
+fn render_entries<'a>(theme: &Theme, items: &[Entry]) -> Vec<Line<'a>> {
+    let key_style = Style::default()
+        .fg(theme.context)
+        .add_modifier(Modifier::BOLD);
+    let mut lines = Vec::with_capacity(items.len());
+    for (k, d) in items {
+        for (i, key_row) in wrap_keys(k, KEY_W - 2).into_iter().enumerate() {
+            let mut spans = vec![
+                Span::raw("    "),
+                Span::styled(pad_str(&key_row, KEY_W), key_style),
+            ];
+            if i == 0 {
+                spans.push(Span::styled(
+                    (*d).to_string(),
+                    Style::default().fg(theme.fg),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
     }
     lines
 }

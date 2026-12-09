@@ -190,6 +190,9 @@ pub struct App {
     /// token in the detail pane's last render, so a click on the token text
     /// (not just its row) can be resolved back to a filter target.
     pub(crate) detail_token_index: RefCell<Vec<(usize, u16, u16, FilterTarget)>>,
+    /// First visible row of the help overlay; see [`App::help_scroll`].
+    /// A `Cell` because the renderer clamps it to the content height.
+    help_scroll: Cell<u16>,
     /// Handle to the in-TUI capture server. `None` until the first time
     /// the user presses `s` (or invokes "show capture QR" from the
     /// palette). Once bound, the entry stays for the rest of the
@@ -281,6 +284,7 @@ impl App {
             filters_row_index: RefCell::new(Vec::new()),
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
+            help_scroll: Cell::new(0),
             share: None,
             notes_dir: note_dir,
             pending_editor_path: None,
@@ -511,6 +515,16 @@ impl App {
 
     pub fn queue_editor_path(&mut self, path: PathBuf) {
         self.pending_editor_path = Some(path);
+    }
+
+    /// First visible row of the help overlay. The renderer clamps it to the
+    /// content, so key handlers may overshoot (e.g. `G` sets `u16::MAX`).
+    pub fn help_scroll(&self) -> u16 {
+        self.help_scroll.get()
+    }
+
+    pub fn set_help_scroll(&self, row: u16) {
+        self.help_scroll.set(row);
     }
 
     pub fn queue_link(&mut self, url: String) {

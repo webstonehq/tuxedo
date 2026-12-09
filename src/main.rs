@@ -270,12 +270,15 @@ fn run(
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key);
-                    if let Some(path) = app.take_pending_editor_path()
-                        && let Err(e) = with_editor(&mut terminal, mouse_captured, |ed| {
+                    if let Some(path) = app.take_pending_editor_path() {
+                        if let Err(e) = with_editor(&mut terminal, mouse_captured, |ed| {
                             tuxedo::editor::run_editor(ed, &path)
-                        })?
-                    {
-                        app.flash(format!("{e:#}"));
+                        })? {
+                            app.flash(format!("{e:#}"));
+                        }
+                        // Pick up an edited todo.txt now, not on the next
+                        // idle tick; a no-op after editing a note.
+                        app.check_external_changes();
                     }
                     if let Some((idx, raw)) = app.take_pending_editor_task() {
                         let result = with_editor(&mut terminal, mouse_captured, |ed| {
@@ -972,10 +975,29 @@ fn handle_search(app: &mut App, key: KeyEvent) {
     }
 }
 
+/// Rows `Ctrl-d` / `Ctrl-u` / `PageDown` / `PageUp` move the help overlay.
+const HELP_PAGE: u16 = 10;
+
 fn handle_help(app: &mut App, key: KeyEvent) {
     if is_exit_key(key) || matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
         app.mode = Mode::Normal;
+        return;
     }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let row = app.help_scroll();
+    // Overshooting is fine: the renderer clamps to the last full page.
+    let row = match key.code {
+        KeyCode::Char('j') | KeyCode::Down => row.saturating_add(1),
+        KeyCode::Char('k') | KeyCode::Up => row.saturating_sub(1),
+        KeyCode::Char('d') if ctrl => row.saturating_add(HELP_PAGE),
+        KeyCode::Char('u') if ctrl => row.saturating_sub(HELP_PAGE),
+        KeyCode::PageDown => row.saturating_add(HELP_PAGE),
+        KeyCode::PageUp => row.saturating_sub(HELP_PAGE),
+        KeyCode::Char('g') | KeyCode::Home => 0,
+        KeyCode::Char('G') | KeyCode::End => u16::MAX,
+        _ => return,
+    };
+    app.set_help_scroll(row);
 }
 
 fn handle_settings(app: &mut App, key: KeyEvent) {
@@ -1311,7 +1333,10 @@ fn apply_action(app: &mut App, action: Action) {
             app.draft_clear();
             app.clear_search();
         }
-        Action::OpenHelp => app.mode = Mode::Help,
+        Action::OpenHelp => {
+            app.set_help_scroll(0);
+            app.mode = Mode::Help;
+        }
         Action::OpenSettings => app.mode = Mode::Settings,
         Action::OpenCommandPalette => {
             // Snapshot the current mode (Normal or Visual) so cancel/run
@@ -1474,6 +1499,7 @@ fn apply_action(app: &mut App, action: Action) {
                 app.start_editor_edit(idx, raw);
             }
         }
+        Action::EditFile => app.queue_editor_path(app.file_path.clone()),
     }
 }
 
@@ -3003,5 +3029,41 @@ mod tests {
         let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
         assert_eq!(on_disk, "a\nb\nc\n");
         assert!(app.flash_active().is_some_and(|f| f.contains("one line")));
+    }
+
+    /// #87: the palette's "edit todo.txt" queues the whole file for the
+    /// editor, and the run loop's reload picks up what the editor wrote.
+    #[cfg(unix)]
+    #[test]
+    fn edit_file_round_trip_reloads_the_list() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::EditFile);
+        let path = app.take_pending_editor_path().expect("queues todo.txt");
+        assert_eq!(path, app.file_path);
+        let editor = fake_editor("editor-file", "a\\n(B) new +proj\\nc\\n");
+        tuxedo::editor::run_editor(&editor, &path).expect("editor runs");
+        app.check_external_changes();
+        let raws: Vec<&str> = app.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(raws, ["a", "(B) new +proj", "c"]);
+    }
+
+    #[test]
+    fn help_scroll_keys_move_and_reopening_resets() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::OpenHelp);
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('j'));
+        assert_eq!(app.help_scroll(), 2);
+        handle_key(&mut app, key('k'));
+        assert_eq!(app.help_scroll(), 1);
+        handle_key(&mut app, key('G'));
+        assert_eq!(app.help_scroll(), u16::MAX, "renderer clamps the overshoot");
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.help_scroll(), 0);
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('?'));
+        assert_eq!(app.mode, Mode::Normal);
+        apply_action(&mut app, Action::OpenHelp);
+        assert_eq!(app.help_scroll(), 0);
     }
 }

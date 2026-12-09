@@ -322,6 +322,25 @@ fn help_overlay() {
     snapshot_app("help_overlay", &app);
 }
 
+/// On a terminal too short for the whole overlay, the help scrolls instead
+/// of clipping: the bottom border shows the visible range, and scrolling to
+/// the end (clamped from an overshoot) reveals the last FORMAT row.
+#[test]
+fn help_overlay_scrolls_on_a_short_terminal() {
+    let mut app = make_app();
+    app.mode = Mode::Help;
+    let top = render_text(&app, COLS, 20);
+    assert!(top.contains("NAVIGATION"), "{top}");
+    assert!(top.contains("j/k scroll · 1–16 of 28"), "{top}");
+    assert!(!top.contains("x DATE BODY"), "{top}");
+
+    app.set_help_scroll(u16::MAX);
+    let end = render_text(&app, COLS, 20);
+    assert_eq!(app.help_scroll(), 12, "clamped to the last full page");
+    assert!(end.contains("x DATE BODY"), "{end}");
+    assert!(end.contains("13–28 of 28"), "{end}");
+}
+
 #[test]
 fn settings_overlay() {
     let mut app = make_app();

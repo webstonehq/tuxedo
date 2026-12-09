@@ -27,10 +27,10 @@ expression: buffer_to_text(&buf)
      │    j, Tab / k        next / prev field         Ctrl-o            open URL / link: tag  │     
      │    h, - / l, +       change value              ? / ,             help / settings       │     
      │    Enter / Esc       save / cancel             q, Ctrl-c         quit                  │     
-     │────────────────────────────────────────────────────────────────────────────────────────│     
-     │  FORMAT                                                                                │     
+     │── FORMAT ──────────────────────────────────────────────────────────────────────────────│     
      │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     
      │    YYYY-MM-DD        creation / done date      rec:Nu            recur (u in d/w/m/y/b)│     
+     │    +project          project tag(s)            rec:+Nu           strict: anchor on due:│     
+     │    @context          context tag(s)            x DATE BODY       completed task prefix │     
      └────────────────────────────────────────────────────────────────────────────────────────┘     
-                                                                                                    
  HELP   ? close help                                         15 open · 2026-05-06 · tuxedo 2026.8.1

@@ -311,6 +311,8 @@ begin_add            = "n"
 begin_edit           = "e"
 begin_edit_insert    = "i"
 launch_editor        = "E"
+# edit_file has no default — the palette's "edit todo.txt in $EDITOR" runs it:
+# edit_file = "Ctrl-e"
 toggle_complete      = "x"
 delete               = "dd"
 reschedule           = "r"
@@ -412,6 +414,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `e` | edit current task in Normal mode (see [Edit dialog](#edit-dialog)) |
 | `i` | edit current task in Insert mode (see [Edit dialog](#edit-dialog)) |
 | `E` | edit current task in `$VISUAL` / `$EDITOR` (must stay one line; quitting with an error, e.g. vim `:cq`, discards the edit) |
+| — | edit the whole todo.txt in `$VISUAL` / `$EDITOR` from the command palette ("edit todo.txt in $EDITOR"); the list reloads when the editor exits. Bind `edit_file` in `keybinds.toml` for a key |
 | `x` | toggle complete |
 | `dd` | delete task |
 | `p` | cycle priority A → B → C → · ([configurable](#priority-presets)) |
@@ -507,7 +510,7 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | --- | --- |
 | `:` / `Ctrl-P` | command palette |
 | `s` | share capture QR (phone PWA) |
-| `?` | help overlay |
+| `?` | help overlay (scrolls with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `g` / `G` when the terminal is too short) |
 | `,` | settings overlay |
 | `Ctrl-O` | open the current task's link in your browser (see [Links](#links)) |
 | `q` | quit |

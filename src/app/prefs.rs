@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use super::types::{Density, GroupBy, Sort};
+use super::types::{Density, FilterOrder, FilterSection, GroupBy, Sort};
 use crate::app::WeekStart;
 use crate::config::{ArchiveAutocomplete, Config};
 use crate::theme::{self, Theme};
@@ -61,6 +61,12 @@ pub struct Prefs {
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
     pub priority_presets: Vec<char>,
+    /// Project/context order in the sidebar and pickers. Config-only; see
+    /// `Config::filter_order`.
+    pub filter_order: FilterOrder,
+    /// Filters sidebar section order, always all three sections.
+    /// Config-only; see `Config::filter_sections`.
+    pub filter_sections: Vec<FilterSection>,
 }
 
 /// Ring used when the config names no usable priority letters.
@@ -98,6 +104,12 @@ impl Prefs {
                 DEFAULT_PRIORITIES.to_vec()
             } else {
                 cfg.priorities
+            },
+            filter_order: cfg.filter_order.unwrap_or_default(),
+            filter_sections: if cfg.filter_sections.is_empty() {
+                FilterSection::DEFAULT_ORDER.to_vec()
+            } else {
+                cfg.filter_sections
             },
         }
     }

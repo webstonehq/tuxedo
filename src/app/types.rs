@@ -174,6 +174,92 @@ impl FromStr for GroupBy {
     }
 }
 
+/// Order of the projects and contexts listed in the filters sidebar and
+/// stepped through by the `fp` / `fc` pickers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FilterOrder {
+    /// Most open tasks first, ties alphabetical.
+    #[default]
+    Count,
+    /// Case-insensitive alphabetical.
+    Alpha,
+}
+
+impl fmt::Display for FilterOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Count => "count",
+            Self::Alpha => "alpha",
+        })
+    }
+}
+
+impl FromStr for FilterOrder {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "count" => Ok(Self::Count),
+            "alpha" => Ok(Self::Alpha),
+            _ => Err(()),
+        }
+    }
+}
+
+/// A section of the filters sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterSection {
+    Saved,
+    Projects,
+    Contexts,
+}
+
+impl FilterSection {
+    /// Sidebar order when the config doesn't set `filter_sections`.
+    pub const DEFAULT_ORDER: [Self; 3] = [Self::Projects, Self::Contexts, Self::Saved];
+
+    /// Parse a comma-separated section list. Unknown and repeated names are
+    /// dropped; sections left out are appended in default order. A list
+    /// naming no known section yields an empty vec (unset).
+    pub fn parse_list(v: &str) -> Vec<Self> {
+        let mut out: Vec<Self> = Vec::with_capacity(3);
+        for s in v.split(',').filter_map(|s| s.trim().parse::<Self>().ok()) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        if !out.is_empty() {
+            for s in Self::DEFAULT_ORDER {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+}
+
+impl fmt::Display for FilterSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Saved => "saved",
+            Self::Projects => "projects",
+            Self::Contexts => "contexts",
+        })
+    }
+}
+
+impl FromStr for FilterSection {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "saved" => Ok(Self::Saved),
+            "projects" => Ok(Self::Projects),
+            "contexts" => Ok(Self::Contexts),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Density {
     Compact,

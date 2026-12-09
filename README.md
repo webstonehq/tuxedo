@@ -754,6 +754,30 @@ task; `o` only opens an existing linked note.
 notes_dir = "~/notes"
 ```
 
+### Filters sidebar
+
+The sidebar lists projects and contexts with the most open tasks first. To
+list them alphabetically (case-insensitive) instead, set:
+
+```toml
+filter_order = alpha
+```
+
+The `fp` / `fc` pickers step through tags in the same order. `count` is the
+default.
+
+`filter_sections` sets the order of the sidebar sections — useful when a long
+project list pushes the others off screen:
+
+```toml
+filter_sections = saved, projects, contexts
+```
+
+Sections are `saved`, `projects`, and `contexts`. Unknown or repeated names are
+ignored and any section you leave out is appended in the default order
+(`projects, contexts, saved`). Both settings are config-only and hot-reload
+like every other field.
+
 ### Priority presets
 
 `p` cycles the selected task's priority. The ring defaults to

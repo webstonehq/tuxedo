@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::app::WeekStart;
-use crate::app::{Density, GroupBy, Sort};
+use crate::app::{Density, FilterOrder, FilterSection, GroupBy, Sort};
 use crate::hooks::HookConfig;
 
 /// Archive (done.txt) tags offered by autocomplete.
@@ -117,6 +117,13 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// Order of projects/contexts in the filters sidebar and the `fp`/`fc`
+    /// pickers. `None` means `count`. Serialized as `filter_order = alpha`.
+    pub filter_order: Option<FilterOrder>,
+    /// Filters sidebar section order, normalized by
+    /// [`FilterSection::parse_list`] (always all three sections, or empty
+    /// for unset). Serialized as `filter_sections = saved, projects, contexts`.
+    pub filter_sections: Vec<FilterSection>,
 }
 
 impl Config {
@@ -248,6 +255,8 @@ fn parse(s: &str) -> Config {
             // whole file, matching this parser's forward-compatible habit.
             "priorities" => c.priorities = parse_priorities(v),
             "week_start" => c.week_start = v.parse().ok(),
+            "filter_order" => c.filter_order = v.parse().ok(),
+            "filter_sections" => c.filter_sections = FilterSection::parse_list(v),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
             "include_in_autocomplete" => {
@@ -358,6 +367,13 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.week_start {
         let _ = writeln!(out, "week_start = {}", quote(&v.to_string()));
+    }
+    if let Some(v) = c.filter_order {
+        let _ = writeln!(out, "filter_order = {}", quote(&v.to_string()));
+    }
+    if !c.filter_sections.is_empty() {
+        let joined: Vec<String> = c.filter_sections.iter().map(ToString::to_string).collect();
+        let _ = writeln!(out, "filter_sections = {}", quote(&joined.join(", ")));
     }
     if let Some(v) = c.recurrence_builder {
         let _ = writeln!(out, "recurrence_builder = {v}");
@@ -505,6 +521,12 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            filter_order: Some(FilterOrder::Alpha),
+            filter_sections: vec![
+                FilterSection::Saved,
+                FilterSection::Contexts,
+                FilterSection::Projects,
+            ],
         };
 
         let s = serialize(&c);
@@ -535,6 +557,41 @@ mod tests {
             parse("include_in_autocomplete = misc").include_in_autocomplete,
             None
         );
+    }
+
+    #[test]
+    fn filter_order_parses_known_values_only() {
+        assert_eq!(parse("").filter_order, None);
+        assert_eq!(
+            parse("filter_order = alpha").filter_order,
+            Some(FilterOrder::Alpha)
+        );
+        assert_eq!(
+            parse("filter_order = \"count\"").filter_order,
+            Some(FilterOrder::Count)
+        );
+        assert_eq!(parse("filter_order = random").filter_order, None);
+    }
+
+    #[test]
+    fn filter_sections_normalize_order() {
+        use FilterSection::{Contexts, Projects, Saved};
+        let sections = |v: &str| parse(&format!("filter_sections = {v}")).filter_sections;
+        assert_eq!(
+            sections("saved, projects, contexts"),
+            [Saved, Projects, Contexts]
+        );
+        // Missing sections are appended in default order.
+        assert_eq!(sections("saved"), [Saved, Projects, Contexts]);
+        assert_eq!(sections("contexts"), [Contexts, Projects, Saved]);
+        // Unknown and duplicate names are ignored; whitespace is forgiven.
+        assert_eq!(
+            sections(" contexts ,bogus, contexts,,saved"),
+            [Contexts, Saved, Projects]
+        );
+        // Nothing usable means unset.
+        assert!(sections("bogus, ").is_empty());
+        assert!(sections("").is_empty());
     }
 
     #[test]
@@ -797,6 +854,8 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            filter_order: Some(FilterOrder::Count),
+            filter_sections: Vec::new(),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

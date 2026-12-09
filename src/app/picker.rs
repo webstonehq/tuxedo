@@ -7,7 +7,7 @@ impl App {
     /// first project (falling back to the current filter, then alphabetical
     /// first). Inside the picker, j/k cycle through projects.
     pub fn enter_pick_project(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.projects);
+        let all = unique_values(self.store.tasks(), self.prefs.filter_order, |t| &t.projects);
         if all.is_empty() {
             self.flash("no projects");
             return;
@@ -27,7 +27,7 @@ impl App {
     }
 
     pub fn enter_pick_context(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.contexts);
+        let all = unique_values(self.store.tasks(), self.prefs.filter_order, |t| &t.contexts);
         if all.is_empty() {
             self.flash("no contexts");
             return;
@@ -118,7 +118,8 @@ impl App {
     pub fn pick_step(&mut self, forward: bool) {
         match self.mode {
             Mode::PickProject => {
-                let all = unique_values(self.store.tasks(), |t| &t.projects);
+                let all =
+                    unique_values(self.store.tasks(), self.prefs.filter_order, |t| &t.projects);
                 if all.is_empty() {
                     return;
                 }
@@ -128,7 +129,8 @@ impl App {
                 self.flash_pick_project();
             }
             Mode::PickContext => {
-                let all = unique_values(self.store.tasks(), |t| &t.contexts);
+                let all =
+                    unique_values(self.store.tasks(), self.prefs.filter_order, |t| &t.contexts);
                 if all.is_empty() {
                     return;
                 }
@@ -157,7 +159,7 @@ impl App {
     }
 
     fn flash_pick_project(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.projects);
+        let all = unique_values(self.store.tasks(), self.prefs.filter_order, |t| &t.projects);
         if let Some(cur) = self.filter.project.clone() {
             let pos = position_of(&all, &cur);
             self.flash(format!("+{}  ({}/{})", cur, pos + 1, all.len()));
@@ -165,7 +167,7 @@ impl App {
     }
 
     fn flash_pick_context(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.contexts);
+        let all = unique_values(self.store.tasks(), self.prefs.filter_order, |t| &t.contexts);
         if let Some(cur) = self.filter.context.clone() {
             let pos = position_of(&all, &cur);
             self.flash(format!("@{}  ({}/{})", cur, pos + 1, all.len()));
@@ -358,5 +360,21 @@ mod tests {
         // Backward from finance → health
         app.pick_step(false);
         assert_eq!(app.filter.project.as_deref(), Some("health"));
+    }
+
+    #[test]
+    fn picker_steps_in_configured_alpha_order() {
+        let mut app = build_app("a +zeta\nb +zeta\nc +Beta\nd +alpha\n");
+        app.prefs.filter_order = crate::app::FilterOrder::Alpha;
+        app.enter_pick_project();
+        // Cursor task's project seeds the picker; stepping follows the
+        // same case-insensitive order the sidebar shows.
+        assert_eq!(app.filter.project.as_deref(), Some("zeta"));
+        app.pick_step(true);
+        assert_eq!(app.filter.project.as_deref(), Some("alpha"));
+        app.pick_step(true);
+        assert_eq!(app.filter.project.as_deref(), Some("Beta"));
+        app.pick_step(true);
+        assert_eq!(app.filter.project.as_deref(), Some("zeta"));
     }
 }

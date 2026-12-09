@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::types::{Density, GroupBy, Sort};
 use crate::app::WeekStart;
-use crate::config::{ArchiveAutocomplete, Config};
+use crate::config::{ArchiveAutocomplete, Config, StatusMarkers};
 use crate::theme::{self, Theme};
 
 #[derive(Debug, Clone)]
@@ -61,6 +61,9 @@ pub struct Prefs {
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
     pub priority_presets: Vec<char>,
+    /// Bracket status marker coloring. Config-only; see
+    /// `Config::status_markers`.
+    pub status_markers: StatusMarkers,
 }
 
 /// Ring used when the config names no usable priority letters.
@@ -99,6 +102,7 @@ impl Prefs {
             } else {
                 cfg.priorities
             },
+            status_markers: cfg.status_markers.unwrap_or_default(),
         }
     }
 

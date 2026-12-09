@@ -117,6 +117,43 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// How bracket status markers (`[ ]`, `[x]`, `[!]`, ...) in task text are
+    /// colored. `None` means off. Serialized as `status_markers = "fg"`.
+    pub status_markers: Option<StatusMarkers>,
+}
+
+/// Rendering mode for bracket status markers in task rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StatusMarkers {
+    /// Markers render as plain text.
+    #[default]
+    Off,
+    /// Marker characters take the marker color.
+    Fg,
+    /// Marker gets a colored background.
+    Bg,
+}
+
+impl StatusMarkers {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fg => "fg",
+            Self::Bg => "bg",
+        }
+    }
+}
+
+impl std::str::FromStr for StatusMarkers {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "off" => Ok(Self::Off),
+            "fg" => Ok(Self::Fg),
+            "bg" => Ok(Self::Bg),
+            _ => Err(()),
+        }
+    }
 }
 
 impl Config {
@@ -250,6 +287,7 @@ fn parse(s: &str) -> Config {
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
+            "status_markers" => c.status_markers = v.parse().ok(),
             "include_in_autocomplete" => {
                 c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
             }
@@ -364,6 +402,9 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
+    }
+    if let Some(v) = c.status_markers {
+        let _ = writeln!(out, "status_markers = {}", quote(v.as_str()));
     }
     match &c.include_in_autocomplete {
         None => {}
@@ -505,6 +546,7 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            status_markers: Some(StatusMarkers::Bg),
         };
 
         let s = serialize(&c);
@@ -797,6 +839,7 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            status_markers: Some(StatusMarkers::Bg),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

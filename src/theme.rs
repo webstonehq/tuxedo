@@ -136,6 +136,19 @@ elements! {
 
     /// `▸` / `✓` glyph on the cursor row of the task list.
     list_cursor_marker = "list.cursor_marker" => |t| t.accent;
+
+    /// `[ ]` / `[_]` open status marker.
+    marker_open = "marker.open" => |t| t.overdue;
+    /// `[x]` done status marker.
+    marker_done = "marker.done" => |t| t.project;
+    /// `[-]` cancelled status marker.
+    marker_cancelled = "marker.cancelled" => |t| t.dim;
+    /// `[i]` info status marker.
+    marker_info = "marker.info" => |t| t.pri_d;
+    /// `[!]` important status marker, and the `[.]` `[..]` `[·]` WIP dots.
+    marker_important = "marker.important" => |t| t.context;
+    /// `[?]` question status marker.
+    marker_question = "marker.question" => |t| t.accent;
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {

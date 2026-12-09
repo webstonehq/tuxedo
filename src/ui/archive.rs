@@ -106,6 +106,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             match_term: None,
             today: app.today(),
             hidden_keys: &app.prefs.hidden_keys,
+            status_markers: app.prefs.status_markers,
             blocked: false,
         };
         if i == app.cursor {

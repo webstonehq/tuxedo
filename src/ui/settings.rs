@@ -80,6 +80,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             "  show blocked in list",
             Some(format!("{}  (B to toggle)", on(app.prefs.show_blocked))),
         ),
+        (
+            "  status markers",
+            Some(app.prefs.status_markers.as_str().into()),
+        ),
         ("", Some("".into())),
         ("BEHAVIOR", None),
         (

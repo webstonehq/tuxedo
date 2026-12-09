@@ -616,7 +616,14 @@ when both are set. The header lists every selected tag (`+work|+home`), and
 
 Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`, `fg`,
 `za`) show a `g…` / `d…` / `y…` / `f…` / `z…` indicator in the status-bar mode
-chip while the leader is armed; the window is 600 ms.
+chip while the leader is armed; the window is 600 ms. While it is armed, the
+status-bar hints list the keys that can follow it and what they do (e.g.
+`p filter by project · c filter by context · f pick saved filter · …` after
+`f`), including chords you define in `keybinds.toml` (a custom `mp` shows up
+after `m`) and leaving out chords a custom binding shadows. Entries that don't
+fit a narrow terminal are dropped and marked with `…`. The list disappears
+when the chord completes, when another key (such as `Esc`) cancels it, or
+when the window runs out.
 
 Copy uses the OSC 52 terminal escape, so it works locally and over SSH on
 any terminal that supports it (kitty, alacritty, wezterm, iTerm2, foot,

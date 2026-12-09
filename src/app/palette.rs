@@ -320,6 +320,12 @@ impl CommandPaletteState {
     }
 }
 
+/// Palette label for `action`, or `None` for `ArmF` (a bare chord leader
+/// with no entry of its own).
+pub fn label(action: Action) -> Option<&'static str> {
+    ENTRIES.iter().find(|e| e.action == action).map(|e| e.label)
+}
+
 /// One filtered hit: the index into `ENTRIES`, plus the matched byte offsets
 /// inside that entry's label (for highlighting).
 #[derive(Debug, Clone)]

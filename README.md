@@ -280,6 +280,23 @@ shown` footer, matching todo.txt-cli.
 
 Global flags may appear before the subcommand (`tuxedo -f del 3`).
 
+**Add-ons:** tuxedo runs [todo.txt-cli add-ons](https://github.com/todotxt/todo.txt-cli/wiki/Creating-and-Installing-Add-ons)
+unchanged. `tuxedo ACTION [args...]` looks for an executable `ACTION/ACTION`
+or `ACTION` in the first existing actions directory of `$TODO_ACTIONS_DIR`,
+`~/.todo/actions`, `~/.todo.actions.d`, and
+`${XDG_CONFIG_HOME:-~/.config}/todo/actions`, and runs it as
+`ACTION ACTION [args...]` with `TODO_DIR`, `TODO_FILE`, `DONE_FILE`,
+`REPORT_FILE`, `TODO_ACTIONS_DIR`, `TODO_SH` / `TODO_FULL_SH` (the tuxedo
+binary) and, with `-f`, `TODOTXT_FORCE=1` exported. Its exit code becomes
+tuxedo's.
+
+- As in todo.sh, an add-on named after a built-in command overrides it;
+  `tuxedo command ACTION ...` always runs the built-in.
+- Any other `ACTION` is only treated as an add-on when no file or directory
+  of that name exists in the current directory, so `tuxedo notes.txt` keeps
+  opening `notes.txt` in the TUI.
+- `tuxedo listaddons` lists the installed add-ons.
+
 **Differences from todo.txt-cli:** `do` marks a task complete but does **not**
 auto-archive it — completed tasks stay in the file until you run `archive` (or
 press `A` in the TUI), matching tuxedo's interactive model. There is no `-d`

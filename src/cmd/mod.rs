@@ -2,6 +2,7 @@
 //! [`Store`]. A recognized subcommand runs once; otherwise the binary launches
 //! the TUI.
 
+mod addons;
 mod json;
 
 use anyhow::{Context, Result};
@@ -53,7 +54,7 @@ fn find_subcommand(argv: &[String]) -> Option<usize> {
     let mut i = 0;
     while i < argv.len() {
         let a = argv[i].as_str();
-        if a == "--json" || a == "-f" || a == "--force" {
+        if is_global_flag(a) {
             i += 1;
         } else {
             return SUBCOMMANDS.contains(&a).then_some(i);
@@ -67,6 +68,50 @@ fn find_subcommand(argv: &[String]) -> Option<usize> {
 /// invocation, so the caller falls through to the TUI. Otherwise returns the
 /// process exit code (0 ok, 1 user error, 2 usage error).
 pub fn run(argv: &[String]) -> Result<Option<i32>> {
+    let Some(pos) = argv.iter().position(|a| !is_global_flag(a)) else {
+        return run_builtin(argv);
+    };
+    let token = argv[pos].as_str();
+    match token {
+        // todo.sh: `command ACTION` runs the built-in, bypassing add-ons.
+        "command" => {
+            let mut rest = argv.to_vec();
+            rest.remove(pos);
+            match run_builtin(&rest)? {
+                Some(code) => Ok(Some(code)),
+                None => Ok(Some(usage("command ACTION [args...]"))),
+            }
+        }
+        "listaddons" => {
+            for name in addons::list() {
+                println!("{name}");
+            }
+            Ok(Some(0))
+        }
+        _ if addon_candidate(token) => match addons::find(token) {
+            Some((dir, exe)) => {
+                let force = argv[..pos].iter().any(|a| a == "-f" || a == "--force");
+                addons::run(&dir, &exe, token, &argv[pos + 1..], force).map(Some)
+            }
+            None => run_builtin(argv),
+        },
+        _ => run_builtin(argv),
+    }
+}
+
+fn is_global_flag(a: &str) -> bool {
+    a == "--json" || a == "-f" || a == "--force"
+}
+
+/// Whether `token` may name an add-on. Add-ons override built-in commands
+/// (as in todo.sh); any other token is an add-on only when no file or
+/// directory of that name exists, so `tuxedo notes.txt` still opens the file.
+fn addon_candidate(token: &str) -> bool {
+    SUBCOMMANDS.contains(&token)
+        || (!matches!(token, "help" | "update") && !std::path::Path::new(token).exists())
+}
+
+fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     let Some(cmd_pos) = find_subcommand(argv) else {
         return Ok(None);
     };

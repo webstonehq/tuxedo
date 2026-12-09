@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::app::WeekStart;
 use crate::app::{Density, GroupBy, Sort};
 use crate::hooks::HookConfig;
+use crate::theme::ColorMode;
 
 /// Archive (done.txt) tags offered by autocomplete.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +118,9 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// Color depth: `auto` (default), `truecolor`, or `256`. Read once at
+    /// startup. Serialized as `color_mode = "256"`.
+    pub color_mode: Option<ColorMode>,
 }
 
 impl Config {
@@ -250,6 +254,7 @@ fn parse(s: &str) -> Config {
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
+            "color_mode" => c.color_mode = v.parse().ok(),
             "include_in_autocomplete" => {
                 c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
             }
@@ -365,6 +370,9 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
     }
+    if let Some(v) = c.color_mode {
+        let _ = writeln!(out, "color_mode = {}", quote(&v.to_string()));
+    }
     match &c.include_in_autocomplete {
         None => {}
         Some(ArchiveAutocomplete::All) => {
@@ -471,6 +479,24 @@ mod tests {
     }
 
     #[test]
+    fn color_mode_parses_and_rejects_unknown() {
+        assert_eq!(
+            parse("color_mode = 256\n").color_mode,
+            Some(ColorMode::Ansi256)
+        );
+        assert_eq!(
+            parse("color_mode = \"truecolor\"\n").color_mode,
+            Some(ColorMode::Truecolor)
+        );
+        assert_eq!(
+            parse("color_mode = auto\n").color_mode,
+            Some(ColorMode::Auto)
+        );
+        assert_eq!(parse("color_mode = 16\n").color_mode, None);
+        assert_eq!(parse("").color_mode, None);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
@@ -505,6 +531,7 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            color_mode: Some(ColorMode::Ansi256),
         };
 
         let s = serialize(&c);
@@ -797,6 +824,7 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            color_mode: Some(ColorMode::Truecolor),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

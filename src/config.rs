@@ -173,6 +173,10 @@ pub struct Config {
     /// Column that means "done": `x` and moves into/out of it keep
     /// completion and `status:` in sync. Serialized as `done_status = done`.
     pub done_status: Option<String>,
+    /// Default directory for `tuxedo sync-vdir`: a vdir of `.ics` task files
+    /// kept in sync with a CalDAV server by pimsync or vdirsyncer. A leading
+    /// `~` is expanded. Serialized as `vdir = "~/.local/share/tasks/personal"`.
+    pub vdir: Option<String>,
 }
 
 /// The ISO display format used when `date_format` is unset or invalid.
@@ -424,6 +428,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         }
         "share_port" => c.share_port = v.parse().ok(),
         "notes_dir" if !v.trim().is_empty() => c.notes_dir = Some(v.to_string()),
+        "vdir" if !v.trim().is_empty() => c.vdir = Some(v.to_string()),
         // Comma-separated key list; surrounding whitespace trimmed and
         // empty entries (trailing/double comma) dropped so a hand-
         // edited line is forgiving.
@@ -553,6 +558,7 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
     sync_section(root, "filter", &c.filters);
     sync_section(root, "link", &c.link_templates);
     set(root, "notes_dir", c.notes_dir.as_deref().map(string));
+    set(root, "vdir", c.vdir.as_deref().map(string));
     let hidden = (!c.hidden_keys.is_empty()).then(|| string(&c.hidden_keys.join(", ")));
     set(root, "hide_keys", hidden);
     let priorities = (!c.priorities.is_empty()).then(|| {
@@ -930,6 +936,7 @@ mod tests {
             statuses: vec!["todo".into(), "in_dev".into(), "shipped".into()],
             default_status: Some("todo".into()),
             done_status: Some("shipped".into()),
+            vdir: Some("~/.local/share/tasks/personal".into()),
         };
 
         let s = serialize(&c);
@@ -1306,6 +1313,7 @@ mod tests {
             statuses: Vec::new(),
             default_status: None,
             done_status: None,
+            vdir: None,
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

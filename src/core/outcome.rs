@@ -209,6 +209,13 @@ pub enum BulkUpdateOutcome {
 }
 
 #[derive(Debug)]
+pub enum ReplaceOutcome {
+    Replaced,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
+#[derive(Debug)]
 pub enum ArchiveOutcome {
     Archived { count: usize },
     Nothing,

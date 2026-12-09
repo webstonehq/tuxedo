@@ -21,6 +21,8 @@ struct Args {
     json: bool,
     /// `-f`/`--force`: skip confirmation prompts (matches todo.sh's `-f`).
     force: bool,
+    /// `--dry-run`: report planned changes without writing (`sync-vdir`).
+    dry_run: bool,
     /// `-c`/`--color` → `Some(true)`, `-p`/`--plain` → `Some(false)`; the
     /// last one wins (todo.sh). `None` defers to the environment.
     color: Option<bool>,
@@ -30,12 +32,14 @@ struct Args {
 fn parse_args(rest: &[String]) -> Result<Args, String> {
     let mut json = false;
     let mut force = false;
+    let mut dry_run = false;
     let mut color = None;
     let mut free = Vec::new();
     for a in rest {
         match a.as_str() {
             "--json" => json = true,
             "-f" | "--force" => force = true,
+            "--dry-run" => dry_run = true,
             "-c" | "--color" => color = Some(true),
             "-p" | "--plain" => color = Some(false),
             // Consumed by `run` before path resolution.
@@ -49,6 +53,7 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
     Ok(Args {
         json,
         force,
+        dry_run,
         color,
         free,
     })
@@ -59,18 +64,55 @@ pub fn search_parent_dirs(cfg: &Config) -> bool {
     cfg.search_parent_dirs.unwrap_or(false)
 }
 
-/// tuxedo's own commands, dispatched outside [`SUBCOMMANDS`]. Unlike todo.sh's
+/// tuxedo's own commands (todo.sh has no such action). Unlike todo.sh's
 /// commands, an add-on can't override these: `tuxedo ACTION` always runs the
-/// built-in. Every tuxedo-specific command belongs here.
-pub const PROTECTED_COMMANDS: &[&str] = &["help", "update", "listaddons", "command", "serve"];
+/// built-in. Every tuxedo-specific command belongs here, whether it is
+/// dispatched by [`run_builtin`] (and so also listed in [`SUBCOMMANDS`]) or
+/// by `main`.
+pub const PROTECTED_COMMANDS: &[&str] = &[
+    "help",
+    "update",
+    "listaddons",
+    "command",
+    "serve",
+    "sync-vdir",
+];
 
-/// Every recognized todo.sh-compatible subcommand and alias. An add-on of
-/// the same name overrides one, as in todo.sh (`tuxedo command ACTION` runs
-/// the built-in regardless).
+/// Every one-shot command and alias [`run_builtin`] dispatches. An add-on of
+/// the same name overrides a todo.sh-compatible one, as in todo.sh
+/// (`tuxedo command ACTION` runs the built-in regardless); tuxedo's own are
+/// also in [`PROTECTED_COMMANDS`].
 const SUBCOMMANDS: &[&str] = &[
-    "add", "a", "append", "app", "prepend", "prep", "replace", "edit", "e", "pri", "p", "depri",
-    "dp", "done", "do", "complete", "del", "rm", "archive", "list", "ls", "listall", "lsa",
-    "listpri", "lsp", "listproj", "lsprj", "listcon", "lsc",
+    "add",
+    "a",
+    "append",
+    "app",
+    "prepend",
+    "prep",
+    "replace",
+    "edit",
+    "e",
+    "pri",
+    "p",
+    "depri",
+    "dp",
+    "done",
+    "do",
+    "complete",
+    "del",
+    "rm",
+    "archive",
+    "list",
+    "ls",
+    "listall",
+    "lsa",
+    "listpri",
+    "lsp",
+    "listproj",
+    "lsprj",
+    "listcon",
+    "lsc",
+    "sync-vdir",
 ];
 
 /// Locate the subcommand: the first non-global token, if it is a known
@@ -148,7 +190,15 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
 fn is_global_flag(a: &str) -> bool {
     matches!(
         a,
-        "--json" | "-f" | "--force" | "-c" | "--color" | "-p" | "--plain" | "--search-up"
+        "--json"
+            | "-f"
+            | "--force"
+            | "-c"
+            | "--color"
+            | "-p"
+            | "--plain"
+            | "--search-up"
+            | "--dry-run"
     )
 }
 
@@ -181,6 +231,10 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
             return Ok(Some(2));
         }
     };
+    if args.dry_run && cmd != "sync-vdir" {
+        eprintln!("tuxedo: --dry-run is only supported by sync-vdir");
+        return Ok(Some(2));
+    }
 
     // Path resolution: ./todo.txt (or, with search-up, the nearest ancestor
     // todo.txt), then $TODO_FILE / $TODO_DIR / $DONE_FILE.
@@ -195,9 +249,11 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut store = Store::open_sync_with_done(path, done, body, today);
+    let mut config_vdir = None;
     if is_mutating_command(&cmd) {
         store.set_hooks(cfg.hooks);
         store.set_track_updated(cfg.track_updated.unwrap_or(false));
+        config_vdir = cfg.vdir;
     }
 
     let json = args.json;
@@ -231,6 +287,7 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
         "listproj" | "lsprj" => cmd_listtags(&store, json, TagKind::Project, palette),
         "listcon" | "lsc" => cmd_listtags(&store, json, TagKind::Context, palette),
         "edit" | "e" => cmd_edit(&mut store, pos, json),
+        "sync-vdir" => cmd_sync_vdir(&mut store, pos, json, args.dry_run, config_vdir),
         other => {
             eprintln!("tuxedo: unknown command: {other}");
             2
@@ -268,6 +325,7 @@ fn is_mutating_command(cmd: &str) -> bool {
             | "del"
             | "rm"
             | "archive"
+            | "sync-vdir"
     )
 }
 
@@ -725,6 +783,84 @@ fn cmd_archive(store: &mut Store, json: bool) -> i32 {
         ArchiveOutcome::Aborted(_) => err("file changed on disk; nothing archived"),
         ArchiveOutcome::Error(e) => store_error(json, "archive", e),
     }
+}
+
+fn cmd_sync_vdir(
+    store: &mut Store,
+    pos: &[String],
+    json: bool,
+    dry_run: bool,
+    config_vdir: Option<String>,
+) -> i32 {
+    let dir = match (pos, config_vdir) {
+        ([dir], _) => std::path::PathBuf::from(dir),
+        ([], Some(dir)) => crate::note::expand_tilde(dir.trim()),
+        _ => return usage("sync-vdir [DIR]  (DIR defaults to `vdir` in config.toml)"),
+    };
+    if !dir.is_dir() {
+        return store_error(
+            json,
+            "sync-vdir",
+            format!("{}: not a directory", dir.display()),
+        );
+    }
+    let Some(state) = crate::vdir::state_path(store.file_path(), &dir) else {
+        return store_error(json, "sync-vdir", "no state directory: set HOME");
+    };
+    let report = match crate::vdir::sync(store, &dir, &state, dry_run) {
+        Ok(r) => r,
+        Err(e) => return store_error(json, "sync-vdir", format!("{e:#}")),
+    };
+    if json {
+        let mut s = String::from("{\"ok\":true,\"action\":\"sync-vdir\",\"dry_run\":");
+        s.push_str(if dry_run { "true" } else { "false" });
+        s.push_str(",\"uids_assigned\":");
+        s.push_str(&report.uids_assigned.to_string());
+        s.push_str(",\"changes\":[");
+        for (i, c) in report.changes.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str("{\"op\":\"");
+            s.push_str(c.kind.as_str());
+            s.push_str("\",\"uid\":");
+            json::esc(&c.uid, &mut s);
+            s.push_str(",\"summary\":");
+            json::esc(&c.summary, &mut s);
+            s.push('}');
+        }
+        s.push_str("],\"warnings\":");
+        s.push_str(&json::string_array(&report.warnings));
+        s.push('}');
+        println!("{s}");
+        return 0;
+    }
+    for w in &report.warnings {
+        eprintln!("tuxedo: {w}");
+    }
+    for c in &report.changes {
+        println!("{:<12} {} (uid:{})", c.kind.as_str(), c.summary, c.uid);
+    }
+    let mut footer = format!("{}: ", file_prefix(store));
+    footer.push_str(&match report.changes.len() {
+        0 => "already in sync".to_string(),
+        1 => "1 change".to_string(),
+        n => format!("{n} changes"),
+    });
+    match report.conflicts() {
+        0 => {}
+        n => footer.push_str(&format!(", {n} conflict(s) resolved in favour of todo.txt")),
+    }
+    if report.uids_assigned > 0 {
+        footer.push_str(&format!(", {} uid tag(s) added", report.uids_assigned));
+    }
+    footer.push_str(if dry_run {
+        " (dry run, nothing written)."
+    } else {
+        "."
+    });
+    println!("{footer}");
+    0
 }
 
 // ----- listing commands --------------------------------------------------

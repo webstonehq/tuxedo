@@ -230,6 +230,9 @@ fn print_usage() {
     println!("  listaddons                list installed todo.txt-cli add-ons");
     println!("  command ACTION [args]     run a built-in ACTION, bypassing add-ons");
     println!("  serve [start|stop|status] run the phone capture server (see above)");
+    println!(
+        "  sync-vdir [DIR]           two-way sync with a vdir of .ics tasks (CalDAV via pimsync)"
+    );
     println!("  update                    print instructions for upgrading tuxedo");
     println!();
     println!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
@@ -237,12 +240,13 @@ fn print_usage() {
     println!(
         "~/.todo/actions, ~/.todo.actions.d, ~/.config/todo/actions). Add-ons override todo.sh built-ins"
     );
-    println!("(not help/update/listaddons/command/serve); a non-built-in ACTION that names an");
-    println!("existing file opens that file instead.");
+    println!("(not help/update/listaddons/command/serve/sync-vdir); a non-built-in ACTION that");
+    println!("names an existing file opens that file instead.");
     println!();
     println!("Options:");
     println!("  -f, --force      skip confirmation prompts (e.g. for del)");
     println!("      --json       machine-readable output for the commands above");
+    println!("      --dry-run    sync-vdir: show planned changes without writing");
     println!("  -h, --help       show this message and exit");
     println!("  -V, --version    print version and exit");
     println!("      --sample     open the sample todo.txt in the TUI");

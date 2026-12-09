@@ -1,13 +1,13 @@
 use super::Store;
 use super::outcome::{
     AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, BulkUpdateOutcome, CompleteOutcome,
-    DeleteOutcome, EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError,
-    SubtaskOutcome, TagOutcome,
+    DeleteOutcome, EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, ReplaceOutcome,
+    StoreError, SubtaskOutcome, TagOutcome,
 };
 use crate::core::outcome::RenameOutcome;
 use crate::hooks::HookEvent;
 use crate::recurrence::{self, RecSpec};
-use crate::todo::{self, TagError};
+use crate::todo::{self, TagError, Task};
 
 impl Store {
     pub fn toggle_complete(&mut self, abs: usize) -> CompleteOutcome {
@@ -754,6 +754,42 @@ impl Store {
         match self.persist_with_hook(HookEvent::Delete) {
             Ok(()) => BulkDeleteOutcome::Done { deleted },
             Err(e) => BulkDeleteOutcome::Error(e),
+        }
+    }
+
+    /// Replace the whole live list in one atomic write (CLI `sync-vdir`), as
+    /// one undo step. The `before_mutation` hook sees the lines that change
+    /// (each removed or rewritten line, then each new one) and can veto the
+    /// whole replacement, leaving memory and disk untouched. Imported lines
+    /// are written as given: no `updated:` stamp, so a synced line keeps
+    /// matching its counterpart on the other side.
+    pub fn replace_all(&mut self, tasks: Vec<Task>) -> ReplaceOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return ReplaceOutcome::Aborted(other),
+        }
+        let old: std::collections::HashSet<&str> =
+            self.tasks.iter().map(|t| t.raw.as_str()).collect();
+        let new: std::collections::HashSet<&str> = tasks.iter().map(|t| t.raw.as_str()).collect();
+        let affected = self
+            .tasks
+            .iter()
+            .map(|t| t.raw.as_str())
+            .filter(|r| !new.contains(r))
+            .chain(
+                tasks
+                    .iter()
+                    .map(|t| t.raw.as_str())
+                    .filter(|r| !old.contains(r)),
+            );
+        if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
+            return ReplaceOutcome::Error(e);
+        }
+        self.push_history();
+        self.tasks = tasks;
+        match self.persist_with_hook(HookEvent::Update) {
+            Ok(()) => ReplaceOutcome::Replaced,
+            Err(e) => ReplaceOutcome::Error(e),
         }
     }
 

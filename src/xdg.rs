@@ -1,5 +1,5 @@
-//! XDG Base Directory resolution shared between `config`, `theme`, and the
-//! background capture server's pidfile.
+//! XDG Base Directory resolution shared between `config`, `theme`, the
+//! background capture server's pidfile, and vdir sync state.
 
 use std::path::PathBuf;
 

@@ -293,6 +293,7 @@ tuxedo ls --json | jq .                              # machine-readable output
 | `listpri` | `lsp` | `[PRIORITY]` | List prioritized tasks (optionally a single priority). |
 | `listproj` | `lsprj` | | List all `+projects`. |
 | `listcon` | `lsc` | | List all `@contexts`. |
+| `sync-vdir` | | `[DIR]` | Two-way sync with a vdir of `.ics` tasks; see [CalDAV sync](#caldav-sync). `DIR` defaults to `vdir` in `config.toml`. |
 
 **Task numbers** are 1-based line numbers in the file, exactly as printed by
 `list` — stable regardless of how the list is filtered or sorted. `list`
@@ -307,6 +308,8 @@ shown` footer, matching todo.txt-cli.
   No prompts or footers are written in this mode.
 - `-c`, `--color` / `-p`, `--plain` — force colored or plain listings (the
   last one given wins).
+- `--dry-run` — `sync-vdir` only: print the planned changes without writing
+  anything.
 
 Global flags may appear before the subcommand (`tuxedo -f del 3`).
 
@@ -338,8 +341,8 @@ tuxedo's.
 
 - As in todo.sh, an add-on named after a built-in todo.sh command overrides
   it; `tuxedo command ACTION ...` always runs the built-in. tuxedo's own
-  commands (`help`, `update`, `listaddons`, `command`, `serve`) are never
-  overridden.
+  commands (`help`, `update`, `listaddons`, `command`, `serve`, `sync-vdir`)
+  are never overridden.
 - `TODO_FILE` / `DONE_FILE` resolve like the built-in commands': `./todo.txt`
   first, or with `--search-up` (or `search_parent_dirs = true`) the nearest
   ancestor `todo.txt`; `TODO_DIR` is that file's directory. Global flags
@@ -984,6 +987,106 @@ instead of starting a second one; a TUI on a different file binds its own.
 On Windows the background server is started as a detached process and
 stopped with `taskkill`.
 
+## CalDAV sync
+
+Tuxedo doesn't talk to CalDAV servers itself. `tuxedo sync-vdir` syncs
+todo.txt with a *vdir* — a local directory holding one `.ics` file per task —
+and [pimsync](https://pimsync.whynothugo.nl/) (or its predecessor
+[vdirsyncer](https://github.com/pimutils/vdirsyncer)) syncs that directory
+with your server.
+
+1. Set up pimsync with a `caldav` storage for your server and a
+   `vdir/icalendar` storage for the local copy, paired together:
+
+   ```text
+   storage tasks_local {
+       type vdir/icalendar
+       path ~/.local/share/calendars
+   }
+   storage tasks_remote {
+       type caldav
+       url https://dav.example.com/
+       username me
+       password {
+           cmd pass show dav.example.com
+       }
+   }
+   pair tasks {
+       storage_a tasks_local
+       storage_b tasks_remote
+       collections all
+   }
+   ```
+
+   Each collection (task list) becomes a subdirectory of `path`; that
+   subdirectory is the vdir tuxedo syncs with.
+
+2. Point tuxedo at the task list and hide the `uid:` tags it adds:
+
+   ```toml
+   vdir = "~/.local/share/calendars/tasks"
+   hide_keys = "uid"
+   ```
+
+3. Sync in this order, e.g. from cron or a shell alias:
+
+   ```sh
+   pimsync sync && tuxedo sync-vdir && pimsync sync
+   ```
+
+Run `tuxedo sync-vdir --dry-run` first to see what would change; add `--json`
+for machine-readable output.
+
+The first sync adds a `uid:` tag to every task: that's how a line stays linked
+to its `.ics` file across edits. Each task maps to a VTODO like this:
+
+| todo.txt | VTODO |
+| --- | --- |
+| description (without tags) | `SUMMARY` |
+| `(A)` / `(B)` / `(C)`–`(Z)`, or `pri:X` on a done line | `PRIORITY` 1 / 5 / 9 (from other apps: 1–4 → `A`, 5 → `B`, 6–9 → `C`) |
+| `due:` / `due:YYYY-MM-DDTHH:MM` | `DUE` as a DATE / a floating local DATE-TIME (`DTSTART` follows its value type) |
+| `t:` (absolute dates only) | `DTSTART` |
+| `x` and the done date | `STATUS:COMPLETED` and `COMPLETED` |
+| creation date | `CREATED` |
+| `+project` / `@context` | `CATEGORIES` (`project`, `@context`) |
+| `rec:Nd`/`Nw`/`Nm`/`Ny`, `rec:1b` | `RRULE` (daily/weekly/monthly/yearly, weekdays) |
+
+The whole line is also stored in an `X-TUXEDO-LINE` property, so notes, `id:`
+links, and other tags survive the round trip: when another app edits a task,
+only the fields it changed are rewritten on the line (a changed summary moves
+the line's tags after the new text). On the other side, properties tuxedo
+doesn't map — alarms, descriptions, a recurrence rule it can't express — are
+left untouched when tuxedo updates an `.ics` file. A `DUE` in UTC is read as
+local time; a `DUE` with a `TZID` is read as its wall-clock time. Completing
+a task in another app keeps its priority as a `pri:X` tag, like `x` does, and
+reopening it there restores `(X)`. Tags tuxedo doesn't map (`status:`, `id:` /
+`p:` subtask links, `updated:`, `note:`) stay on the line.
+
+`sync-vdir` finds todo.txt like the other commands (`./todo.txt` first, or the
+nearest ancestor with `--search-up` / `search_parent_dirs = true`). Its
+todo.txt write goes through the [`before_mutation` hook](#pre--and-post-commit-hooks)
+as one `update`; a veto aborts the sync before any `.ics` file or sync state is
+written. Like `serve`, it is a tuxedo command, so an add-on can't shadow it.
+
+Every sync compares both sides against the state of the previous sync, kept
+in `${XDG_STATE_HOME:-~/.local/state}/tuxedo/vdir/`:
+
+- A task changed on one side is copied to the other.
+- A task changed on both sides is a **conflict: todo.txt wins** and its
+  `.ics` file is overwritten. Conflicts are listed in the output.
+- A task deleted on one side and unchanged on the other is deleted on the
+  other side too. If it was changed on the other side, it is restored.
+- A new task on either side is created on the other.
+- Tasks archived to `done.txt` are pushed one last time as completed and then
+  left on the server, so other apps keep the history. Later edits to them in
+  other apps aren't imported.
+
+Completing a recurring task in tuxedo spawns its next occurrence, which keeps
+the `uid:` (and so the same server task, with the new due date and time and a
+shifted `t:` threshold, so `DUE` and `DTSTART` move together); the completed
+copy gets a fresh `uid:` and syncs as its own completed task. Completing it in
+another app just marks the line done.
+
 ## Configuration
 
 Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling
@@ -992,7 +1095,8 @@ all update the file. It is standard TOML, and tuxedo's writes update it in
 place: your comments, key order, and keys tuxedo doesn't know are kept. Unknown
 keys are ignored, so older binaries don't break on newer files. A config from
 an older tuxedo that isn't valid TOML (e.g. `theme = Muted Slate` without
-quotes) still loads, and is rewritten as TOML the next time tuxedo saves it.
+quotes) still loads, and is rewritten as TOML the next time tuxedo saves it. `vdir` sets the default directory for
+[`tuxedo sync-vdir`](#caldav-sync).
 
 **Hot-reload.** Edits to `config.toml` are picked up while the TUI is running —
 change the theme, density, sort, layout, saved filters, or any other field and

@@ -139,7 +139,10 @@ fn editing(app: &App) -> Section {
                 keys(app, &[BeginPromptContext]),
                 "add/remove context".into(),
             ),
-            (keys(app, &[BeginPromptProject]), "add project".into()),
+            (
+                keys(app, &[BeginPromptProject, BeginPromptGithub]),
+                "add project / issue".into(),
+            ),
             (keys(app, &[CopyLine, CopyBody]), "copy line / body".into()),
             (keys(app, &[Undo]), "undo".into()),
         ],
@@ -213,6 +216,7 @@ fn system(app: &App) -> Section {
         vec![
             (keys(app, &[OpenCommandPalette]), "command palette".into()),
             (keys(app, &[OpenShare]), "share capture QR".into()),
+            (keys(app, &[OpenLink]), "open URL / link: tag".into()),
             (
                 keys(app, &[OpenHelp, OpenSettings]),
                 "help / settings".into(),

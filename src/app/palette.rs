@@ -220,6 +220,14 @@ pub const ENTRIES: &[PaletteEntry] = &[
         label: "Change week start",
         action: Action::ChangeWeekStart,
     },
+    PaletteEntry {
+        label: "Open task link",
+        action: Action::OpenLink,
+    },
+    PaletteEntry {
+        label: "Add GitHub issue to task",
+        action: Action::BeginPromptGithub,
+    },
 ];
 
 #[derive(Debug, Default, Clone)]

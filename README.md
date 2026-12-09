@@ -318,6 +318,7 @@ cycle_priority       = "p"
 move_task_down       = "J"
 move_task_up         = "K"
 begin_prompt_context = "c"
+begin_prompt_github  = "#"
 copy_line            = "yy"
 copy_body            = "yb"
 undo                 = "u"
@@ -353,6 +354,7 @@ toggle_line_num   = "L"
 
 # System
 open_command_palette = [":", "Ctrl-P"]
+open_link            = "Ctrl-O"
 open_share           = "s"
 open_help            = "?"
 open_settings        = ","
@@ -416,6 +418,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `J` / `K` | move task down / up within current sort ties |
 | `c` | add or remove a context |
 | `+` | add a project |
+| `#` | add a GitHub issue as `github:123` (type `123` or `#123`) |
 | `yy` | copy current line to clipboard |
 | `yb` | copy current body only (no priority, dates, projects, contexts, `key:value`) |
 | `u` | undo (50 levels) |
@@ -506,6 +509,7 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | `s` | share capture QR (phone PWA) |
 | `?` | help overlay |
 | `,` | settings overlay |
+| `Ctrl-O` | open the current task's link in your browser (see [Links](#links)) |
 | `q` | quit |
 
 Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`, `fg`,
@@ -532,8 +536,9 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
 - `key:value` — extension; `due:YYYY-MM-DD` is recognized for sort and
   due-bucket grouping in the list view. `note:<path>` is recognized by the
   note actions (`o` / `O`): relative paths resolve under `notes_dir`, then
-  `$NOTES_DIR`, then `~/notes`. Keys you'd rather not see can be hidden from
-  the rows via [`hide_keys`](#hiding-keyvalue-tags)
+  `$NOTES_DIR`, then `~/notes`. `link:<url>` is opened by `Ctrl-O` (see
+  [Links](#links)). Keys you'd rather not see can be hidden from the rows via
+  [`hide_keys`](#hiding-keyvalue-tags)
 - `due:` in the `/`-search box also accepts a range, using the same offset
   grammar as `rec:` and `t:`: `due:+1w` matches anything due between today
   and 7 days from now, `due:-3d` matches anything due between 3 days ago and
@@ -835,6 +840,30 @@ Matching is case-insensitive. Hiding is purely visual — the tags stay on
 disk untouched, still serialize, and still show in the detail pane's **RAW**
 section (a deliberate escape hatch). Searches still match hidden text; the
 hidden characters just aren't drawn.
+
+### Links
+
+`Ctrl-O` opens the current task's link with the system opener (`open` on
+macOS, `xdg-open` on Linux, `start` on Windows). The link is the first of
+these in the task, in the order they appear:
+
+- a bare `http://` or `https://` URL
+- a `link:<url>` tag, e.g. `link:https://example.com/spec`
+- a `<key>:<value>` tag whose key has a `link.<key>` template in `config.toml`
+
+A template is a URL with `{}` where the tag's value goes. With
+
+```toml
+link.github = "https://github.com/webstonehq/tuxedo/issues/{}"
+link.jira = "https://example.atlassian.net/browse/{}"
+```
+
+`github:123` opens `https://github.com/webstonehq/tuxedo/issues/123` and
+`jira:OPS-7` opens the matching Jira ticket. Templates without `{}` are
+ignored. `#` prompts for an issue number and appends a `github:<n>` tag;
+pressing `Ctrl-O` on a `github:` tag before `link.github` is set flashes a
+reminder to add it. If the opener can't be started or reports an error, the
+status bar says so and tuxedo keeps running.
 
 ### Blocked tasks
 

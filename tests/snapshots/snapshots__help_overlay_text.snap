@@ -19,18 +19,18 @@ expression: buffer_to_text(&buf)
    @l│    p                 cycle priority A→B→C→·    B                 show blocked in list  │     
    @p│    J / K             move task down / up       [ / ]             toggle filter / detail│     
      │    c                 add/remove context        T                 theme picker          │     
-     │    +                 add project               D                 cycle density         │     
+     │    + / #             add project / issue       D                 cycle density         │     
      │    yy / yb           copy line / body          L                 toggle line numbers   │     
      │    u                 undo                                                              │     
      │                                              SYSTEM                                    │     
      │  RECURRENCE (rec:)                             :, Ctrl-p         command palette       │     
      │    j, Tab / k        next / prev field         s                 share capture QR      │     
-     │    h, - / l, +       change value              ? / ,             help / settings       │     
-     │    Enter / Esc       save / cancel             q, Ctrl-c         quit                  │     
+     │    h, - / l, +       change value              Ctrl-o            open URL / link: tag  │     
+     │    Enter / Esc       save / cancel             ? / ,             help / settings       │     
+     │                                                q, Ctrl-c         quit                  │     
      │────────────────────────────────────────────────────────────────────────────────────────│     
      │  FORMAT                                                                                │     
      │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     
-     │    YYYY-MM-DD        creation / done date      rec:Nu            recur (u in d/w/m/y/b)│     
      └────────────────────────────────────────────────────────────────────────────────────────┘     
                                                                                                     
  HELP   ? close help                                         15 open · 2026-05-06 · tuxedo 2026.8.1

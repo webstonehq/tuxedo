@@ -13,6 +13,7 @@ pub mod editor;
 pub mod hooks;
 pub mod inbox;
 pub mod keybinds;
+pub mod link;
 pub mod nl;
 pub mod note;
 pub mod recurrence;

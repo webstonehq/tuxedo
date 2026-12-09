@@ -317,9 +317,10 @@ impl Task {
 
     /// Mark this task complete as of `today`. No-op if already done.
     /// The serialized line follows todo.txt convention: `x DONE CREATED BODY`,
-    /// where `BODY` has had any leading priority/created-date stripped. If the
-    /// task carried no creation date, `today` is used so the line stays well-
-    /// formed.
+    /// where `BODY` has had any leading priority/created-date stripped. A
+    /// priority is kept as a trailing `pri:X` tag (the spec forbids `(X)` on a
+    /// done line) so `unmark_done` can restore it. If the task carried no
+    /// creation date, `today` is used so the line stays well-formed.
     pub fn mark_done(&mut self, today: &str) -> Result<(), ParseError> {
         if self.done {
             return Ok(());
@@ -329,13 +330,15 @@ impl Task {
             .clone()
             .unwrap_or_else(|| today.to_string());
         let body = body_after_priority(&self.raw);
-        let new_raw = format!("x {today} {created} {body}");
+        let new_raw = match self.priority {
+            Some(p) => format!("x {today} {created} {body} pri:{p}"),
+            None => format!("x {today} {created} {body}"),
+        };
         self.replace_from_raw(&new_raw)
     }
 
-    /// Reverse `mark_done`: drop the leading `x ` and the done-date token.
-    /// Priority that was stripped at completion time is not recovered — the
-    /// user can re-set it after un-archiving.
+    /// Reverse `mark_done`: drop the leading `x ` and the done-date token, and
+    /// turn a `pri:X` tag back into a leading `(X)` priority.
     pub fn unmark_done(&mut self) -> Result<(), ParseError> {
         if !self.done {
             return Ok(());
@@ -353,7 +356,16 @@ impl Task {
         } else {
             after_x.to_string()
         };
-        self.replace_from_raw(&body)
+        let is_pri = |tok: &str| {
+            tok.strip_prefix("pri:")
+                .is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_uppercase())
+        };
+        let Some(pri) = body.split_whitespace().rfind(|t| is_pri(t)) else {
+            return self.replace_from_raw(&body);
+        };
+        let rest: Vec<&str> = body.split_whitespace().filter(|t| !is_pri(t)).collect();
+        let new_raw = format!("({}) {}", &pri[4..], rest.join(" "));
+        self.replace_from_raw(&new_raw)
     }
 
     /// Set or clear this task's priority. The priority byte is replaced in

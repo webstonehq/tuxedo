@@ -166,6 +166,14 @@ pub struct App {
     /// `filter.search` so duplicate queries don't strand j/k. Only
     /// meaningful while `Mode::PickSavedFilter`; re-seeded on each open.
     saved_pick_idx: usize,
+    /// Values pinned with `space` in the `fp`/`fc` picker; they stay in the
+    /// filter while j/k move the previewed value. Empty outside the pickers.
+    pick_pinned: Vec<String>,
+    /// Value the `fp`/`fc` picker currently previews (and `r` renames).
+    pick_current: Option<String>,
+    /// Mode a `+`/`c`/`#` prompt returns to on Enter/Esc, so a prompt opened
+    /// from Visual applies to the selection and keeps Visual on cancel.
+    prompt_prior: Mode,
     pub command_palette: CommandPaletteState,
     /// Vertical scroll offset (rows from the top of the line list) for each
     /// view, keyed by `View::idx()`. Updated at render time via `Cell` so the
@@ -281,6 +289,9 @@ impl App {
             saved_filters,
             saved_pick_restore: None,
             saved_pick_idx: 0,
+            pick_pinned: Vec::new(),
+            pick_current: None,
+            prompt_prior: Mode::Normal,
             command_palette: CommandPaletteState::default(),
             view_scroll: [Cell::new(0), Cell::new(0)],
             view_body_rect: [Cell::new(Rect::default()), Cell::new(Rect::default())],
@@ -689,25 +700,22 @@ impl App {
         self.detail_rect.get()
     }
 
-    /// Apply `target`'s filter if it isn't already active, otherwise clear
-    /// it.The toggle behind both sidebar and detail-pane filter clicks.
+    /// Add `target` to the active project/context filter, or remove it when
+    /// it's already selected. The toggle behind both sidebar and detail-pane
+    /// filter clicks; several projects (or contexts) can be active at once.
     pub fn toggle_filter_target(&mut self, target: FilterTarget) {
-        match target {
-            FilterTarget::Project(name) => {
-                if self.filter.project.as_deref() == Some(name.as_str()) {
-                    self.set_project_filter(None);
-                } else {
-                    self.set_project_filter(Some(name));
-                }
+        let (selected, name) = match target {
+            FilterTarget::Project(name) => (&mut self.filter.projects, name),
+            FilterTarget::Context(name) => (&mut self.filter.contexts, name),
+        };
+        match selected.iter().position(|n| *n == name) {
+            Some(i) => {
+                selected.remove(i);
             }
-            FilterTarget::Context(name) => {
-                if self.filter.context.as_deref() == Some(name.as_str()) {
-                    self.set_context_filter(None);
-                } else {
-                    self.set_context_filter(Some(name));
-                }
-            }
+            None => selected.push(name),
         }
+        self.cursor = 0;
+        self.recompute_visible();
     }
 
     /// Switch top-level view. Recomputes the cache so the next frame reflects
@@ -742,16 +750,16 @@ impl App {
         self.recompute_visible();
     }
 
-    /// Set or clear the active project filter. `None` removes it.
+    /// Replace the project filter with `project`. `None` removes it.
     pub fn set_project_filter(&mut self, project: Option<String>) {
-        self.filter.project = project;
+        self.filter.projects = project.into_iter().collect();
         self.cursor = 0;
         self.recompute_visible();
     }
 
-    /// Set or clear the active context filter. `None` removes it.
+    /// Replace the context filter with `context`. `None` removes it.
     pub fn set_context_filter(&mut self, context: Option<String>) {
-        self.filter.context = context;
+        self.filter.contexts = context.into_iter().collect();
         self.cursor = 0;
         self.recompute_visible();
     }

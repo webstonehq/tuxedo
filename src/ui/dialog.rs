@@ -1321,21 +1321,6 @@ fn render_priority_chooser(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
     );
 }
 
-fn days_in_month(year: i32, month: u32) -> u32 {
-    use chrono::NaiveDate;
-    let (ny, nm) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    let first_next = NaiveDate::from_ymd_opt(ny, nm, 1);
-    let first_this = NaiveDate::from_ymd_opt(year, month, 1);
-    match (first_next, first_this) {
-        (Some(n), Some(t)) => (n - t).num_days() as u32,
-        _ => 30,
-    }
-}
-
 /// Build the calendar grid for `first_of_month`'s month as rows of 7 columns.
 /// Each cell is `Some(day)` for a real day-of-month or `None` for a blank
 /// leading/trailing cell. Column 0 is the configured week-start weekday.
@@ -1344,29 +1329,10 @@ fn calendar_cells(
     week_start: WeekStart,
 ) -> Vec<[Option<u32>; 7]> {
     use chrono::Datelike;
-    // Leading blank cells before day 1, measured from the configured week start.
-    let lead = match week_start {
-        WeekStart::Sunday => first_of_month.weekday().num_days_from_sunday(),
-        WeekStart::Monday => first_of_month.weekday().num_days_from_monday(),
-    } as i64;
-    let days = days_in_month(first_of_month.year(), first_of_month.month()) as i64;
-
-    let mut weeks = Vec::new();
-    // Day index (0-based) at column 0 of the current week; starts negative so the
-    // first `lead` cells fall outside 0..days and render blank.
-    let mut start = -lead;
-    while start < days {
-        let mut row = [None; 7];
-        for (col, cell) in row.iter_mut().enumerate() {
-            let idx = start + col as i64;
-            if (0..days).contains(&idx) {
-                *cell = Some((idx + 1) as u32);
-            }
-        }
-        weeks.push(row);
-        start += 7;
-    }
-    weeks
+    crate::app::month_grid(first_of_month, week_start)
+        .into_iter()
+        .map(|week| week.map(|cell| cell.map(|d| d.day())))
+        .collect()
 }
 
 fn month_name(m: u32) -> &'static str {

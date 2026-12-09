@@ -399,6 +399,7 @@ toggle_visual       = "v"
 toggle_selected     = "space"
 go_list             = "l"
 toggle_archive_view = "a"
+toggle_calendar_view = "C"
 archive_completed   = "A"
 toggle_show_done    = "H"
 toggle_show_future  = "F"
@@ -587,6 +588,7 @@ date, `Enter` writes it and `Esc` cancels.
 | `+` / `c` / `p` / `r` / `#` (in visual) | toggle a project / toggle a context / set priority / reschedule / add a GitHub issue on every selected task, as one undo step. `+` and `c` remove the tag when every selected task already has it, otherwise add it to the ones missing it |
 | `l` | list (default) view |
 | `a` | toggle archive view |
+| `C` | toggle [calendar view](#calendar-view) |
 | `A` | archive completed tasks → `done.txt` |
 | `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
@@ -611,6 +613,32 @@ the sidebar), a task shows when it has any of them; contexts work the same
 way, and a task must match both a selected project and a selected context
 when both are set. The header lists every selected tag (`+work|+home`), and
 `n` seeds the new task with all of them.
+
+### Calendar view
+
+`C` opens a month grid of tasks by `due:` date, one square per day, columns
+starting on the configured `week_start`. Each square lists as many tasks as
+fit (a timed `due:` leads with its time) and a `+N` count for the rest; today
+and overdue days use the theme's today / overdue colors. The grid follows the
+list's visibility: the selected `+project` / `@context` filters and an `fd`
+due-date filter apply, done tasks show only with `H`, and the show-future /
+show-blocked toggles count too (a `/`-search does not). The detail sidebar
+lists the selected day's tasks with their due times; dates there follow
+`date_format` and, with `R`, relative dates.
+
+| Key | Action |
+| --- | --- |
+| `h` / `l`, `←` / `→` | previous / next day (a count repeats, e.g. `3l`) |
+| `k` / `j`, `↑` / `↓` | previous / next week |
+| `<` / `>`, `Page-Up` / `Page-Down` | previous / next month |
+| `t` | jump to today |
+| `Enter` | back to the list, filtered to the selected day (like `fd`) |
+| `Esc` / `C` | back to the list |
+
+These keys are fixed rather than set in `keybinds.toml`, and only apply inside
+the calendar; `l` moves right inside the grid instead of switching to the list.
+Task actions such as `x`, `e` or `.` are unavailable in the calendar: press
+`Enter` to work on a day's tasks in the list.
 
 ### Layout & theme
 

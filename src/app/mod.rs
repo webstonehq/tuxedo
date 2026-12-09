@@ -16,6 +16,7 @@ use crate::todo::Task;
 
 mod autocomplete;
 mod bulk;
+mod calendar;
 mod chord;
 mod count;
 mod draft;
@@ -40,6 +41,7 @@ pub use crate::core::Archive;
 pub use crate::core::History;
 pub use crate::core::filter::{ListDueBucket, ordered_unique};
 pub use autocomplete::{ActiveToken, AutocompleteTarget, TokenKind, active_token};
+pub use calendar::{last_of_month, month_grid};
 pub use chord::Chord;
 pub use count::Count;
 pub use draft::{DialogInputMode, DraftCursor, DraftState};
@@ -109,7 +111,7 @@ pub struct App {
     /// Per-view saved cursor, indexed by `View::idx()`. `set_view` snapshots
     /// the outgoing view's cursor here and restores the incoming view's, so
     /// each view remembers where the user last was.
-    pub(crate) view_cursor: [usize; 2],
+    pub(crate) view_cursor: [usize; 3],
     /// Crate-private: same reason as `view` — `visible_cache` would drift.
     /// Read via `filter()`; mutate via `set_search`/`set_project`/etc.
     pub(crate) filter: Filter,
@@ -183,17 +185,17 @@ pub struct App {
     /// Vertical scroll offset (rows from the top of the line list) for each
     /// view, keyed by `View::idx()`. Updated at render time via `Cell` so the
     /// renderer can keep the cursor row visible without taking `&mut self`.
-    pub(crate) view_scroll: [Cell<u16>; 2],
+    pub(crate) view_scroll: [Cell<u16>; 3],
     /// Screen rect of the last-rendered task-list body for the view at
     /// `View::idx()`. Set at render time via `Cell` (same pattern as
     /// `view_scroll`) so a later mouse click can be tested against where
     /// rows actually landed on screen.
-    pub(crate) view_body_rect: [Cell<Rect>; 2],
+    pub(crate) view_body_rect: [Cell<Rect>; 3],
     /// Sparse `(rendered line, cursor index)` pairs recorded for the last
     /// render of each view, keyed by `View::idx()`. Only lines that are
     /// task rows appear — blank/group-header lines are absent. Mouse click
     /// handling looks up the clicked line here to find which task it hit.
-    pub(crate) view_row_index: [RefCell<Vec<(usize, usize)>>; 2],
+    pub(crate) view_row_index: [RefCell<Vec<(usize, usize)>>; 3],
     /// Screen rect of the last-rendered left sidebar (filters list), for
     /// mapping a click back to the project/context row it landed on.
     pub(crate) filters_rect: Cell<Rect>,
@@ -233,6 +235,10 @@ pub struct App {
     /// Theme index captured when the theme picker opened, so cancel
     /// can restore it.
     theme_pick_orig: usize,
+    /// Day selected in the calendar view. Starts on today and survives
+    /// switching views, so returning from an Enter-filtered list lands on
+    /// the same day.
+    calendar_day: chrono::NaiveDate,
     /// Last change `.` replays; `None` until a repeatable change is made.
     last_change: Option<repeat::Repeatable>,
 }
@@ -269,6 +275,8 @@ impl App {
                 query: query.clone(),
             })
             .collect();
+        let calendar_day =
+            chrono::NaiveDate::parse_from_str(store.today(), "%Y-%m-%d").unwrap_or_default();
         let mut app = Self {
             store,
             now_time: "00:00".to_string(),
@@ -276,7 +284,7 @@ impl App {
             mode: Mode::Normal,
             prefs: Prefs::from_config(cfg),
             cursor: 0,
-            view_cursor: [0; 2],
+            view_cursor: [0; 3],
             filter: Filter::default(),
             inactive_filter: Filter::default(),
             draft: DraftState::default(),
@@ -305,9 +313,9 @@ impl App {
             pick_current: None,
             prompt_prior: Mode::Normal,
             command_palette: CommandPaletteState::default(),
-            view_scroll: [Cell::new(0), Cell::new(0)],
-            view_body_rect: [Cell::new(Rect::default()), Cell::new(Rect::default())],
-            view_row_index: [RefCell::new(Vec::new()), RefCell::new(Vec::new())],
+            view_scroll: std::array::from_fn(|_| Cell::new(0)),
+            view_body_rect: std::array::from_fn(|_| Cell::new(Rect::default())),
+            view_row_index: std::array::from_fn(|_| RefCell::new(Vec::new())),
             filters_rect: Cell::new(Rect::default()),
             filters_row_index: RefCell::new(Vec::new()),
             detail_rect: Cell::new(Rect::default()),
@@ -320,6 +328,7 @@ impl App {
             pending_link: None,
             pending_editor_task: None,
             theme_pick_orig: 0,
+            calendar_day,
             last_change: None,
         };
         app.recompute_visible();
@@ -540,20 +549,20 @@ impl App {
     pub fn view_tasks(&self) -> &[Task] {
         match self.view {
             View::Archive => self.store.archive().tasks(),
-            View::List => self.store.tasks(),
+            View::List | View::Calendar => self.store.tasks(),
         }
     }
 
     /// Projects or contexts of the active view with counts, ordered like the
-    /// sidebar (`filter_order`): open tasks in List view, every done.txt task
-    /// in Archive view.
+    /// sidebar (`filter_order`): open tasks in List (and Calendar) view,
+    /// every done.txt task in Archive view.
     pub fn view_tag_counts(&self, pick: fn(&Task) -> &Vec<String>) -> Vec<(String, usize)> {
         let order = self.prefs.filter_order;
         match self.view {
             View::Archive => {
                 crate::core::filter::count_ordered(self.store.archive().tasks(), order, pick)
             }
-            View::List => ordered_unique(self.store.tasks(), order, pick),
+            View::List | View::Calendar => ordered_unique(self.store.tasks(), order, pick),
         }
     }
 
@@ -774,7 +783,10 @@ impl App {
             return;
         }
         self.view_cursor[self.view.idx()] = self.cursor;
-        std::mem::swap(&mut self.filter, &mut self.inactive_filter);
+        // The archive keeps its own filter; the list and calendar share one.
+        if (self.view == View::Archive) != (view == View::Archive) {
+            std::mem::swap(&mut self.filter, &mut self.inactive_filter);
+        }
         self.view = view;
         self.recompute_visible();
         self.cursor = self.view_cursor[view.idx()];

@@ -341,6 +341,87 @@ fn archive_view() {
     snapshot_app("archive_view", &app);
 }
 
+/// Sample tasks plus an overdue one, with the selection on a day that has
+/// tasks: pins the grid, today/overdue/selected styling, and the day panel.
+fn make_calendar_app() -> App {
+    let body = format!(
+        "{}\n2026-04-20 Return library books due:2026-05-04\n",
+        sample::TODO_RAW.trim_end()
+    );
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        body,
+        "2026-05-06".to_string(),
+        Config::default(),
+    );
+    app.config_path = Some(scratch_config_path());
+    app.prefs.density = Density::Compact;
+    app.toggle_calendar_view();
+    app.calendar_move_days(9);
+    app
+}
+
+#[test]
+fn calendar_view() {
+    let app = make_calendar_app();
+    snapshot_app("calendar_view", &app);
+}
+
+#[test]
+fn calendar_view_without_sidebars() {
+    let mut app = make_calendar_app();
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    snapshot_app("calendar_view_without_sidebars", &app);
+}
+
+/// Day cells and the day panel lead timed tasks with their due time; the
+/// panel's date follows `date_format`, and with relative dates on it names
+/// the day relative to today.
+#[test]
+fn calendar_shows_due_times_and_date_display_rules() {
+    let cfg = Config {
+        date_format: Some("%d.%m.%Y".into()),
+        ..Config::default()
+    };
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        "Standup +work due:2026-05-08T09:30\nUntimed +work due:2026-05-08\n".into(),
+        "2026-05-06".to_string(),
+        cfg,
+    );
+    app.config_path = Some(scratch_config_path());
+    app.toggle_calendar_view();
+    app.calendar_move_days(2);
+    let text = render_text(&app, COLS, ROWS);
+    assert!(text.contains("Fri 08.05.2026"), "{text}");
+    assert!(text.contains("09:30 Standup"), "{text}");
+    assert!(
+        text.contains(" 09…"),
+        "grid cell leads with the time: {text}"
+    );
+    app.prefs.relative_dates = true;
+    let text = render_text(&app, COLS, ROWS);
+    assert!(text.contains("Fri 08.05.2026  in 2d"), "{text}");
+}
+
+/// Small terminals: cells shrink to the day number with a `+N` overflow
+/// count, and a frame too small for the grid says so instead of garbling.
+#[test]
+fn calendar_view_on_small_terminals() {
+    let mut app = make_calendar_app();
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    let small = render_text(&app, 56, 12);
+    assert!(small.contains("May 2026"), "{small}");
+    assert!(small.contains(" 15 +2 "), "{small}");
+    assert!(small.contains(" 20 +1 "), "{small}");
+    assert!(!small.contains("window too small"), "{small}");
+
+    let tiny = render_text(&app, 30, 8);
+    assert!(tiny.contains("window too small"), "{tiny}");
+}
+
 #[test]
 fn help_overlay() {
     let mut app = make_app();

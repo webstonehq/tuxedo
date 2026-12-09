@@ -193,7 +193,10 @@ fn view(app: &App) -> Section {
             ),
             (keys(app, &[ToggleVisual]), "visual / multi-select".into()),
             (keys(app, &[GoList]), "list view".into()),
-            (keys(app, &[ToggleArchiveView]), "archive view".into()),
+            (
+                keys(app, &[ToggleArchiveView, ToggleCalendarView]),
+                "archive / calendar".into(),
+            ),
             (keys(app, &[ArchiveCompleted]), "archive completed".into()),
             (keys(app, &[ToggleShowDone]), "show done in list".into()),
             (keys(app, &[ToggleShowFuture]), "show future in list".into()),

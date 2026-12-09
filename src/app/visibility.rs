@@ -75,7 +75,7 @@ impl App {
     /// after any mutation that affects filter/sort/view/tasks/archive.
     pub fn recompute_visible(&mut self) {
         match self.view {
-            View::List => self.rebuild_list_cache(),
+            View::List | View::Calendar => self.rebuild_list_cache(),
             View::Archive => self.rebuild_archive_cache(),
         }
     }
@@ -153,7 +153,9 @@ impl App {
     /// [`App::list_matches`] in List view, done.txt in Archive view.
     pub(super) fn view_matches(&self, user_filter: &Filter) -> Vec<usize> {
         match self.view {
-            View::List => self.list_matches(user_filter, &blocked_flags(self.store.tasks())),
+            View::List | View::Calendar => {
+                self.list_matches(user_filter, &blocked_flags(self.store.tasks()))
+            }
             View::Archive => self.archive_matches(user_filter),
         }
     }
@@ -345,7 +347,7 @@ impl App {
 /// Per-task blocked flag, indexed like `tasks`. Topydo convention: a task with
 /// `id:X` is blocked while any undone task carries `p:X`. Tasks in a `p:`
 /// cycle block each other, so they all stay blocked until one is completed.
-fn blocked_flags(tasks: &[Task]) -> Vec<bool> {
+pub(super) fn blocked_flags(tasks: &[Task]) -> Vec<bool> {
     let waited_on: HashSet<&str> = tasks
         .iter()
         .filter(|t| !t.done)

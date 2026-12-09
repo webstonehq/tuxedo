@@ -353,25 +353,15 @@ impl App {
         }
     }
 
+    /// Open the current task's note in the editor, creating the file (and
+    /// appending `note:<path>` to the task) when it doesn't exist yet.
     pub fn open_note_for_current(&mut self) {
-        self.open_note_for_current_with_create(false);
-    }
-
-    pub fn create_or_open_note_for_current(&mut self) {
-        self.open_note_for_current_with_create(true);
-    }
-
-    fn open_note_for_current_with_create(&mut self, create: bool) {
         let Some(task) = self.cur_task().cloned() else {
             return;
         };
         let target = note::target_for_task(&task, self.notes_dir());
 
         if !target.existed_in_task {
-            if !create {
-                self.flash("no note; press O to create");
-                return;
-            }
             if matches!(self.view(), View::Archive) {
                 self.flash("archived task has no note");
                 return;
@@ -395,10 +385,6 @@ impl App {
 
         if target.path.exists() {
             self.queue_editor_path(target.path);
-            return;
-        }
-        if !create {
-            self.flash("note missing; press O to create");
             return;
         }
         if let Some(parent) = target.path.parent()
@@ -651,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn create_or_open_note_appends_link_creates_file_and_queues_editor() {
+    fn open_note_without_token_appends_link_creates_file_and_queues_editor() {
         let dir = test_path().with_extension("notes");
         let cfg = Config {
             notes_dir: Some(dir.to_string_lossy().into_owned()),
@@ -659,7 +645,7 @@ mod tests {
         };
         let mut app = build_app_with_config("Write PR summary +work @desk\n", cfg);
 
-        app.create_or_open_note_for_current();
+        app.open_note_for_current();
 
         let raw = &app.tasks()[0].raw;
         assert!(
@@ -674,20 +660,21 @@ mod tests {
     }
 
     #[test]
-    fn open_note_without_existing_token_does_not_create_or_mutate_task() {
+    fn open_note_with_token_but_missing_file_creates_it() {
         let dir = test_path().with_extension("notes");
         let cfg = Config {
             notes_dir: Some(dir.to_string_lossy().into_owned()),
             ..Config::default()
         };
-        let mut app = build_app_with_config("Write PR summary +work @desk\n", cfg);
+        let raw = "Write PR summary note:projects/gone.md\n";
+        let mut app = build_app_with_config(raw, cfg);
 
         app.open_note_for_current();
 
-        assert_eq!(app.tasks()[0].raw, "Write PR summary +work @desk");
-        assert_eq!(app.flash_active(), Some("no note; press O to create"));
-        assert!(app.take_pending_editor_path().is_none());
-        assert!(!dir.exists());
+        assert_eq!(app.tasks()[0].raw, raw.trim());
+        let expected = dir.join("projects/gone.md");
+        assert_eq!(app.take_pending_editor_path(), Some(expected.clone()));
+        assert!(expected.exists());
     }
 
     #[test]

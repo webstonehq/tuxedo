@@ -254,6 +254,7 @@ tuxedo ls --json | jq .                              # machine-readable output
 | `append` | `app` | `N TEXT...` | Append text to task `N`. |
 | `prepend` | `prep` | `N TEXT...` | Prepend text to task `N`. |
 | `replace` | | `N TEXT...` | Replace task `N` entirely. |
+| `edit` | `e` | `N` | Open task `N` in `$VISUAL` / `$EDITOR` and save the edited line. Exits non-zero if neither is set, the editor fails or quits with an error (e.g. vim `:cq`), or the result isn't exactly one non-empty line. |
 | `pri` | `p` | `N PRIORITY` | Set priority `A`–`Z` on task `N`. |
 | `depri` | `dp` | `N...` | Remove priority from the given tasks. |
 | `do` | `done`, `complete` | `N...` | Mark tasks complete (recurring tasks spawn their next instance). |
@@ -309,6 +310,7 @@ half_page_up   = "Ctrl-u"
 begin_add            = "n"
 begin_edit           = "e"
 begin_edit_insert    = "i"
+launch_editor        = "E"
 toggle_complete      = "x"
 delete               = "dd"
 reschedule           = "r"
@@ -402,6 +404,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `n` | add task |
 | `e` | edit current task in Normal mode (see [Edit dialog](#edit-dialog)) |
 | `i` | edit current task in Insert mode (see [Edit dialog](#edit-dialog)) |
+| `E` | edit current task in `$VISUAL` / `$EDITOR` (must stay one line; quitting with an error, e.g. vim `:cq`, discards the edit) |
 | `x` | toggle complete |
 | `dd` | delete task |
 | `p` | cycle priority A → B → C → · |

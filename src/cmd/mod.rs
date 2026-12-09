@@ -264,36 +264,33 @@ fn cmd_edit(store: &mut Store, pos: &[String], json: bool) -> i32 {
         Ok(i) => i,
         Err(e) => return err(e),
     };
+    let Some(editor) = crate::editor::editor_from_env() else {
+        return err(crate::editor::NO_EDITOR);
+    };
     let old_raw = store.tasks()[abs].raw.clone();
-    match crate::editor::edit_in_editor(&old_raw) {
-        Ok(Some(new_raw)) => {
-            match store.edit_line(abs, &new_raw) {
-                EditOutcome::Saved { abs } => {
-                    let n = abs + 1;
-                    let t = &store.tasks()[abs];
-                    if json {
-                        json_task("edit", n, t);
-                    } else {
-                        println!("{n} {old_raw}");
-                        println!("TODO: Edited task to:");
-                        println!("{n} {}", t.raw);
-                    }
-                    0
-                }
-                EditOutcome::Empty => err("task text cannot be empty"),
-                EditOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
-                EditOutcome::TermNotFound => err("term not found"),
-                EditOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
-                EditOutcome::Error(e) => store_error(json, "edit", e),
+    let new_raw = match crate::editor::edit_task_line(&editor, &old_raw) {
+        Ok(Some(line)) => line,
+        Ok(None) => return 0,
+        Err(e) => return err(format!("{e:#}")),
+    };
+    match store.edit_line(abs, &new_raw) {
+        EditOutcome::Saved { abs } => {
+            let n = abs + 1;
+            let t = &store.tasks()[abs];
+            if json {
+                json_task("edit", n, t);
+            } else {
+                println!("{n} {old_raw}");
+                println!("TODO: Edited task to:");
+                println!("{n} {}", t.raw);
             }
-        }
-        Ok(None) => {
             0
         }
-        Err(e) => {
-            eprintln!("tuxedo edit: {e}");
-            1
-        }
+        EditOutcome::Empty => err("task text cannot be empty"),
+        EditOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
+        EditOutcome::TermNotFound => err("term not found"),
+        EditOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
+        EditOutcome::Error(e) => store_error(json, "edit", e),
     }
 }
 

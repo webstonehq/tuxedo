@@ -233,29 +233,23 @@ impl App {
         }
     }
 
-    pub fn finish_editor_edit(&mut self, result: &anyhow::Result<Option<String>>) {
-        let Some((idx, _old_raw)) = self.pending_editor_task.take() else {
-            return;
-        };
+    /// Apply the result of an external `E` edit to task `idx`. Editor
+    /// failures (no editor, spawn error, non-zero exit, multi-line or empty
+    /// result) leave the file untouched and are flashed.
+    pub fn finish_editor_edit(&mut self, idx: usize, result: anyhow::Result<Option<String>>) {
         match result {
-            Ok(Some(new_raw)) => {
-                match self.store.edit_line(idx, new_raw) {
-                    EditOutcome::Saved { abs } => {
-                        self.flash("saved");
-                        self.after_mutation(abs);
-                    }
-                    EditOutcome::Empty => self.flash("task text cannot be empty"),
-                    EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
-                    EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-                    EditOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            Ok(Some(new_raw)) => match self.store.edit_line(idx, &new_raw) {
+                EditOutcome::Saved { abs } => {
+                    self.flash("saved");
+                    self.after_mutation(abs);
                 }
-            }
-            Ok(None) => {
-                self.flash("no changes");
-            }
-            Err(e) => {
-                self.flash(format!("editor error: {e}"));
-            }
+                EditOutcome::Empty => self.flash("task text cannot be empty"),
+                EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
+                EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+                EditOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            },
+            Ok(None) => self.flash("no changes"),
+            Err(e) => self.flash(format!("{e:#}")),
         }
     }
 

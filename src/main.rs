@@ -163,7 +163,7 @@ fn print_usage() {
     println!("  append, app N TEXT...     append text to task N");
     println!("  prepend, prep N TEXT...   prepend text to task N");
     println!("  replace N TEXT...         replace task N");
-    println!("  edit, e N                 edit task N with $EDITOR (vim, nano, ...)");
+    println!("  edit, e N                 edit task N in $VISUAL / $EDITOR");
     println!("  pri, p N PRIORITY         set priority A-Z on task N");
     println!("  depri, dp N...            remove priority from task N");
     println!("  done, do N...             mark task N complete");
@@ -242,14 +242,17 @@ fn run(
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key, keybinds);
-                    if let Some(path) = app.take_pending_editor_path() {
-                        terminal = open_path_in_editor(&path)?;
+                    if let Some(path) = app.take_pending_editor_path()
+                        && let Err(e) =
+                            with_editor(&mut terminal, |ed| tuxedo::editor::run_editor(ed, &path))?
+                    {
+                        app.flash(format!("{e:#}"));
                     }
-                    if let Some((_idx, raw)) = app.take_pending_editor_task() {
-                        ratatui::restore();
-                        let result = tuxedo::editor::edit_in_editor(&raw);
-                        terminal = ratatui::try_init()?;
-                        app.finish_editor_edit(&result);
+                    if let Some((idx, raw)) = app.take_pending_editor_task() {
+                        let result = with_editor(&mut terminal, |ed| {
+                            tuxedo::editor::edit_task_line(ed, &raw)
+                        })?;
+                        app.finish_editor_edit(idx, result);
                     }
                     dirty = true;
                 }
@@ -313,18 +316,26 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
     }
 }
 
-fn open_path_in_editor(path: &std::path::Path) -> Result<DefaultTerminal> {
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "nvim".to_string());
+/// Resolve `$VISUAL` / `$EDITOR`, suspend the TUI, run `f` with the editor
+/// command, then restore the TUI. The outer `Result` is a terminal failure
+/// (fatal); the inner one is the editor outcome, which callers flash. When no
+/// editor is configured the TUI is never suspended.
+fn with_editor<T>(
+    terminal: &mut DefaultTerminal,
+    f: impl FnOnce(&str) -> Result<T>,
+) -> Result<Result<T>> {
+    let Some(editor) = tuxedo::editor::editor_from_env() else {
+        return Ok(Err(anyhow::anyhow!(tuxedo::editor::NO_EDITOR)));
+    };
     ratatui::restore();
-    let result = std::process::Command::new(&editor)
-        .arg(path)
-        .status()
-        .with_context(|| format!("failed to launch editor `{editor}`"));
-    let terminal = ratatui::try_init()?;
-    result?;
-    Ok(terminal)
+    let result = f(&editor);
+    ratatui::crossterm::terminal::enable_raw_mode()?;
+    ratatui::crossterm::execute!(
+        io::stdout(),
+        ratatui::crossterm::terminal::EnterAlternateScreen
+    )?;
+    terminal.clear()?;
+    Ok(result)
 }
 
 fn next_timeout(app: &App) -> Duration {
@@ -2375,5 +2386,52 @@ mod tests {
         let mut app = build_app();
         let action = resolve(&mut app, key('E'));
         assert_eq!(action, Some(Action::LaunchEditor));
+    }
+
+    /// Write an executable fake editor that replaces its file argument with
+    /// `body`.
+    #[cfg(unix)]
+    fn fake_editor(name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = mktempcfg(name);
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '{body}' > \"$1\"\n"))
+            .expect("write fake editor");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake editor");
+        path.display().to_string()
+    }
+
+    /// `E` → run loop takes the pending task → editor → finish. Mirrors the
+    /// run loop so a second take of the pending task can't silently drop the
+    /// edit again.
+    #[cfg(unix)]
+    #[test]
+    fn launch_editor_round_trip_saves_edited_line() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::LaunchEditor);
+        let (idx, raw) = app.take_pending_editor_task().expect("E queues the task");
+        assert_eq!(raw, "a");
+        let editor = fake_editor("editor-ok", "(A) edited +proj\\n");
+        let result = tuxedo::editor::edit_task_line(&editor, &raw);
+        app.finish_editor_edit(idx, result);
+        assert_eq!(app.task_raw(idx).as_deref(), Some("(A) edited +proj"));
+        let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
+        assert_eq!(on_disk, "(A) edited +proj\nb\nc\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_editor_multi_line_result_leaves_file_unchanged() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::LaunchEditor);
+        let (idx, raw) = app.take_pending_editor_task().expect("E queues the task");
+        let editor = fake_editor("editor-multi", "one\\ntwo\\n");
+        let result = tuxedo::editor::edit_task_line(&editor, &raw);
+        app.finish_editor_edit(idx, result);
+        assert_eq!(app.tasks().len(), 3);
+        assert_eq!(app.task_raw(idx).as_deref(), Some("a"));
+        let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
+        assert_eq!(on_disk, "a\nb\nc\n");
+        assert!(app.flash_active().is_some_and(|f| f.contains("one line")));
     }
 }

@@ -1,4 +1,5 @@
 use std::io;
+use std::path::Path;
 
 use super::types::{Density, Sort};
 use crate::app::WeekStart;
@@ -10,6 +11,7 @@ pub struct Layout {
     pub left: bool,
     pub right: bool,
     pub line_num: bool,
+    pub task_count: bool,
     pub status_bar: bool,
 }
 
@@ -19,6 +21,7 @@ impl Default for Layout {
             left: true,
             right: true,
             line_num: true,
+            task_count: true,
             status_bar: true,
         }
     }
@@ -39,6 +42,10 @@ pub struct Prefs {
     /// Config-only (no in-app toggle); see `Config::hidden_keys`.
     pub hidden_keys: Vec<String>,
     pub week_start: WeekStart,
+    /// Whether the create/edit dialog opens the recurrence builder overlay
+    /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
+    /// `Config::recurrence_builder`.
+    pub recurrence_builder: bool,
 }
 
 impl Prefs {
@@ -56,12 +63,14 @@ impl Prefs {
                 left: cfg.show_left.unwrap_or(true),
                 right: cfg.show_right.unwrap_or(true),
                 line_num: cfg.show_line_num.unwrap_or(true),
+                task_count: cfg.show_task_count.unwrap_or(true),
                 status_bar: cfg.show_status_bar.unwrap_or(true),
             },
             show_done: cfg.show_done.unwrap_or(false),
             show_future: cfg.show_future.unwrap_or(false),
             hidden_keys: cfg.hidden_keys,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
+            recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
         }
     }
 
@@ -136,26 +145,29 @@ impl Prefs {
         format!("week_start: {}", self.week_start)
     }
 
-    /// Persist to the XDG config path. Returns the IO error so the caller
-    /// can flash it (writing to stderr from inside the alt-screen would
-    /// corrupt the TUI). Saving is best-effort — callers that don't care
-    /// about reporting can `let _ = prefs.save();`.
-    ///
-    /// Loads the on-disk config first so non-pref fields (like
-    /// `share_token` / `share_port`, owned by the capture server) are
-    /// preserved across pref toggles.
-    pub fn save(&self) -> io::Result<()> {
-        let mut cfg = Config::load();
+    /// Merge preferences into the config at `path`, preserving other fields.
+    /// Returns I/O errors for the caller to report.
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        let mut cfg = Config::load_from(path);
         cfg.theme = Some(self.theme().name.to_string());
         cfg.density = Some(self.density);
         cfg.sort = Some(self.sort);
         cfg.show_left = Some(self.layout.left);
         cfg.show_right = Some(self.layout.right);
         cfg.show_line_num = Some(self.layout.line_num);
+        cfg.show_task_count = Some(self.layout.task_count);
         cfg.show_status_bar = Some(self.layout.status_bar);
         cfg.show_done = Some(self.show_done);
         cfg.show_future = Some(self.show_future);
         cfg.hidden_keys = self.hidden_keys.clone();
-        cfg.save()
+        cfg.week_start = Some(self.week_start);
+        cfg.save_to(path)
+    }
+
+    /// Persist to the XDG config path. See [`Prefs::save_to`].
+    pub fn save(&self) -> io::Result<()> {
+        let path = Config::path()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config dir"))?;
+        self.save_to(&path)
     }
 }

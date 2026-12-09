@@ -24,6 +24,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptContext => "CONTEXT".into(),
         Mode::PickProject => "PICK +PROJECT".into(),
         Mode::PickContext => "PICK @CONTEXT".into(),
+        Mode::PromptRenameProject => "RENAME +PROJECT".into(),
+        Mode::PromptRenameContext => "RENAME @CONTEXT".into(),
         Mode::PickSavedFilter => "PICK FILTER".into(),
         Mode::PromptSaveFilter => "SAVE FILTER".into(),
         Mode::CommandPalette => "COMMAND".into(),
@@ -50,8 +52,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Settings => "Esc back",
         Mode::PromptProject => "type +project name · Enter save · Esc cancel",
         Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
-        Mode::PickProject => "j/k or ↑↓ cycle projects · Enter keep · Esc clear",
-        Mode::PickContext => "j/k or ↑↓ cycle contexts · Enter keep · Esc clear",
+        Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear",
+        Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear",
         Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
         Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
         Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
@@ -102,10 +104,20 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
+    let chip_bg = match app.mode {
+        Mode::Normal => theme.mode_normal_bg(),
+        Mode::Insert => match app.draft.input_mode() {
+            DialogInputMode::Normal => theme.mode_normal_bg(),
+            DialogInputMode::Insert => theme.mode_insert_bg(),
+        },
+        Mode::Search => theme.mode_search_bg(),
+        Mode::Visual => theme.mode_visual_bg(),
+        _ => theme.mode_bg,
+    };
     let chip = Paragraph::new(Span::styled(
         chip_text,
         Style::default()
-            .bg(theme.mode_bg)
+            .bg(chip_bg)
             .fg(theme.mode_fg)
             .add_modifier(Modifier::BOLD),
     ))

@@ -19,7 +19,7 @@ pub const HEIGHT: u16 = 16;
 const CHOICES: &[(&str, &str)] = &[
     ("c", "create ./todo.txt here"),
     ("s", "open the sample"),
-    ("q", "quit"),
+    ("q / Ctrl-c", "quit"),
 ];
 
 /// Render the welcome box, filling `area`. The caller is responsible for
@@ -29,13 +29,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.accent)
+                    .fg(theme.dialog_title())
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" · welcome ", Style::default().fg(theme.dim)),
@@ -58,7 +58,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(vec![
             Span::raw("   "),
             Span::styled(
-                pad_key(k, 4),
+                pad_key(k, 12),
                 Style::default()
                     .fg(theme.context)
                     .add_modifier(Modifier::BOLD),

@@ -271,11 +271,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(vec![Span::styled(
             title,
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )]))
         .style(Style::default().bg(theme.panel));
@@ -306,7 +306,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             "› ",
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.dialog_prompt())
                 .add_modifier(Modifier::BOLD),
         ),
     ])
@@ -424,15 +424,17 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptProject => ("+", " ADD PROJECT "),
         Mode::PromptContext => ("@", " TOGGLE CONTEXT "),
         Mode::PromptSaveFilter => ("✦", " SAVE FILTER AS "),
+        Mode::PromptRenameProject => ("✦", " RENAME PROJECT "),
+        Mode::PromptRenameContext => ("✦", " RENAME CONTEXT "),
         _ => return,
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(Span::styled(
             label,
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
         .style(Style::default().bg(theme.panel));
@@ -544,13 +546,25 @@ pub fn render_autocomplete(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
         .enumerate()
         .map(|(i, s)| {
             let is_sel = i == selected;
-            let bg = if is_sel { theme.accent } else { theme.panel };
-            let fg = if is_sel { theme.bg } else { theme.fg };
+            let bg = if is_sel {
+                theme.autocomplete_sel_bg()
+            } else {
+                theme.autocomplete_bg()
+            };
+            let fg = if is_sel {
+                theme.autocomplete_sel_fg()
+            } else {
+                theme.autocomplete_fg()
+            };
             Line::from(vec![
                 Span::styled(
                     format!(" {}", sigil),
                     Style::default()
-                        .fg(sigil_color)
+                        .fg(if is_sel {
+                            theme.autocomplete_sigil_sel()
+                        } else {
+                            sigil_color
+                        })
                         .bg(bg)
                         .add_modifier(Modifier::BOLD),
                 ),
@@ -561,7 +575,7 @@ pub fn render_autocomplete(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
         .collect();
 
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.panel)),
+        Paragraph::new(lines).style(Style::default().bg(theme.autocomplete_bg())),
         area,
     );
 }
@@ -648,7 +662,7 @@ fn render_slash_menu(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .style(Style::default().bg(theme.panel));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -759,11 +773,11 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(Span::styled(
             format!(" {label} "),
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
         .style(Style::default().bg(theme.panel));
@@ -791,7 +805,7 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     lines.push(header);
     // Weekday row. Each label occupies a 4-char column ("  X ") so it lines up
     // with the day numbers below, which render as ` {:>2} `.
-    let dow_header = if app.week_start == WeekStart::Sunday {
+    let dow_header = if app.prefs.week_start == WeekStart::Sunday {
         Span::styled(
             "  S   M   T   W   T   F   S ",
             Style::default().fg(theme.dim),
@@ -805,7 +819,7 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     let dow = Line::from(vec![Span::raw("  "), dow_header]).style(Style::default().bg(theme.panel));
     lines.push(dow);
     // Up to 6 week rows; `calendar_cells` stops before any all-blank trailing row.
-    for row in calendar_cells(first_of_month, app.week_start) {
+    for row in calendar_cells(first_of_month, app.prefs.week_start) {
         let mut spans: Vec<Span> = vec![Span::raw("  ")];
         for cell in row {
             match cell {
@@ -876,16 +890,18 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
         return;
     };
     let popup_w: u16 = 60;
-    let popup_h: u16 = 9;
+    // 8 content lines + 2 border rows. Was 9, which clipped the footer hint
+    // off the bottom so the key legend never actually rendered.
+    let popup_h: u16 = 10;
     let area = anchor_below_dialog(dlg, screen, popup_w, popup_h);
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(Span::styled(
             " ↻ REPEAT ",
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
         .style(Style::default().bg(theme.panel));
@@ -1039,15 +1055,15 @@ fn rec_footer<'a>(theme: &Theme) -> Line<'a> {
     Line::from(vec![
         Span::raw("  "),
         Span::styled(
-            "hjkl",
+            "jk",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" move · ", Style::default().fg(theme.dim)),
+        Span::styled(" field · ", Style::default().fg(theme.dim)),
         Span::styled(
-            "+/-",
+            "hl/+-",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" adjust · ", Style::default().fg(theme.dim)),
+        Span::styled(" change · ", Style::default().fg(theme.dim)),
         Span::styled(
             "Enter",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
@@ -1073,11 +1089,11 @@ fn render_priority_chooser(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.panel))
+        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
         .title(Line::from(Span::styled(
             " PRIORITY ",
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
         .style(Style::default().bg(theme.panel));

@@ -4,10 +4,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, ordered_unique};
-use crate::search::subseq_match_ci;
+use crate::app::{App, Filter, ordered_unique};
+use crate::core::filter;
 use crate::theme::Theme;
-use crate::todo;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
@@ -30,7 +29,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         vec![Span::styled(
             " PROJECTS",
             Style::default()
-                .fg(theme.project)
+                .fg(theme.filters_projects_heading())
                 .add_modifier(Modifier::BOLD),
         )],
     ));
@@ -48,7 +47,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         vec![Span::styled(
             " CONTEXTS",
             Style::default()
-                .fg(theme.context)
+                .fg(theme.filters_contexts_heading())
                 .add_modifier(Modifier::BOLD),
         )],
     ));
@@ -69,21 +68,32 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             vec![Span::styled(
                 " SAVED",
                 Style::default()
-                    .fg(theme.accent)
+                    .fg(theme.filters_saved_heading())
                     .add_modifier(Modifier::BOLD),
             )],
         ));
+        let today = app.today();
+        let default_filter = Filter::default();
         for f in saved {
             let active = app.filter().search == f.query;
+            // Same predicate the list view uses, so a saved `due:` query
+            // counts by date range instead of its own literal text.
+            let needle = filter::resolve_needle(&f.query, today);
             let count = app
                 .tasks()
                 .iter()
                 .filter(|t| {
-                    !t.done
-                        && subseq_match_ci(todo::body_after_priority(&t.raw), &f.query).is_some()
+                    !t.done && filter::passes_user_filter(t, &default_filter, Some(&needle))
                 })
                 .count();
-            lines.push(filter_row(theme, "", &f.name, count, active, theme.accent));
+            lines.push(filter_row(
+                theme,
+                "",
+                &f.name,
+                count,
+                active,
+                theme.filters_saved(),
+            ));
         }
     }
 
@@ -108,7 +118,10 @@ fn filter_row<'a>(
     }
     Line::from(vec![
         Span::raw(" "),
-        Span::styled(prefix.to_string(), Style::default().fg(theme.accent)),
+        Span::styled(
+            prefix.to_string(),
+            Style::default().fg(theme.filters_marker()),
+        ),
         Span::styled(padded, Style::default().fg(sigil_color)),
         Span::styled(format!("{:>3}", count), Style::default().fg(theme.dim)),
     ])

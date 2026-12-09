@@ -135,6 +135,7 @@ element you leave out keeps falling back to the base field shown.
 | `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
 | `header.sort` | `sort:` label | `accent` |
 | `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+| `list.cursor_fg` | all text on the cursor row (when set, it replaces token colors there; the Terminal theme uses black on white) | `fg` |
 
 ```toml
 mode.insert_bg = "#b26fc1"

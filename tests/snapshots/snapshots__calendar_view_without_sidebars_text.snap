@@ -1,0 +1,36 @@
+---
+source: tests/snapshots.rs
+expression: buffer_to_text(&buf)
+---
+ ▶▮◀ calendar  •  7 tasks  •  sort:due                                                              
+                                           ‹  May 2026  ›                                           
+ Sun           Mon            Tue           Wed           Thu           Fri            Sat          
+                                                                         1              2           
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+  3             4              5             6             7             8              9           
+               Return libra…                Finish Q2 b…  Review pull…  Call dentist…               
+                                                                                                    
+                                                                                                    
+ 10            11             12            13            14            15             16           
+                                                                        Migrate anal…               
+                                                                        Pay rent                    
+                                                                                                    
+                                                                                                    
+ 17            18             19            20            21            22             23           
+                                            Renew passp…                                            
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ 24            25             26            27            28            29             30           
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ 31                                                                                                 
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ CALENDAR   hjkl day · </> month · t today · Enter list      16 open · 2026-05-06 · tuxedo 2026.8.1

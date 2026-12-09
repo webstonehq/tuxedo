@@ -26,7 +26,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use super::ShareInfo;
 use crate::config::Config;
 use crate::core::Store;
-use crate::hooks::HookConfig;
 use crate::{cli, inbox};
 
 const PIDFILE: &str = "serve.pid";
@@ -172,11 +171,13 @@ fn write_state(dir: &Path, state: &ServerState) -> io::Result<()> {
 }
 
 /// One headless drain tick: merge `inbox.txt` (or a staging file left by an
-/// interrupted drain) into `todo` through [`Store::drain_inbox`], then run
-/// the after-mutation hook from `hooks`. `hooks` is only called when there is
-/// something to drain, so an idle server doesn't re-read config every tick.
-/// Returns a log line when something happened.
-pub fn drain_once(todo: &Path, done: &Path, hooks: impl FnOnce() -> HookConfig) -> Option<String> {
+/// interrupted drain) into `todo` through [`Store::drain_inbox`], like the
+/// TUI drain: the `before_mutation` hook from `config` may veto the merge,
+/// `track_updated` applies, and the after-mutation hook runs afterwards.
+/// `config` is only called when there is something to drain, so an idle
+/// server doesn't re-read config every tick. Returns a log line when
+/// something happened.
+pub fn drain_once(todo: &Path, done: &Path, config: impl FnOnce() -> Config) -> Option<String> {
     if !inbox::path_for(todo).exists() && !inbox::staging_path_for(todo).exists() {
         return None;
     }
@@ -187,7 +188,10 @@ pub fn drain_once(todo: &Path, done: &Path, hooks: impl FnOnce() -> HookConfig) 
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut store = Store::open_sync_with_done(todo.to_path_buf(), done.to_path_buf(), body, today);
-    store.set_hooks(hooks());
+    let cfg = config();
+    store.set_hooks(cfg.hooks);
+    store.set_track_updated(cfg.track_updated.unwrap_or(false));
+    store.set_complete_parent_with_subtasks(cfg.complete_parent_with_subtasks.unwrap_or(false));
     let report = store.drain_inbox();
     let mut lines = Vec::new();
     if let Some(err) = report.error {
@@ -207,24 +211,26 @@ pub fn drain_once(todo: &Path, done: &Path, hooks: impl FnOnce() -> HookConfig) 
     (!lines.is_empty()).then(|| lines.join("; "))
 }
 
-/// `tuxedo serve [start|stop|status]` (`args` excludes `serve`). Returns the
-/// process exit code.
-pub fn run(args: &[String]) -> Result<i32> {
+/// `tuxedo serve [start|stop|status]` (`args` excludes `serve` and the global
+/// `--search-up`, which arrives as `search_up`). Returns the process exit
+/// code.
+pub fn run(args: &[String], search_up: bool) -> Result<i32> {
     let sub = match args {
         [] => None,
         [one] => Some(one.as_str()),
         _ => return Ok(usage_error()),
     };
     match sub {
-        None => foreground(),
-        Some("start") => start_background(),
+        None => foreground(search_up),
+        Some("start") => start_background(search_up),
         Some("stop") => stop(),
         Some("status") => status(),
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");
             println!();
-            println!("Captures land in inbox.txt beside the todo file ($TODO_FILE, $TODO_DIR,");
-            println!("or ./todo.txt) and are merged into it every second.");
+            println!("Captures land in inbox.txt beside the todo file (./todo.txt, or with");
+            println!("--search-up the nearest ancestor todo.txt, then $TODO_FILE / $TODO_DIR)");
+            println!("and are merged into it every second.");
             Ok(0)
         }
         Some(_) => Ok(usage_error()),
@@ -241,10 +247,15 @@ fn require_state_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("cannot locate a state directory: set XDG_STATE_HOME or HOME"))
 }
 
-fn resolve_todo() -> Result<PathBuf> {
-    match cli::resolve_target(None).context("resolving todo file")? {
-        cli::Target::File(p) => {
-            fs::canonicalize(&p).with_context(|| format!("resolving {}", p.display()))
+/// The todo file (canonicalized) and its done file, resolved like the
+/// one-shot commands: `./todo.txt`, or with `search_up` the nearest ancestor
+/// `todo.txt`, then `$TODO_FILE` / `$TODO_DIR` / `$DONE_FILE`.
+fn resolve_todo(search_up: bool) -> Result<cli::Resolved> {
+    match cli::resolve_target(None, search_up).context("resolving todo file")? {
+        cli::Target::File(cli::Resolved { todo, done }) => {
+            let todo =
+                fs::canonicalize(&todo).with_context(|| format!("resolving {}", todo.display()))?;
+            Ok(cli::Resolved { todo, done })
         }
         cli::Target::FirstRun => {
             bail!("no todo.txt in this directory; run from one or set TODO_FILE / TODO_DIR")
@@ -260,7 +271,7 @@ fn print_share(info: &ShareInfo, todo: &Path) {
 }
 
 /// Bind, record the pidfile, and drain the inbox until the process is killed.
-fn foreground() -> Result<i32> {
+fn foreground(search_up: bool) -> Result<i32> {
     let dir = require_state_dir()?;
     if let Some(state) = running_in(&dir) {
         eprintln!(
@@ -269,8 +280,7 @@ fn foreground() -> Result<i32> {
         );
         return Ok(1);
     }
-    let todo = resolve_todo()?;
-    let done = cli::done_path(&todo);
+    let cli::Resolved { todo, done } = resolve_todo(search_up)?;
     let info = super::start_with_config(todo.clone())?;
     if let Err(e) = super::persist(&info) {
         eprintln!("tuxedo: share config save failed: {e}");
@@ -289,21 +299,21 @@ fn foreground() -> Result<i32> {
     let _ = io::stdout().flush();
     loop {
         thread::sleep(DRAIN_INTERVAL);
-        if let Some(msg) = drain_once(&todo, &done, || Config::load().hooks) {
+        if let Some(msg) = drain_once(&todo, &done, Config::load) {
             eprintln!("tuxedo serve: {msg}");
         }
     }
 }
 
 /// Spawn a detached `tuxedo serve`, wait until it answers, print its QR.
-fn start_background() -> Result<i32> {
+fn start_background(search_up: bool) -> Result<i32> {
     let dir = require_state_dir()?;
     if let Some(state) = running_in(&dir) {
         println!("tuxedo: capture server already running (pid {})", state.pid);
         print_share(&state.share_info()?, &state.todo);
         return Ok(0);
     }
-    let todo = resolve_todo()?;
+    let cli::Resolved { todo, done } = resolve_todo(search_up)?;
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let log_path = dir.join(LOGFILE);
     let log = OpenOptions::new()
@@ -313,8 +323,9 @@ fn start_background() -> Result<i32> {
         .with_context(|| format!("opening {}", log_path.display()))?;
     let mut cmd = Command::new(std::env::current_exe().context("locating the tuxedo binary")?);
     cmd.arg("serve")
-        // Pin the file this invocation resolved, whatever the child's env.
+        // Pin the files this invocation resolved, whatever the child's env.
         .env("TODO_FILE", &todo)
+        .env("DONE_FILE", &done)
         .stdin(Stdio::null())
         .stdout(log.try_clone().context("duplicating log handle")?)
         .stderr(log);
@@ -556,16 +567,58 @@ mod tests {
         let todo = dir.join("todo.txt");
         fs::write(&todo, "existing\n").unwrap();
         assert_eq!(
-            drain_once(&todo, &dir.join("done.txt"), HookConfig::default),
+            drain_once(&todo, &dir.join("done.txt"), Config::default),
             None,
             "no inbox, nothing to do"
         );
         fs::write(dir.join("inbox.txt"), "buy milk\n").unwrap();
-        let msg = drain_once(&todo, &dir.join("done.txt"), HookConfig::default).unwrap();
+        let msg = drain_once(&todo, &dir.join("done.txt"), Config::default).unwrap();
         assert_eq!(msg, "merged 1 from inbox");
         let body = fs::read_to_string(&todo).unwrap();
         assert!(body.starts_with("existing\n"));
         assert!(body.contains("buy milk"));
         assert!(!dir.join("inbox.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_once_runs_the_before_hook_which_can_veto() {
+        use crate::hooks::HookConfig;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("drain-guard");
+        let todo = dir.join("todo.txt");
+        fs::write(&todo, "existing\n").unwrap();
+        let guard = dir.join("guard.sh");
+        fs::write(
+            &guard,
+            "#!/bin/sh\necho \"$TUXEDO_HOOK_EVENT\" >> \"$TUXEDO_ROOT/events\"\nif [ -e \"$TUXEDO_ROOT/deny\" ]; then echo no >&2; exit 1; fi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&guard, fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = || Config {
+            hooks: HookConfig {
+                before_mutation: Some(guard.clone()),
+                ..HookConfig::default()
+            },
+            track_updated: Some(true),
+            ..Config::default()
+        };
+        fs::write(dir.join("deny"), "").unwrap();
+        fs::write(dir.join("inbox.txt"), "buy milk\n").unwrap();
+        let msg = drain_once(&todo, &dir.join("done.txt"), cfg).unwrap();
+        assert!(msg.contains("no"), "{msg}");
+        assert_eq!(fs::read_to_string(&todo).unwrap(), "existing\n");
+
+        // A vetoed batch is dropped, as in the TUI drain.
+        assert!(!dir.join("inbox.txt").exists());
+        fs::remove_file(dir.join("deny")).unwrap();
+        fs::write(dir.join("inbox.txt"), "buy milk\n").unwrap();
+        let msg = drain_once(&todo, &dir.join("done.txt"), cfg).unwrap();
+        assert_eq!(msg, "merged 1 from inbox");
+        assert!(fs::read_to_string(&todo).unwrap().contains("buy milk"));
+        assert_eq!(
+            fs::read_to_string(dir.join("events")).unwrap(),
+            "create\ncreate\n"
+        );
     }
 }

@@ -27,8 +27,14 @@ impl Sandbox {
     }
 
     fn serve(&self, sub: &str) -> Output {
+        self.run_in(&self.dir, &["serve", sub])
+    }
+
+    /// Run `tuxedo args` from `cwd` with this sandbox's env.
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_tuxedo"))
-            .args(["serve", sub])
+            .args(args)
+            .current_dir(cwd)
             .env("TODO_FILE", self.todo())
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
@@ -148,4 +154,33 @@ fn unknown_subcommand_is_a_usage_error() {
     let out = sb.serve("restart");
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("tuxedo serve start"));
+}
+
+#[test]
+fn search_up_serves_the_ancestor_todo_file() {
+    let sb = Sandbox::new("search-up");
+    let project = sb.dir.join("project");
+    let nested = project.join("src/deep");
+    std::fs::create_dir_all(&nested).expect("nested dir");
+    std::fs::write(project.join("todo.txt"), "").expect("seed ancestor todo");
+
+    let start = sb.run_in(&nested, &["--search-up", "serve", "start"]);
+    assert_eq!(start.status.code(), Some(0), "{start:?}");
+    let pidfile = std::fs::read_to_string(sb.pidfile()).expect("read pidfile");
+    let todo_line = pidfile
+        .lines()
+        .find_map(|l| l.strip_prefix("todo="))
+        .expect("todo line");
+    assert!(
+        todo_line.ends_with("project/todo.txt"),
+        "served {todo_line}, not the ancestor"
+    );
+    std::fs::write(project.join("inbox.txt"), "from phone\n").expect("write inbox");
+    wait_for("the ancestor inbox drain", || {
+        std::fs::read_to_string(project.join("todo.txt")).is_ok_and(|b| b.contains("from phone"))
+    });
+    assert_eq!(
+        std::fs::read_to_string(sb.todo()).expect("read env todo"),
+        ""
+    );
 }

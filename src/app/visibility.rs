@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use super::App;
 use super::types::{Sort, View};
 use crate::core::filter::{self, ListDueBucket};
+use crate::todo::Task;
 
 /// One entry per visible row, parallel to `visible_cache`. Renderers detect
 /// group transitions by comparing successive entries; under `Sort::File` every
@@ -27,6 +30,11 @@ impl App {
         &self.visible_groups
     }
 
+    /// Blocked flag per row, parallel to `visible_indices()`.
+    pub fn visible_blocked(&self) -> &[bool] {
+        &self.visible_blocked
+    }
+
     /// Recompute the cached visible-index list and parallel group keys. Call
     /// after any mutation that affects filter/sort/view/tasks/archive.
     pub fn recompute_visible(&mut self) {
@@ -44,8 +52,13 @@ impl App {
         let needle = (!self.filter.search.is_empty())
             .then(|| filter::resolve_needle(&self.filter.search, today));
 
+        let blocked = blocked_flags(tasks);
+
         let mut idxs: Vec<usize> = (0..tasks.len())
             .filter(|&i| {
+                if !self.prefs.show_blocked && blocked[i] {
+                    return false;
+                }
                 filter::list_predicate(
                     &tasks[i],
                     self.prefs.show_done,
@@ -72,6 +85,7 @@ impl App {
                 .map(|&i| GroupKey::ListDue(filter::due_bucket(&tasks[i], today, week_start)))
                 .collect(),
         };
+        self.visible_blocked = idxs.iter().map(|&i| blocked[i]).collect();
         self.visible_groups = groups;
         self.visible_cache = idxs;
     }
@@ -96,6 +110,7 @@ impl App {
                 GroupKey::ArchiveDate(date)
             })
             .collect();
+        self.visible_blocked = vec![false; idxs.len()];
         self.visible_cache = idxs;
         self.visible_groups = groups;
     }
@@ -122,6 +137,21 @@ impl App {
             self.clamp_cursor();
         }
     }
+}
+
+/// Per-task blocked flag, indexed like `tasks`. Topydo convention: a task with
+/// `id:X` is blocked while any undone task carries `p:X`. Tasks in a `p:`
+/// cycle block each other, so they all stay blocked until one is completed.
+fn blocked_flags(tasks: &[Task]) -> Vec<bool> {
+    let waited_on: HashSet<&str> = tasks
+        .iter()
+        .filter(|t| !t.done)
+        .flat_map(|t| t.parents.iter().map(String::as_str))
+        .collect();
+    tasks
+        .iter()
+        .map(|t| t.id.as_deref().is_some_and(|id| waited_on.contains(id)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -299,5 +329,56 @@ mod tests {
         };
         assert_eq!(first, "2026-05-02");
         assert_eq!(second, "2026-04-01");
+    }
+
+    fn visible_raws(app: &App) -> Vec<&str> {
+        app.visible_indices()
+            .iter()
+            .map(|&i| app.tasks()[i].raw.as_str())
+            .collect()
+    }
+
+    fn hide_blocked(app: &mut App) {
+        app.prefs.show_blocked = false;
+        app.recompute_visible();
+    }
+
+    #[test]
+    fn task_with_undone_p_child_is_blocked() {
+        let mut app = build_app("ship id:1\nwrite docs p:1\nunrelated id:2\n");
+        assert_eq!(app.visible_blocked(), &[true, false, false]);
+        hide_blocked(&mut app);
+        assert_eq!(visible_raws(&app), ["write docs p:1", "unrelated id:2"]);
+        assert_eq!(app.visible_blocked(), &[false, false]);
+    }
+
+    #[test]
+    fn task_unblocks_only_when_every_p_child_is_done() {
+        let mut app = build_app("ship id:1\nx 2026-05-01 docs p:1\ntag p:1\n");
+        hide_blocked(&mut app);
+        assert_eq!(visible_raws(&app), ["tag p:1"]);
+
+        let mut app = build_app("ship id:1\nx 2026-05-01 docs p:1\nx 2026-05-02 tag p:1\n");
+        hide_blocked(&mut app);
+        assert_eq!(visible_raws(&app), ["ship id:1"]);
+    }
+
+    #[test]
+    fn every_p_value_on_a_task_blocks_its_target() {
+        let mut app = build_app("ship id:1\npublish id:2\ntag p:1 p:2\nfree id:3\n");
+        hide_blocked(&mut app);
+        assert_eq!(visible_raws(&app), ["tag p:1 p:2", "free id:3"]);
+    }
+
+    #[test]
+    fn dependency_cycle_hides_every_task_in_it() {
+        let mut app = build_app("a id:1 p:2\nb id:2 p:1\nfree\n");
+        hide_blocked(&mut app);
+        assert_eq!(visible_raws(&app), ["free"]);
+
+        // Completing one member breaks the cycle for the other.
+        let mut app = build_app("x 2026-05-01 a id:1 p:2\nb id:2 p:1\nfree\n");
+        hide_blocked(&mut app);
+        assert_eq!(visible_raws(&app), ["b id:2 p:1", "free"]);
     }
 }

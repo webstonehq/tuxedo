@@ -91,11 +91,12 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         }
     };
 
-    // todo.sh-style path resolution via $TODO_FILE / $TODO_DIR / $DONE_FILE.
+    // Path resolution: ./todo.txt (or, with search-up, the nearest ancestor
+    // todo.txt), then $TODO_FILE / $TODO_DIR / $DONE_FILE.
     let cfg = Config::load();
     let search_up = rest.iter().any(|a| a == "--search-up") || search_parent_dirs(&cfg);
-    let path = crate::cli::resolve_path(None, search_up).context("resolving todo file")?;
-    let done = crate::cli::done_path(&path);
+    let crate::cli::Resolved { todo: path, done } =
+        crate::cli::resolve_path(None, search_up).context("resolving todo file")?;
     let body = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -377,6 +378,7 @@ fn cmd_pri(store: &mut Store, pos: &[String], json: bool) -> i32 {
             0
         }
         PriorityOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
+        PriorityOutcome::TaskDone => err(format!("task {} is done; reactivate it first", abs + 1)),
         PriorityOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
         PriorityOutcome::Error(e) => store_error(json, "pri", e),
     }
@@ -409,6 +411,9 @@ fn cmd_depri(store: &mut Store, pos: &[String], json: bool) -> i32 {
                 }
             }
             PriorityOutcome::OutOfRange => code = err(format!("no task {}", abs + 1)),
+            PriorityOutcome::TaskDone => {
+                code = err(format!("task {} is done; reactivate it first", abs + 1))
+            }
             PriorityOutcome::Aborted(_) => code = err("file changed on disk; nothing changed"),
             PriorityOutcome::Error(e) => code = store_error(json, "depri", e),
         }

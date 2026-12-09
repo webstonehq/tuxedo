@@ -256,6 +256,11 @@ fn group_header<'a>(
         "─".repeat(divider_length),
         Style::default().fg(theme.border),
     ));
+    if focused && let Some(fg) = theme.el.list_cursor_fg {
+        for span in &mut spans {
+            span.style.fg = Some(fg);
+        }
+    }
     let line = Line::from(spans);
     if focused {
         line.style(Style::default().bg(theme.cursor))

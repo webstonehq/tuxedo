@@ -65,13 +65,21 @@ fn main() -> Result<()> {
     // ./todo.txt); every other entry opens straight into Normal.
     let cfg = Config::load();
     let search_up = search_up_flag || tuxedo::cmd::search_parent_dirs(&cfg);
-    let (path, start_mode) = match arg.as_deref() {
-        Some("--sample") => (cli::sample_path()?, Mode::Normal),
+    let (path, done, start_mode) = match arg.as_deref() {
+        Some("--sample") => {
+            let sample = cli::sample_path()?;
+            let done = cli::done_path(&sample);
+            (sample, done, Mode::Normal)
+        }
         _ => match cli::resolve_target(arg, search_up)? {
-            cli::Target::File(p) => (p, Mode::Normal),
+            cli::Target::File(r) => (r.todo, r.done, Mode::Normal),
             // Open into the welcome prompt backed by an as-yet-uncreated
             // ./todo.txt; `handle_welcome` materializes the file the user picks.
-            cli::Target::FirstRun => (std::path::PathBuf::from("todo.txt"), Mode::Welcome),
+            cli::Target::FirstRun => {
+                let todo = std::path::PathBuf::from("todo.txt");
+                let done = cli::done_path(&todo);
+                (todo, done, Mode::Welcome)
+            }
         },
     };
     // A freshly-created file is empty; otherwise read it. We accept NotFound
@@ -89,18 +97,18 @@ fn main() -> Result<()> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     // Load user-supplied themes before constructing App, so the theme named
     // in cfg can resolve to a custom theme on the first `Prefs::from_config`.
+    let use_256 = cfg.color_mode.unwrap_or_default().use_256_from_env();
     let theme_warnings = match theme::themes_dir() {
         Some(dir) => {
             let (user_themes, warnings) = theme::load_user_themes(&dir);
-            theme::init(user_themes);
+            theme::init(user_themes, use_256);
             warnings
         }
         None => {
-            theme::init(Vec::new());
+            theme::init(Vec::new(), use_256);
             Vec::new()
         }
     };
-    let done = cli::done_path(&path);
     let mut app_state = App::new_with_done(path.clone(), done, body, today, cfg);
     app_state.config_path = Config::path();
     app_state.keybinds = KeyBindings::load();
@@ -205,6 +213,8 @@ fn print_usage() {
     println!("      --search-up  look for todo.txt in parent directories too");
     println!();
     println!("Environment:");
+    println!("  An existing ./todo.txt (or one found by --search-up) takes precedence");
+    println!("  over these and archives into its sibling done.txt.");
     println!("  TODO_DIR     directory holding todo.txt / done.txt");
     println!("  TODO_FILE    path to the todo file (default $TODO_DIR/todo.txt)");
     println!("  DONE_FILE    path to the archive file (default sibling done.txt)");
@@ -924,7 +934,8 @@ fn handle_insert_calendar(app: &mut App, key: KeyEvent) {
         KeyCode::Char('j') | KeyCode::Down => app.calendar_move(0, 1),
         KeyCode::Char('t') => app.calendar_set_relative(0),
         KeyCode::Char('T') => app.calendar_set_relative(1),
-        KeyCode::Char('w') => app.calendar_set_relative(7),
+        KeyCode::Char('w') => app.calendar_move(0, 1),
+        KeyCode::Char('W') => app.calendar_move(0, -1),
         KeyCode::Char('m') => app.calendar_add_months(1),
         KeyCode::Char('M') => app.calendar_add_months(-1),
         KeyCode::Char('x') => app.calendar_clear(),
@@ -1165,7 +1176,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
             app.draft_clear();
             app.mode = Mode::Normal;
             match prev_mode {
-                Mode::PromptProject => app.add_project_to_current(&value),
+                Mode::PromptProject => app.toggle_project_on_current(&value),
                 Mode::PromptContext => app.toggle_context_on_current(&value),
                 Mode::PromptSaveFilter => app.save_current_filter_as(&value),
                 Mode::PromptRenameProject => app.rename_current_project_as(&value),
@@ -1443,7 +1454,6 @@ fn apply_action(app: &mut App, action: Action) {
         Action::CopyLine => copy_current_task(app, false),
         Action::CopyBody => copy_current_task(app, true),
         Action::OpenNote => app.open_note_for_current(),
-        Action::CreateOrOpenNote => app.create_or_open_note_for_current(),
         Action::OpenShare => match app.ensure_share_started() {
             Ok(_) => {
                 app.mode = Mode::Share;
@@ -2405,6 +2415,16 @@ mod tests {
     }
 
     #[test]
+    fn cycle_priority_on_done_task_flashes_and_keeps_line() {
+        let raw = "x 2026-05-05 2026-05-01 report pri:A";
+        let mut app = build_app_with_raw(&format!("{raw}\n"));
+        apply_action(&mut app, Action::ToggleShowDone);
+        apply_action(&mut app, Action::CyclePriority);
+        assert_eq!(app.flash_active(), Some("press x to reactivate first"));
+        assert_eq!(app.tasks()[0].raw, raw);
+    }
+
+    #[test]
     fn archive_mutations_flash_readonly() {
         let mut app = build_app_with_archive("a\n", Some("x 2026-05-02 2026-04-02 done one\n"));
         app.set_view(View::Archive);
@@ -2465,6 +2485,38 @@ mod tests {
         assert!(app.draft.overlay().is_none());
         let task = app.tasks().last().expect("task added");
         assert_eq!(task.due.as_deref(), Some("2026-06-07"));
+    }
+
+    #[test]
+    fn calendar_w_and_shift_w_step_a_week_from_focused_date() {
+        let mut app = build_app_with_due();
+        apply_action(&mut app, Action::Reschedule);
+        let focused = |app: &App| app.calendar_state().expect("calendar open").focused;
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 6, 30).expect("valid date")
+        );
+
+        // `w` moves relative to the focused date, not today, so it composes with `m`.
+        handle_insert_calendar(&mut app, key('m'));
+        handle_insert_calendar(&mut app, key('w'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 8, 6).expect("valid date")
+        );
+        handle_insert_calendar(&mut app, key('w'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 8, 13).expect("valid date")
+        );
+
+        handle_insert_calendar(&mut app, key('W'));
+        handle_insert_calendar(&mut app, key('W'));
+        handle_insert_calendar(&mut app, key('W'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid date")
+        );
     }
 
     #[test]

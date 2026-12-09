@@ -278,7 +278,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn waiter_retries_after_holder_unlinks_the_lock_file() {
-        use std::os::unix::fs::MetadataExt;
         use std::sync::mpsc;
         use std::time::Duration;
         let dir =
@@ -288,7 +287,6 @@ mod tests {
         let todo_path = dir.join("todo.txt");
         let lock_path = lock_path_for(&todo_path);
         let first = acquire_lock(&todo_path).unwrap();
-        let first_ino = std::fs::metadata(&lock_path).unwrap().ino();
 
         // Waiter B opens the current inode and blocks on it.
         let (b_locked_tx, b_locked_rx) = mpsc::channel();
@@ -307,15 +305,14 @@ mod tests {
         );
 
         // Releasing unlinks the inode B was waiting on; B must notice and
-        // retry on a fresh file reachable by path.
+        // retry on a fresh file reachable by path. Without the retry B would
+        // hold the orphaned inode and the path would be gone. (Inode numbers
+        // can't tell the files apart: Linux reuses a freed one right away.)
         drop(first);
         b_locked_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("waiter acquires after the holder releases");
-        let b_ino = std::fs::metadata(&lock_path)
-            .expect("B's lock file is reachable by path")
-            .ino();
-        assert_ne!(b_ino, first_ino, "B re-locked a fresh file");
+        assert!(lock_path.exists(), "B's lock file is reachable by path");
 
         // B's lock still excludes a newcomer.
         let (c_tx, c_rx) = mpsc::channel();

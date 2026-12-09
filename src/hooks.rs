@@ -286,16 +286,35 @@ pub(crate) fn test_dir(tag: &str) -> PathBuf {
 /// Write an executable `#!/bin/sh` script named `hook` into `dir`.
 #[cfg(all(test, unix))]
 pub(crate) fn write_test_script(dir: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let script = dir.join("hook");
-    std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    let mut permissions = std::fs::metadata(&script)
-        .expect("script metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&script, permissions).expect("make script executable");
+    write_executable(&script, &format!("#!/bin/sh\n{body}\n"));
     script
+}
+
+/// Write an executable script without this process ever holding a writable
+/// fd to it. Tests run on parallel threads: a sibling thread's fork inherits
+/// every fd open at that moment until its exec, and exec'ing the script
+/// while such a child lives fails with ETXTBSY. A `sh` child writes the
+/// file instead, so no fd of ours can leak.
+#[cfg(all(test, unix))]
+pub(crate) fn write_executable(path: &Path, contents: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn sh to write script");
+    child
+        .stdin
+        .take()
+        .expect("sh stdin")
+        .write_all(contents.as_bytes())
+        .expect("write script body");
+    let status = child.wait().expect("wait for sh");
+    assert!(status.success(), "writing {} failed", path.display());
 }
 
 #[cfg(test)]

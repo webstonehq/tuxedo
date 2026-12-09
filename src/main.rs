@@ -3862,15 +3862,27 @@ mod tests {
     }
 
     /// Write an executable fake editor that replaces its file argument with
-    /// `body`.
+    /// `body`. A `sh` child writes it so this process never holds a writable
+    /// fd that a sibling test thread's fork could inherit (exec would then
+    /// fail with ETXTBSY).
     #[cfg(unix)]
     fn fake_editor(name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::process::Stdio;
         let path = mktempcfg(name);
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '{body}' > \"$1\"\n"))
+        let mut child = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn sh to write fake editor");
+        child
+            .stdin
+            .take()
+            .expect("sh stdin")
+            .write_all(format!("#!/bin/sh\nprintf '{body}' > \"$1\"\n").as_bytes())
             .expect("write fake editor");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake editor");
+        assert!(child.wait().expect("wait for sh").success());
         path.display().to_string()
     }
 

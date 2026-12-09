@@ -266,6 +266,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cmp_due_breaks_date_ties_by_priority_with_undated_last() {
+        let raw = "c due:2026-06-01\n(B) b due:2026-06-01\n(A) none\n(A) a due:2026-06-01\n(C) early due:2026-05-01\n";
+        let tasks = crate::todo::parse_file(raw);
+        let mut idxs: Vec<usize> = (0..tasks.len()).collect();
+        idxs.sort_by(cmp_due(&tasks));
+        let order: Vec<&str> = idxs.iter().map(|&i| tasks[i].raw.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "(C) early due:2026-05-01",
+                "(A) a due:2026-06-01",
+                "(B) b due:2026-06-01",
+                "c due:2026-06-01",
+                "(A) none",
+            ]
+        );
+    }
+
+    #[test]
     fn unique_values_dedups_and_sorts() {
         let raw = "(A) 2026-05-01 a +work +health\n2026-05-01 b +work\n2026-05-01 c +health\n";
         let tasks = crate::todo::parse_file(raw);

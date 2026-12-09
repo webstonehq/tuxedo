@@ -389,8 +389,8 @@ chord here is ignored rather than bound to a key that could never fire.
 | `u` | undo (50 levels) |
 
 Movement preserves the active sort: priority mode requires matching priority
-and due date, due mode requires matching due date, and file mode allows
-unrestricted movement. Visual selections move in one undoable operation and
+and due date, due mode requires matching due date and priority, and file mode
+allows unrestricted movement. Visual selections move in one undoable operation and
 must be fully visible within one sort tie.
 
 ### Edit dialog

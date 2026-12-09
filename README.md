@@ -831,8 +831,8 @@ these in the task, in the order they appear:
 A template is a URL with `{}` where the tag's value goes. With
 
 ```toml
-link.github = https://github.com/webstonehq/tuxedo/issues/{}
-link.jira = https://example.atlassian.net/browse/{}
+link.github = "https://github.com/webstonehq/tuxedo/issues/{}"
+link.jira = "https://example.atlassian.net/browse/{}"
 ```
 
 `github:123` opens `https://github.com/webstonehq/tuxedo/issues/123` and

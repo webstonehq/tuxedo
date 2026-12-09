@@ -338,7 +338,7 @@ fn serialize(c: &Config) -> String {
         let _ = writeln!(out, "filter.{name} = {}", quote(query));
     }
     for (key, template) in &c.link_templates {
-        let _ = writeln!(out, "link.{key} = {template}");
+        let _ = writeln!(out, "link.{key} = {}", quote(template));
     }
     if let Some(v) = &c.notes_dir {
         let _ = writeln!(out, "notes_dir = {}", quote(v));
@@ -675,6 +675,7 @@ mod tests {
             notes_dir: Some("C:\\notes".into()),
             hidden_keys: vec!["uid".into(), "sync".into()],
             show_left: Some(true),
+            link_templates: vec![("gh".into(), "https://h/{}?q=\"x\"".into())],
             ..Config::default()
         };
         let out = serialize(&c);
@@ -683,6 +684,11 @@ mod tests {
         assert!(out.contains("notes_dir = \"C:\\\\notes\"\n"), "{out}");
         assert!(out.contains("hide_keys = \"uid, sync\"\n"), "{out}");
         assert!(out.contains("show_left = true\n"), "{out}");
+        assert!(
+            out.contains("link.gh = \"https://h/{}?q=\\\"x\\\"\"\n"),
+            "{out}"
+        );
+        assert_eq!(parse(&out).link_templates, c.link_templates);
     }
 
     #[test]

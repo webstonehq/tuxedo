@@ -30,15 +30,17 @@ other tools or editing the file by hand.
 
 ### 2. Establish the target todo file
 
-Tuxedo resolves the file in this order: `$TODO_FILE`, then
-`$TODO_DIR/todo.txt`, then `./todo.txt` if it exists. `$DONE_FILE` (default:
-`done.txt` next to the todo file) holds archived tasks.
+Tuxedo resolves the file in this order: `./todo.txt` if it exists in the
+working directory, then `$TODO_FILE`, then `$TODO_DIR/todo.txt`. A local
+`./todo.txt` archives into its sibling `./done.txt`; otherwise `$DONE_FILE`
+(default: `done.txt` next to the todo file) holds archived tasks.
 
-- Prefer an existing `TODO_FILE` or `TODO_DIR` in the environment.
-- Otherwise use `./todo.txt` only when the working directory clearly
-  establishes intent (the file exists, or the user pointed you there). To
-  target a file explicitly, prefix the command: `TODO_FILE=/path/todo.txt
-  tuxedo ...`.
+- An existing `./todo.txt` wins over the environment. Act on it only when
+  the working directory clearly establishes intent (the user pointed you
+  there or is working in that project).
+- Otherwise prefer an existing `TODO_FILE` or `TODO_DIR` in the
+  environment. To target a file explicitly, run from a directory without a
+  `todo.txt` and prefix the command: `TODO_FILE=/path/todo.txt tuxedo ...`.
 - If none of these applies, or the target is unclear, ask the user which
   file to use.
 - Never mutate the automatic fallback: with no `TODO_FILE`, `TODO_DIR` or

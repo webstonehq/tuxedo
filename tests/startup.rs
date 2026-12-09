@@ -74,3 +74,44 @@ fn headless_list_keeps_working_and_preserves_tasks() {
         tasks
     );
 }
+
+#[test]
+fn local_todo_txt_takes_precedence_over_env_and_archives_beside_it() {
+    let sandbox = Sandbox::new();
+    let local = sandbox.0.join("project");
+    let global = sandbox.0.join("global");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::create_dir_all(&global).unwrap();
+    std::fs::write(local.join("todo.txt"), "x 2026-01-02 local done task\n").unwrap();
+    std::fs::write(global.join("todo.txt"), "global task\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tuxedo"))
+            .args(args)
+            .current_dir(&local)
+            .env("TODO_FILE", global.join("todo.txt"))
+            .env("DONE_FILE", global.join("done.txt"))
+            .env("TUXEDO_NO_UPDATE_CHECK", "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tuxedo")
+    };
+
+    let ls = run(&["ls"]);
+    assert!(ls.status.success(), "{ls:?}");
+    let out = String::from_utf8_lossy(&ls.stdout);
+    assert!(out.contains("local done task"), "{out}");
+    assert!(!out.contains("global task"), "{out}");
+
+    let archive = run(&["archive"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert!(
+        std::fs::read_to_string(local.join("done.txt"))
+            .unwrap()
+            .contains("local done task")
+    );
+    assert!(!global.join("done.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(global.join("todo.txt")).unwrap(),
+        "global task\n"
+    );
+}

@@ -61,13 +61,21 @@ fn main() -> Result<()> {
     );
     // `start_mode` is `Welcome` only on a true first run (no target and no
     // ./todo.txt); every other entry opens straight into Normal.
-    let (path, start_mode) = match arg.as_deref() {
-        Some("--sample") => (cli::sample_path()?, Mode::Normal),
+    let (path, done, start_mode) = match arg.as_deref() {
+        Some("--sample") => {
+            let sample = cli::sample_path()?;
+            let done = cli::done_path(&sample);
+            (sample, done, Mode::Normal)
+        }
         _ => match cli::resolve_target(arg)? {
-            cli::Target::File(p) => (p, Mode::Normal),
+            cli::Target::File(r) => (r.todo, r.done, Mode::Normal),
             // Open into the welcome prompt backed by an as-yet-uncreated
             // ./todo.txt; `handle_welcome` materializes the file the user picks.
-            cli::Target::FirstRun => (std::path::PathBuf::from("todo.txt"), Mode::Welcome),
+            cli::Target::FirstRun => {
+                let todo = std::path::PathBuf::from("todo.txt");
+                let done = cli::done_path(&todo);
+                (todo, done, Mode::Welcome)
+            }
         },
     };
     // A freshly-created file is empty; otherwise read it. We accept NotFound
@@ -98,7 +106,6 @@ fn main() -> Result<()> {
             Vec::new()
         }
     };
-    let done = cli::done_path(&path);
     let mut app_state = App::new_with_done(path.clone(), done, body, today, cfg);
     app_state.config_path = Config::path();
     app_state.keybinds = KeyBindings::load();
@@ -201,6 +208,7 @@ fn print_usage() {
     println!("      --sample     open the sample todo.txt in the TUI");
     println!();
     println!("Environment:");
+    println!("  An existing ./todo.txt takes precedence over these (with ./done.txt).");
     println!("  TODO_DIR     directory holding todo.txt / done.txt");
     println!("  TODO_FILE    path to the todo file (default $TODO_DIR/todo.txt)");
     println!("  DONE_FILE    path to the archive file (default sibling done.txt)");

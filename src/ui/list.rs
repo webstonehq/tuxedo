@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::app::{App, GroupKey, ListDueBucket, Mode, View};
+use crate::core::filter;
 use crate::theme::Theme;
 use crate::ui::{header, keep_cursor_visible, task_row};
 
@@ -35,9 +36,21 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     );
 
     if app.tasks().is_empty() {
-        crate::ui::empty::render(frame, body_area, app);
+        // The welcome overlay covers the same ground on first run; drawing the
+        // empty-state card underneath stacks two boxes on top of each other.
+        if app.mode != Mode::Welcome {
+            crate::ui::empty::render(frame, body_area, app);
+        }
         return;
     }
+
+    // Highlight only the free-text part — a `due:` term filters by date and
+    // never appears verbatim in the body.
+    let resolved_needle = (!app.filter.search.is_empty())
+        .then(|| filter::resolve_needle(&app.filter.search, app.today()));
+    let match_term: Option<&str> = resolved_needle
+        .as_ref()
+        .and_then(|n| (!n.text.is_empty()).then_some(n.text.as_str()));
 
     let visible = app.visible_indices();
     let groups = app.visible_groups();
@@ -63,7 +76,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 if !lines.is_empty() {
                     push_blanks(&mut lines, blank);
                 }
-                lines.push(group_header(theme, gk, counts.lookup(gk)));
+                lines.push(group_header(theme, gk, counts.lookup(gk), app));
                 last_group = Some(gk);
             }
 
@@ -75,11 +88,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 multi_checked: app.selection.is_selected(abs),
                 selected: app.selection.is_selected(abs),
                 show_line_num: app.prefs.layout.line_num,
-                match_term: if app.filter.search.is_empty() {
-                    None
-                } else {
-                    Some(&app.filter.search)
-                },
+                match_term,
                 today: app.today(),
                 hidden_keys: &app.prefs.hidden_keys,
             };
@@ -154,7 +163,7 @@ fn group_count_key(gk: &GroupKey) -> String {
     }
 }
 
-fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize) -> Line<'a> {
+fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize, app: &App) -> Line<'a> {
     let (label, color) = match gk {
         GroupKey::ListPriority(Some(c)) => (format!("PRIORITY {c}"), theme.priority_color(*c)),
         GroupKey::ListPriority(None) => ("NO PRIORITY".to_string(), theme.dim),
@@ -164,12 +173,18 @@ fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize) -> Line<'a> {
         GroupKey::None => (String::new(), theme.fg),
     };
 
-    let char_count = count.to_string().len() + label.len();
+    let show_task_count = app.prefs.layout.task_count;
+    let mut char_count = label.len();
+    let mut task_count: Span = Span::raw("   ");
+    if show_task_count {
+        char_count += count.to_string().len();
+        task_count = Span::styled(format!("({})", count), Style::default().fg(theme.dim));
+    }
     let divider_length = 80 - char_count;
 
     Line::from(vec![
         Span::raw(" "),
-        Span::styled(format!("({})", count), Style::default().fg(theme.dim)),
+        task_count,
         Span::raw("  "),
         Span::styled(
             label,

@@ -92,6 +92,17 @@ another theme is skipped with a warning at startup.
   custom text palette. Both keywords are case-insensitive and behave
   identically (same effect as the built-in **Terminal** theme).
 
+Any color value may be followed by **style words**, separated by spaces:
+`bold`, `italic`, `underline`, `dim`, `reversed` (case-insensitive, any
+combination). They apply wherever that color is used for text; an unknown
+word makes the value invalid, like a bad color.
+
+```toml
+overdue = "#ff5555 bold"
+project = "#88c0d0 italic underline"
+status_fg = "reset bold"
+```
+
 | Field | Colors |
 | --- | --- |
 | `name` | label shown in the `T` picker (the only non-color field) |
@@ -135,6 +146,7 @@ element you leave out keeps falling back to the base field shown.
 | `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
 | `header.sort` | `sort:` label | `accent` |
 | `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+| `list.overdue_text` | body text of open, overdue tasks | default body color |
 
 ```toml
 mode.insert_bg = "#b26fc1"

@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::app::Filter;
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 
 /// Build the human-readable filter chip shown in the header. Project,
 /// context, and search combine as AND'd filters, so every active one must
@@ -41,40 +41,40 @@ pub fn render(frame: &mut Frame, area: Rect, theme: &Theme, props: HeaderProps<'
     // mark used in the empty state and help overlay.
     let mut spans: Vec<Span> = vec![
         Span::raw(" "),
-        Span::styled("▶", Style::default().fg(theme.header_logo())),
-        Span::styled("▮", Style::default().fg(theme.header_logo_knot())),
-        Span::styled("◀", Style::default().fg(theme.header_logo())),
+        Span::styled("▶", Style::default().ink(theme.header_logo())),
+        Span::styled("▮", Style::default().ink(theme.header_logo_knot())),
+        Span::styled("◀", Style::default().ink(theme.header_logo())),
         Span::raw(" "),
     ];
     if let Some(t) = props.title {
         spans.push(Span::styled(
             t.to_string(),
-            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.fg).add_modifier(Modifier::BOLD),
         ));
-        // spans.push(Span::styled("  •  ", Style::default().fg(theme.dim)),);
+        // spans.push(Span::styled("  •  ", Style::default().ink(theme.dim)),);
     }
     spans.extend([
-        // Span::styled(props.file.to_string(), Style::default().fg(theme.dim)),
-        Span::styled("  •  ", Style::default().fg(theme.dim)),
+        // Span::styled(props.file.to_string(), Style::default().ink(theme.dim)),
+        Span::styled("  •  ", Style::default().ink(theme.dim)),
         Span::styled(
             format!("{} tasks", props.count),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ),
-        Span::styled("  •  ", Style::default().fg(theme.dim)),
+        Span::styled("  •  ", Style::default().ink(theme.dim)),
         Span::styled(
             format!("sort:{}", props.sort),
-            Style::default().fg(theme.header_sort()),
+            Style::default().ink(theme.header_sort()),
         ),
     ]);
     if let Some(f) = props.filter {
         spans.push(Span::raw("   "));
         spans.push(Span::styled(
             format!("filter:{}", f),
-            Style::default().fg(theme.context),
+            Style::default().ink(theme.context),
         ));
     }
-    let line = Line::from(spans).style(Style::default().bg(theme.panel));
-    let para = Paragraph::new(line).style(Style::default().bg(theme.panel));
+    let line = Line::from(spans).style(Style::default().bg(theme.panel.color));
+    let para = Paragraph::new(line).style(Style::default().bg(theme.panel.color));
     frame.render_widget(para, area);
 }
 

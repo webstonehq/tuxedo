@@ -239,9 +239,19 @@ pub fn ordered_unique<F>(tasks: &[Task], pick: F) -> Vec<(String, usize)>
 where
     F: Fn(&Task) -> &Vec<String>,
 {
+    count_ordered(tasks.iter().filter(|t| !t.done), pick)
+}
+
+/// [`ordered_unique`] over an arbitrary task set, counting every task given
+/// (the archive view counts done.txt, where every task is done).
+pub fn count_ordered<'a, I, F>(tasks: I, pick: F) -> Vec<(String, usize)>
+where
+    I: IntoIterator<Item = &'a Task>,
+    F: Fn(&Task) -> &Vec<String>,
+{
     use std::collections::BTreeMap;
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for t in tasks.iter().filter(|t| !t.done) {
+    for t in tasks {
         for v in pick(t) {
             *counts.entry(v.clone()).or_insert(0) += 1;
         }

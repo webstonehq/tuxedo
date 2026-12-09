@@ -229,7 +229,11 @@ again to act on the fresh state — and the status bar flashes a notice.
 Pressing `A` appends every completed task to a sibling `done.txt` and
 removes them from the working file (atomically: `done.txt` is written
 before the originals are dropped). `a` toggles the archive view so you
-can browse, un-archive, or permanently delete past tasks.
+can browse, un-archive, or permanently delete past tasks. Inside the
+archive, `fp`/`fc` cycle the projects/contexts found in `done.txt`, `/`
+searches it, and the sidebar lists `done.txt`'s tags with counts; the list
+stays grouped by completion date. The archive keeps its own filter, so the
+list view's filter is untouched when you switch back (and vice versa).
 
 ## Command-line interface
 

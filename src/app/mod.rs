@@ -108,6 +108,10 @@ pub struct App {
     /// Crate-private: same reason as `view` — `visible_cache` would drift.
     /// Read via `filter()`; mutate via `set_search`/`set_project`/etc.
     pub(crate) filter: Filter,
+    /// The inactive view's filter. List and Archive keep separate filters
+    /// (`set_view` swaps this with `filter`), so filtering done.txt never
+    /// clobbers the list filter and vice versa.
+    inactive_filter: Filter,
     pub draft: DraftState,
     pub selection: Selection,
     flash_state: Flash,
@@ -254,6 +258,7 @@ impl App {
             cursor: 0,
             view_cursor: [0; 2],
             filter: Filter::default(),
+            inactive_filter: Filter::default(),
             draft: DraftState::default(),
             selection: Selection::default(),
             flash_state: Flash::default(),
@@ -503,6 +508,24 @@ impl App {
         self.store.tasks()
     }
 
+    /// Task source of the active view: `archive().tasks()` in Archive view,
+    /// `tasks()` otherwise. `cur_abs()` and the filter apply to this slice.
+    pub fn view_tasks(&self) -> &[Task] {
+        match self.view {
+            View::Archive => self.store.archive().tasks(),
+            View::List => self.store.tasks(),
+        }
+    }
+
+    /// Projects or contexts of the active view with counts, ordered like the
+    /// sidebar: open tasks in List view, every done.txt task in Archive view.
+    pub fn view_tag_counts(&self, pick: fn(&Task) -> &Vec<String>) -> Vec<(String, usize)> {
+        match self.view {
+            View::Archive => crate::core::filter::count_ordered(self.store.archive().tasks(), pick),
+            View::List => ordered_unique(self.store.tasks(), pick),
+        }
+    }
+
     /// Read-only view of the archived (`done.txt`) tasks.
     pub fn archive(&self) -> &Archive {
         self.store.archive()
@@ -567,11 +590,7 @@ impl App {
     /// Task under the cursor, resolved against the active view's source:
     /// `archive.tasks()` in Archive view, `tasks` otherwise.
     pub fn cur_task(&self) -> Option<&Task> {
-        let i = self.cur_abs()?;
-        match self.view {
-            View::Archive => self.store.archive().tasks().get(i),
-            _ => self.store.tasks().get(i),
-        }
+        self.view_tasks().get(self.cur_abs()?)
     }
 
     /// Pump archive state (startup loader + external `done.txt` edits). Returns
@@ -698,6 +717,7 @@ impl App {
             return;
         }
         self.view_cursor[self.view.idx()] = self.cursor;
+        std::mem::swap(&mut self.filter, &mut self.inactive_filter);
         self.view = view;
         self.recompute_visible();
         self.cursor = self.view_cursor[view.idx()];

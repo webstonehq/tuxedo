@@ -143,7 +143,13 @@ impl App {
 
     fn rebuild_archive_cache(&mut self) {
         let archive = self.store.archive().tasks();
-        let mut idxs: Vec<usize> = (0..archive.len()).collect();
+        // Archive has its own filter (see `set_view`): project/context and
+        // search narrow done.txt the same way they narrow the list.
+        let needle = (!self.filter.search.is_empty())
+            .then(|| filter::resolve_needle(&self.filter.search, self.store.today()));
+        let mut idxs: Vec<usize> = (0..archive.len())
+            .filter(|&i| filter::passes_user_filter(&archive[i], &self.filter, needle.as_ref()))
+            .collect();
         idxs.sort_by(|&a, &b| {
             archive[b]
                 .done_date

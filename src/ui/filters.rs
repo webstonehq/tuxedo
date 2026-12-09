@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, Filter, FilterTarget, ordered_unique};
+use crate::app::{App, Filter, FilterTarget, View};
 use crate::core::filter;
 use crate::theme::Theme;
 
@@ -13,8 +13,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     super::fill_bg(frame, area, Style::default().bg(theme.panel));
     app.filters_rect.set(area);
 
-    let projects = ordered_unique(app.tasks(), |t| &t.projects);
-    let contexts = ordered_unique(app.tasks(), |t| &t.contexts);
+    // Archive view lists done.txt's tags: its filter narrows done.txt.
+    let projects = app.view_tag_counts(|t| &t.projects);
+    let contexts = app.view_tag_counts(|t| &t.contexts);
 
     let mut lines: Vec<Line> = Vec::new();
     let mut row_index: Vec<(usize, FilterTarget)> = Vec::new();
@@ -64,8 +65,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
+    // Saved filters can't be picked in the archive, so hide them there.
     let saved = app.saved_filters();
-    if !saved.is_empty() {
+    if !saved.is_empty() && app.view() == View::List {
         lines.push(line_pad(theme, vec![Span::raw(" ")]));
         lines.push(line_pad(
             theme,

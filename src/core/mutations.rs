@@ -288,34 +288,6 @@ impl Store {
         }
     }
 
-    pub fn add_project(&mut self, abs: usize, name: &str) -> TagOutcome {
-        let name = name.trim();
-        match self.reconcile() {
-            Reconcile::Unchanged => {}
-            other => return TagOutcome::Aborted(other),
-        }
-        if abs >= self.tasks.len() {
-            return TagOutcome::OutOfRange;
-        }
-        let mut task = self.tasks[abs].clone();
-        match task.add_project(name) {
-            Ok(true) => {
-                self.push_history();
-                self.tasks[abs] = task;
-                match self.persist_with_hook(HookEvent::Update) {
-                    Ok(()) => TagOutcome::Added {
-                        abs,
-                        name: name.to_string(),
-                    },
-                    Err(e) => TagOutcome::Error(e),
-                }
-            }
-            Ok(false) => TagOutcome::Unchanged,
-            Err(TagError::Invalid) => TagOutcome::InvalidName,
-            Err(TagError::Parse(e)) => TagOutcome::Error(StoreError::Parse(e)),
-        }
-    }
-
     pub fn rename_project(&mut self, name: &str, new_name: &str) -> RenameOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
@@ -388,7 +360,17 @@ impl Store {
         }
     }
 
+    /// Add `+name` to the task, or remove it when already present.
+    pub fn toggle_project(&mut self, abs: usize, name: &str) -> TagOutcome {
+        self.toggle_tag(abs, name, true)
+    }
+
+    /// Add `@name` to the task, or remove it when already present.
     pub fn toggle_context(&mut self, abs: usize, name: &str) -> TagOutcome {
+        self.toggle_tag(abs, name, false)
+    }
+
+    fn toggle_tag(&mut self, abs: usize, name: &str, project: bool) -> TagOutcome {
         let name = name.trim();
         match self.reconcile() {
             Reconcile::Unchanged => {}
@@ -397,15 +379,21 @@ impl Store {
         if abs >= self.tasks.len() {
             return TagOutcome::OutOfRange;
         }
-        let has = self.tasks[abs].contexts.iter().any(|c| c == name);
-        let mut task = self.tasks[abs].clone();
-        let result = if has {
-            task.remove_context(name).map(|_| ())
+        let tags = if project {
+            &self.tasks[abs].projects
         } else {
-            task.add_context(name).map(|_| ())
+            &self.tasks[abs].contexts
+        };
+        let has = tags.iter().any(|t| t == name);
+        let mut task = self.tasks[abs].clone();
+        let result = match (project, has) {
+            (true, true) => task.remove_project(name),
+            (true, false) => task.add_project(name),
+            (false, true) => task.remove_context(name),
+            (false, false) => task.add_context(name),
         };
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 self.push_history();
                 self.tasks[abs] = task;
                 if let Err(e) = self.persist_with_hook(HookEvent::Update) {
@@ -1036,21 +1024,23 @@ mod tests {
     }
 
     #[test]
-    fn add_project_clean_and_invalid() {
+    fn toggle_project_adds_removes_and_rejects_invalid() {
         let mut store = build_store("a\n");
         assert!(matches!(
-            store.add_project(0, "health"),
+            store.toggle_project(0, "health"),
             TagOutcome::Added { .. }
         ));
         assert_eq!(store.tasks()[0].projects, vec!["health"]);
         assert!(matches!(
-            store.add_project(0, "two words"),
+            store.toggle_project(0, "two words"),
             TagOutcome::InvalidName
         ));
         assert!(matches!(
-            store.add_project(0, "health"),
-            TagOutcome::Unchanged
+            store.toggle_project(0, "health"),
+            TagOutcome::Removed { .. }
         ));
+        assert!(store.tasks()[0].projects.is_empty());
+        assert_eq!(store.tasks()[0].raw, "a");
     }
 
     #[test]

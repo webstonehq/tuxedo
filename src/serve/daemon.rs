@@ -584,17 +584,14 @@ mod tests {
     #[test]
     fn drain_once_runs_the_before_hook_which_can_veto() {
         use crate::hooks::HookConfig;
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("drain-guard");
         let todo = dir.join("todo.txt");
         fs::write(&todo, "existing\n").unwrap();
         let guard = dir.join("guard.sh");
-        fs::write(
+        crate::hooks::write_executable(
             &guard,
             "#!/bin/sh\necho \"$TUXEDO_HOOK_EVENT\" >> \"$TUXEDO_ROOT/events\"\nif [ -e \"$TUXEDO_ROOT/deny\" ]; then echo no >&2; exit 1; fi\n",
-        )
-        .unwrap();
-        fs::set_permissions(&guard, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let cfg = || Config {
             hooks: HookConfig {
                 before_mutation: Some(guard.clone()),

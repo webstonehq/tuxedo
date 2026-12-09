@@ -849,11 +849,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_vetoing_before_hook_aborts_the_sync_before_anything_is_written() {
-        use std::os::unix::fs::PermissionsExt;
         let fx = Fixture::new("Plan trip\n");
         let guard = fx.root.join("guard.sh");
-        std::fs::write(&guard, "#!/bin/sh\necho 'sync frozen' >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::hooks::write_executable(&guard, "#!/bin/sh\necho 'sync frozen' >&2\nexit 1\n");
         let todo = fx.root.join("todo.txt");
         let body = std::fs::read_to_string(&todo).unwrap();
         let mut store =

@@ -436,7 +436,9 @@ must be fully visible within one sort tie.
 The edit dialog uses vim-style modal editing. Press `i` to edit the current task
 starting in **Insert mode** — start typing immediately. Press `e` to start in
 **Normal mode** so you can navigate before changing anything. The add prompt
-(`n`) also opens directly in Insert mode.
+(`n`) also opens directly in Insert mode. Long tasks soft-wrap onto extra rows
+so the whole line stays visible; past six rows the input scrolls to follow the
+cursor.
 
 The modal keys below apply in Normal mode:
 
@@ -444,6 +446,9 @@ The modal keys below apply in Normal mode:
 | --- | --- |
 | `h` / `←` | move cursor left |
 | `l` / `→` | move cursor right |
+| `0` / `Home` | jump to start of line |
+| `^` | jump to first non-blank character |
+| `$` / `End` | jump to end of line |
 | `w` | jump to start of next word |
 | `b` | jump to start of previous word |
 | `e` | jump to end of current word |
@@ -451,11 +456,15 @@ The modal keys below apply in Normal mode:
 | `dw` | delete to start of next word |
 | `cw` | delete to start of next word and enter Insert mode |
 | `i` | enter Insert mode before cursor |
+| `I` | enter Insert mode at start of line |
 | `a` | enter Insert mode after cursor |
 | `A` | enter Insert mode at end of line |
 | `Esc` (in Insert) | return to Normal mode |
 | `Esc` (in Normal) | cancel and close |
 | `Enter` (in Insert and Normal) | save |
+
+In Insert mode, `Home` / `Ctrl+a` and `End` / `Ctrl+e` jump to the start and end
+of the line.
 
 ### Filtering, sort, view
 

@@ -389,6 +389,36 @@ fn insert_dialog() {
     snapshot_app("insert_dialog", &app);
 }
 
+/// A task longer than the dialog soft-wraps onto extra input rows (breaking
+/// after spaces) and the dialog grows to show all of it. The cursor sits at
+/// the start after `0`, drawn on the first wrapped row.
+#[test]
+fn insert_dialog_long_task_wraps() {
+    let mut app = make_app();
+    app.mode = Mode::Insert;
+    app.draft_set(
+        "(A) 2026-05-01 Renew the passport before the summer trip and book the visa \
+         appointment +travel @errands due:2026-06-15 id:pass sec:home zone:eu note:passport.md"
+            .to_string(),
+    );
+    app.draft_home();
+    snapshot_app("insert_dialog_long_task_wraps", &app);
+}
+
+/// The autocomplete popup anchors below the grown dialog, not over the
+/// wrapped input rows.
+#[test]
+fn insert_dialog_wrapped_autocomplete_anchors_below() {
+    let mut app = make_app();
+    app.mode = Mode::Insert;
+    app.draft_set_insert(
+        "Pick up the dry cleaning on the way home and drop the library books at the branch \
+         before it closes +fin"
+            .to_string(),
+    );
+    snapshot_app("insert_dialog_wrapped_autocomplete_anchors_below", &app);
+}
+
 #[test]
 fn insert_dialog_after_nl_parse() {
     // Type a prose buffer, press Enter once: the NL pre-pass rewrites the

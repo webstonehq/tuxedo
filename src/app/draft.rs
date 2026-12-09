@@ -159,6 +159,16 @@ impl DraftState {
         self.cursor = DraftCursor::at_end(&self.text);
     }
 
+    /// Move to the first non-whitespace char of the line (`^`). Lands at the
+    /// end when the draft is blank.
+    pub fn move_first_non_blank(&mut self) {
+        let pos = self
+            .text
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(self.text.len());
+        self.cursor = DraftCursor(pos);
+    }
+
     /// Move to the start of the next word (`w`).
     pub fn move_word_forward(&mut self) {
         let s = &self.text;
@@ -357,6 +367,10 @@ impl App {
         self.draft.move_end();
     }
 
+    pub fn draft_first_non_blank(&mut self) {
+        self.draft.move_first_non_blank();
+    }
+
     pub fn draft_word_forward(&mut self) {
         self.draft.move_word_forward();
     }
@@ -553,5 +567,22 @@ mod tests {
         app.draft_kill_to_end();
         assert_eq!(app.draft.text(), "hello");
         assert_eq!(app.draft.cursor(), 5);
+    }
+
+    #[test]
+    fn draft_first_non_blank_skips_leading_whitespace() {
+        let mut app = build_app("");
+        app.draft_set(" \tbuy milk".into());
+        app.draft_first_non_blank();
+        assert_eq!(app.draft.cursor(), 2);
+    }
+
+    #[test]
+    fn draft_first_non_blank_on_blank_text_lands_at_end() {
+        let mut app = build_app("");
+        app.draft_set("   ".into());
+        app.draft_home();
+        app.draft_first_non_blank();
+        assert_eq!(app.draft.cursor(), 3);
     }
 }

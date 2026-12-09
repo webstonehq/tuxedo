@@ -19,6 +19,7 @@ use tuxedo::app::{AddOutcome, App, CalendarTarget, DialogInputMode, Mode, Overla
 use tuxedo::cli;
 use tuxedo::config::Config;
 use tuxedo::config_watcher;
+use tuxedo::core::outcome::Reconcile;
 use tuxedo::keybinds::{KeyBindings, is_exit_key};
 use tuxedo::theme;
 use tuxedo::ui::hyperlinks;
@@ -536,8 +537,12 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     // Detect external edits before processing the key. On detection the
     // file is reloaded, the keystroke is consumed (re-press to act on the
     // new state), and the per-mutator checks become no-ops downstream.
-    if !app.check_external_changes() {
-        return;
+    match app.poll_external_changes() {
+        Reconcile::Reloaded => return,
+        Reconcile::ReadError if app.mode != Mode::Insert => return,
+        // Draft commands stay usable through read failure. Submit still goes
+        // through store reconciliation, which refuses unverified disk state.
+        Reconcile::ReadError | Reconcile::Unchanged => {}
     }
     match app.mode {
         Mode::Insert => handle_insert(app, key),
@@ -804,21 +809,25 @@ fn apply_to_draft(app: &mut App, key: KeyEvent) -> DraftEffect {
     }
 }
 
+fn submit_task_draft(app: &mut App) {
+    let outcome = if app.selection.editing().is_some() {
+        app.save_edit()
+    } else {
+        app.add_from_draft()
+    };
+    // Stay in Insert on `Parsed` (NL confirmation) and `Invalid` (failed
+    // save, stale edit, or hook veto) so the user keeps their draft.
+    if matches!(outcome, AddOutcome::Saved | AddOutcome::Empty) {
+        app.mode = Mode::Normal;
+        app.draft_clear();
+        app.selection.exit_edit();
+        app.chord.clear();
+    }
+}
+
 fn handle_insert_normal(app: &mut App, key: KeyEvent) {
     match key.code {
-        KeyCode::Enter => {
-            let outcome = if app.selection.editing().is_some() {
-                app.save_edit();
-                AddOutcome::Saved
-            } else {
-                app.add_from_draft()
-            };
-            if !matches!(outcome, AddOutcome::Parsed) {
-                app.mode = Mode::Normal;
-                app.draft_clear();
-                app.selection.exit_edit();
-            }
-        }
+        KeyCode::Enter => submit_task_draft(app),
         KeyCode::Esc => {
             app.mode = Mode::Normal;
             app.draft_clear();
@@ -931,22 +940,7 @@ fn handle_insert(app: &mut App, key: KeyEvent) {
         KeyCode::Up | KeyCode::Down if key.modifiers.is_empty() => {
             app.draft_row_step(key.code == KeyCode::Down);
         }
-        KeyCode::Enter => {
-            let outcome = if app.selection.editing().is_some() {
-                app.save_edit();
-                AddOutcome::Saved
-            } else {
-                app.add_from_draft()
-            };
-            // `Parsed` means the NL parser rewrote the draft into canonical
-            // todo.txt and is asking the user to confirm — stay in Insert so
-            // they can review/edit before a second Enter saves.
-            if !matches!(outcome, AddOutcome::Parsed) {
-                app.mode = Mode::Normal;
-                app.draft_clear();
-                app.selection.exit_edit();
-            }
-        }
+        KeyCode::Enter => submit_task_draft(app),
         _ => {
             let before = app.draft.text().len();
             let effect = apply_to_draft(app, key);
@@ -3954,5 +3948,165 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal);
         apply_action(&mut app, Action::OpenHelp);
         assert_eq!(app.help_scroll(), 0);
+    }
+
+    struct DraftRecoveryFixture {
+        dir: PathBuf,
+        app: App,
+    }
+
+    impl DraftRecoveryFixture {
+        fn new(name: &str) -> Self {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "tuxedo-draft-recovery-{name}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let todo = dir.join("todo.txt");
+            let content = "one two\nother +work @home\n";
+            std::fs::write(&todo, content).expect("write initial todo.txt");
+            let mut app = App::new(
+                todo,
+                content.to_string(),
+                "2026-05-07".into(),
+                Config::default(),
+            );
+            app.config_path = Some(dir.join("config.toml"));
+            Self { dir, app }
+        }
+
+        fn disk(&self) -> String {
+            std::fs::read_to_string(self.dir.join("todo.txt")).expect("read todo.txt")
+        }
+
+        fn press(&mut self, code: KeyCode) {
+            handle_key(&mut self.app, KeyEvent::new(code, KeyModifiers::NONE));
+        }
+
+        fn keys(&mut self, s: &str) {
+            for c in s.chars() {
+                handle_key(&mut self.app, key(c));
+            }
+        }
+    }
+
+    impl Drop for DraftRecoveryFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn failed_persist_rolls_back_store_keeps_draft_and_retries_cleanly() {
+        for trigger in ['n', 'i', 'N'] {
+            let mut f = DraftRecoveryFixture::new("failed-persist");
+            let original = f.disk();
+            f.keys(&trigger.to_string());
+            f.keys(" persisted");
+            let expected_draft = f.app.draft.text().to_string();
+
+            // A directory where the atomic write puts its temp file makes
+            // persist fail while reading todo.txt still succeeds. Unlike a
+            // read-only directory, this also fails when tests run as root.
+            let blocker = f.dir.join("todo.tmp");
+            std::fs::create_dir(&blocker).expect("create blocking temp directory");
+            f.press(KeyCode::Enter);
+
+            assert_eq!(f.app.mode, Mode::Insert, "dialog stays open on failed save");
+            assert_eq!(f.app.draft.text(), expected_draft);
+            assert_eq!(task_lines(&f.app), ["one two", "other +work @home"]);
+            assert_eq!(f.disk(), original);
+
+            // Unblock the temp path and retry the same draft.
+            std::fs::remove_dir(&blocker).expect("remove blocking temp directory");
+            f.press(KeyCode::Enter);
+
+            assert_eq!(f.app.mode, Mode::Normal);
+            assert_eq!(f.app.draft.text(), "");
+            assert!(f.disk().contains("persisted"));
+
+            // One undo restores the original file — the failed save pushed no
+            // extra history entry.
+            f.keys("u");
+            assert_eq!(f.disk(), original);
+            assert_eq!(task_lines(&f.app), ["one two", "other +work @home"]);
+        }
+    }
+
+    #[test]
+    fn external_reload_marks_edit_and_subtask_draft_stale_without_overwriting() {
+        for trigger in ['i', 'N'] {
+            let mut f = DraftRecoveryFixture::new("stale-reload");
+            f.keys(&trigger.to_string());
+            f.keys(" unsaved");
+            let kept = f.app.draft.text().to_string();
+
+            let external = "reordered first\none two\nother +work @home\n";
+            std::fs::write(f.dir.join("todo.txt"), external).expect("external edit");
+
+            // First Enter detects the reload, marks the edit stale, and keeps
+            // the draft open for recovery.
+            f.press(KeyCode::Enter);
+            assert_eq!(f.app.mode, Mode::Insert);
+            assert_eq!(f.app.draft.text(), kept);
+            assert!(f.app.selection.edit_stale());
+            assert_eq!(f.disk(), external);
+
+            // Second Enter still refuses to overwrite the shifted row index.
+            f.press(KeyCode::Enter);
+            assert_eq!(f.app.mode, Mode::Insert);
+            assert_eq!(f.app.draft.text(), kept);
+            assert_eq!(f.disk(), external);
+
+            // Cancelling clears the stale flag.
+            f.press(KeyCode::Esc);
+            f.press(KeyCode::Esc);
+            assert_eq!(f.app.mode, Mode::Normal);
+            assert!(!f.app.selection.edit_stale());
+        }
+    }
+
+    #[test]
+    fn persistent_read_error_keeps_draft_usable_and_blocks_unverified_writes() {
+        for edit in [false, true] {
+            let mut f = DraftRecoveryFixture::new("read-error");
+            let original = f.disk();
+            f.keys(if edit { "i" } else { "n" });
+            f.keys(" recover");
+
+            // Make todo.txt unreadable (invalid UTF-8) and drop a pending inbox
+            // capture that must NOT be drained over unverified disk state.
+            let unreadable = [0xff, 0xfe, b'\n'];
+            std::fs::write(f.dir.join("todo.txt"), unreadable).expect("write bad utf8");
+            let inbox = "incoming due:2026-11-15\n";
+            std::fs::write(f.dir.join("inbox.txt"), inbox).expect("write inbox");
+
+            // Local draft editing still works while read fails.
+            f.keys("!");
+            assert!(f.app.draft.text().ends_with("recover!"));
+            let intended = f.app.draft.text().to_string();
+
+            // Submit refuses to write or drain inbox while unreadable.
+            f.press(KeyCode::Enter);
+            assert_eq!(f.app.mode, Mode::Insert);
+            assert_eq!(f.app.draft.text(), intended);
+            assert_eq!(
+                std::fs::read(f.dir.join("todo.txt")).expect("read raw bytes"),
+                unreadable
+            );
+            assert_eq!(
+                std::fs::read_to_string(f.dir.join("inbox.txt")).expect("read inbox"),
+                inbox
+            );
+
+            // Restore readable file; Enter now saves the retained draft once.
+            std::fs::write(f.dir.join("todo.txt"), &original).expect("restore todo.txt");
+            f.press(KeyCode::Enter);
+            assert_eq!(f.app.mode, Mode::Normal);
+            assert_eq!(f.disk().matches("recover!").count(), 1);
+        }
     }
 }

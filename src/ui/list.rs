@@ -133,7 +133,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 cursor_header_line = header_line;
             }
             row_index.push((lines.len(), row));
-            lines.push(task_row::build_line(task, opts, theme));
+            lines.push(task_row::ellipsize(
+                task_row::build_line(task, opts, theme),
+                body_area.width,
+            ));
             row += 1;
             if matches!(gk, GroupKey::None) && i != last {
                 for _ in 0..blank {

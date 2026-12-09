@@ -406,6 +406,9 @@ chord here is ignored rather than bound to a key that could never fire.
 | `G` | last task |
 | `Ctrl-d` / `Ctrl-u` | half-page down / up |
 
+Rows too wide for the list or archive pane end in `…` at the edge; the detail
+pane shows the full task.
+
 ### Editing
 
 | Key | Action |
@@ -456,6 +459,20 @@ The modal keys below apply in Normal mode:
 | `Esc` (in Insert) | return to Normal mode |
 | `Esc` (in Normal) | cancel and close |
 | `Enter` (in Insert and Normal) | save |
+
+In Insert mode — and in every other text input (search, prompts, command
+palette) — these editing keys work too:
+
+| Key | Action |
+| --- | --- |
+| `Ctrl-←` / `Ctrl-→` (or `Alt-←` / `Alt-→`, `Alt-b` / `Alt-f`) | jump to previous / next word |
+| `↑` / `↓` | jump to start / end of the line (only when no popup such as autocomplete, the `/` menu, or a picker is open — then they move through its entries) |
+| `Home` / `End`, `Ctrl-a` / `Ctrl-e` | jump to start / end of the line |
+| `Ctrl-w`, `Alt-Backspace` | delete the previous word |
+| `Alt-d` | delete the next word |
+| `Ctrl-u` / `Ctrl-k` | delete to start / end of the line |
+
+The command palette keeps `↑` / `↓` for moving through its list.
 
 ### Filtering, sort, view
 
@@ -811,6 +828,22 @@ mouse = false
 ```
 
 The setting is config-only and hot-reloads like every other field.
+
+### Last-updated tags
+
+To record when a task was last touched, turn on:
+
+```toml
+track_updated = true
+```
+
+Every change tuxedo makes to an existing task line — in the TUI or the CLI:
+editing, priority, projects/contexts, rescheduling, completing or reopening —
+then sets a single `updated:YYYY-MM-DD` tag to today, replacing any older
+`updated:` value. Adding a task and moving tasks to or from `done.txt` leave
+the tag alone, and the next occurrence of a recurring task starts without one.
+`u` restores the line exactly as it was. Off by default; config-only and
+hot-reloads.
 
 ### Autocomplete from the archive
 

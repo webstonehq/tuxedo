@@ -43,6 +43,9 @@ pub struct Store {
     /// Event of the latest committed mutation whose hook hasn't run yet. See
     /// [`Store::run_pending_hook`].
     pending_hook: Option<HookEvent>,
+    /// Opt-in `track_updated`: rewriting an existing line stamps it with
+    /// `updated:<today>`. See [`Store::mark_rewritten`].
+    track_updated: bool,
 }
 
 impl Store {
@@ -95,6 +98,7 @@ impl Store {
             today,
             hooks: HookConfig::default(),
             pending_hook: None,
+            track_updated: false,
         }
     }
 
@@ -124,6 +128,15 @@ impl Store {
     /// while keeping the same process configuration.
     pub fn hooks(&self) -> HookConfig {
         self.hooks.clone()
+    }
+
+    /// Turn `updated:<today>` stamping of rewritten lines on or off.
+    pub fn set_track_updated(&mut self, on: bool) {
+        self.track_updated = on;
+    }
+
+    pub fn track_updated(&self) -> bool {
+        self.track_updated
     }
 
     /// Run the configured hook once for everything committed since the last

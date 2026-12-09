@@ -117,6 +117,11 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// Whether rewriting an existing task (edit, priority, tags,
+    /// reschedule, complete, …) stamps it with `updated:<today>`. Creation
+    /// and archive moves never do. Defaults to `false`. Serialized as
+    /// `track_updated = true`.
+    pub track_updated: Option<bool>,
 }
 
 impl Config {
@@ -250,6 +255,7 @@ fn parse(s: &str) -> Config {
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
+            "track_updated" => c.track_updated = parse_bool(v),
             "include_in_autocomplete" => {
                 c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
             }
@@ -365,6 +371,9 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.mouse {
         let _ = writeln!(out, "mouse = {v}");
     }
+    if let Some(v) = c.track_updated {
+        let _ = writeln!(out, "track_updated = {v}");
+    }
     match &c.include_in_autocomplete {
         None => {}
         Some(ArchiveAutocomplete::All) => {
@@ -471,6 +480,12 @@ mod tests {
     }
 
     #[test]
+    fn track_updated_key_parses_and_defaults_off() {
+        assert_eq!(parse("track_updated = true\n").track_updated, Some(true));
+        assert_eq!(parse("").track_updated, None);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
@@ -505,6 +520,7 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            track_updated: Some(true),
         };
 
         let s = serialize(&c);
@@ -797,6 +813,7 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            track_updated: Some(false),
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

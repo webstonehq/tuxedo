@@ -95,7 +95,9 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut store = Store::open_sync_with_done(path, done, body, today);
     if is_mutating_command(&cmd) {
-        store.set_hooks(Config::load().hooks);
+        let cfg = Config::load();
+        store.set_hooks(cfg.hooks);
+        store.set_track_updated(cfg.track_updated.unwrap_or(false));
     }
 
     let json = args.json;

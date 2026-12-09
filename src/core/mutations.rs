@@ -37,6 +37,7 @@ impl Store {
         };
         match result {
             Ok(()) => {
+                self.mark_rewritten(abs);
                 let spawned = rec_spec.and_then(|spec| {
                     let next_raw = build_next_instance(
                         &raw_before,
@@ -85,10 +86,13 @@ impl Store {
         }
         self.push_history();
         match self.tasks[abs].set_priority(priority) {
-            Ok(()) => match self.persist_with_hook(HookEvent::Update) {
-                Ok(()) => PriorityOutcome::Changed { abs, priority },
-                Err(e) => PriorityOutcome::Error(e),
-            },
+            Ok(()) => {
+                self.mark_rewritten(abs);
+                match self.persist_with_hook(HookEvent::Update) {
+                    Ok(()) => PriorityOutcome::Changed { abs, priority },
+                    Err(e) => PriorityOutcome::Error(e),
+                }
+            }
             Err(e) => PriorityOutcome::Error(StoreError::Parse(e)),
         }
     }
@@ -275,6 +279,7 @@ impl Store {
             Ok(task) => {
                 self.push_history();
                 self.tasks[abs] = task;
+                self.mark_rewritten(abs);
                 match self.persist_with_hook(HookEvent::Update) {
                     Ok(()) => EditOutcome::Saved { abs },
                     Err(e) => EditOutcome::Error(e),
@@ -298,6 +303,7 @@ impl Store {
             Ok(true) => {
                 self.push_history();
                 self.tasks[abs] = task;
+                self.mark_rewritten(abs);
                 match self.persist_with_hook(HookEvent::Update) {
                     Ok(()) => TagOutcome::Added {
                         abs,
@@ -336,7 +342,10 @@ impl Store {
         let mut renamed = 0;
         for abs in to_rename {
             match self.tasks[abs].rename_project(name, new_name) {
-                Ok(true) => renamed += 1,
+                Ok(true) => {
+                    renamed += 1;
+                    self.mark_rewritten(abs);
+                }
                 Ok(false) => {}
                 Err(e) => return RenameOutcome::Error(StoreError::Tag(e)),
             }
@@ -372,7 +381,10 @@ impl Store {
         let mut renamed = 0;
         for abs in to_rename {
             match self.tasks[abs].rename_context(name, new_name) {
-                Ok(true) => renamed += 1,
+                Ok(true) => {
+                    renamed += 1;
+                    self.mark_rewritten(abs);
+                }
                 Ok(false) => {}
                 Err(e) => return RenameOutcome::Error(StoreError::Tag(e)),
             }
@@ -404,6 +416,7 @@ impl Store {
             Ok(()) => {
                 self.push_history();
                 self.tasks[abs] = task;
+                self.mark_rewritten(abs);
                 if let Err(e) = self.persist_with_hook(HookEvent::Update) {
                     return TagOutcome::Error(e);
                 }
@@ -452,6 +465,7 @@ impl Store {
             let new_raw = format!("x {} {} {}", self.today, created, body);
             if let Ok(parsed) = todo::parse_line(&new_raw) {
                 self.tasks[abs] = parsed;
+                self.mark_rewritten(abs);
             }
             if let Some(spec) = rec_spec
                 && let Some(next_raw) =
@@ -500,6 +514,48 @@ impl Store {
             Err(e) => BulkDeleteOutcome::Error(e),
         }
     }
+
+    /// Stamp the existing line at `abs` as just rewritten. With
+    /// `track_updated` on, its `updated:` tags collapse into one
+    /// `updated:<today>` (the first one is replaced in place, otherwise the
+    /// tag is appended). Every mutation that rewrites an existing line calls
+    /// this after the undo snapshot is taken, so undo restores the line
+    /// byte-for-byte; creation and archive moves never do.
+    pub(crate) fn mark_rewritten(&mut self, abs: usize) {
+        if !self.track_updated {
+            return;
+        }
+        let stamped = stamp_updated(&self.tasks[abs].raw, &self.today);
+        if let Ok(task) = todo::parse_line(&stamped) {
+            self.tasks[abs] = task;
+        }
+    }
+}
+
+/// `raw` with exactly one `updated:<today>` tag. Spacing elsewhere is kept.
+fn stamp_updated(raw: &str, today: &str) -> String {
+    let tag = format!("updated:{today}");
+    let mut stamped = false;
+    let parts: Vec<&str> = raw
+        .split(' ')
+        .filter_map(|part| {
+            if !part.starts_with("updated:") {
+                Some(part)
+            } else if stamped {
+                None
+            } else {
+                stamped = true;
+                Some(tag.as_str())
+            }
+        })
+        .collect();
+    let mut out = parts.join(" ");
+    if !stamped {
+        out.truncate(out.trim_end().len());
+        out.push(' ');
+        out.push_str(&tag);
+    }
+    out
 }
 
 /// Identity of a recurring task for duplicate-spawn detection: the body with
@@ -539,6 +595,7 @@ fn build_next_instance(
     let body = todo::body_after_priority(raw);
 
     // Substitute the first `due:` with the new value, drop later `due:` dups.
+    // The successor is a new task, so it doesn't inherit `updated:`.
     let mut out_tokens: Vec<String> = Vec::new();
     let mut due_seen = false;
     for tok in body.split_whitespace() {
@@ -549,6 +606,9 @@ fn build_next_instance(
                 out_tokens.push(format!("due:{next_due_str}"));
                 due_seen = true;
             }
+            continue;
+        }
+        if tok.starts_with("updated:") {
             continue;
         }
         out_tokens.push(tok.to_string());
@@ -921,5 +981,93 @@ mod tests {
         assert_eq!(store.tasks().len(), 2);
         assert_eq!(store.tasks()[0].raw, "a");
         assert_eq!(store.tasks()[1].raw, "c");
+    }
+
+    fn tracking_store(raw: &str) -> Store {
+        let mut store = build_store(raw);
+        store.set_track_updated(true);
+        store
+    }
+
+    #[test]
+    fn stamp_updated_appends_or_replaces_a_single_tag() {
+        assert_eq!(stamp_updated("a b", "2026-05-06"), "a b updated:2026-05-06");
+        assert_eq!(
+            stamp_updated("a updated:2020-01-01 b updated:2021-01-01", "2026-05-06"),
+            "a updated:2026-05-06 b"
+        );
+    }
+
+    #[test]
+    fn track_updated_off_leaves_rewrites_untouched() {
+        let mut store = build_store("a\n");
+        store.append_at(0, "b");
+        store.set_priority_at(0, Some('A'));
+        store.toggle_complete(0);
+        assert!(!store.tasks()[0].raw.contains("updated:"));
+    }
+
+    #[test]
+    fn track_updated_skips_creation() {
+        let mut store = tracking_store("");
+        store.add_finalized("new task");
+        store.add_line("other task");
+        assert!(store.tasks().iter().all(|t| !t.raw.contains("updated:")));
+    }
+
+    #[test]
+    fn track_updated_stamps_every_kind_of_rewrite() {
+        let mut store = tracking_store("a +p @c\nb\nc\n");
+        store.edit_line(0, "a2 +p @c updated:2020-01-01");
+        assert_eq!(store.tasks()[0].raw, "a2 +p @c updated:2026-05-06");
+        store.set_priority_at(1, Some('B'));
+        assert_eq!(store.tasks()[1].raw, "(B) b updated:2026-05-06");
+        store.toggle_context(2, "home");
+        assert!(store.tasks()[2].raw.ends_with(" updated:2026-05-06"));
+
+        let mut store = tracking_store("a +p\nb\n");
+        store.rename_project("p", "q");
+        assert_eq!(store.tasks()[0].raw, "a +q updated:2026-05-06");
+        assert_eq!(store.tasks()[1].raw, "b", "untouched lines stay put");
+        store.add_project(1, "q");
+        assert_eq!(store.tasks()[1].raw, "b +q updated:2026-05-06");
+
+        let mut store = tracking_store("a\nb\n");
+        store.complete_many(&[0, 1]);
+        assert!(
+            store
+                .tasks()
+                .iter()
+                .all(|t| t.done && t.raw.ends_with(" updated:2026-05-06"))
+        );
+        store.toggle_complete(0);
+        assert!(!store.tasks()[0].done);
+        assert_eq!(
+            store
+                .tasks()
+                .iter()
+                .map(|t| t.raw.matches("updated:").count())
+                .collect::<Vec<_>>(),
+            vec![1, 1],
+            "re-stamping keeps a single tag"
+        );
+    }
+
+    #[test]
+    fn track_updated_recurring_successor_starts_without_the_tag() {
+        let mut store = tracking_store("2026-04-01 water plants updated:2026-04-01 rec:1w\n");
+        store.toggle_complete(0);
+        assert!(store.tasks()[0].raw.ends_with("updated:2026-05-06 rec:1w"));
+        assert!(!store.tasks()[1].raw.contains("updated:"));
+    }
+
+    #[test]
+    fn track_updated_undo_restores_the_exact_old_line() {
+        let old = "(A) 2026-05-01 call  mom updated:2026-01-01";
+        let mut store = tracking_store(&format!("{old}\n"));
+        store.set_priority_at(0, Some('B'));
+        assert!(store.tasks()[0].raw.ends_with(" updated:2026-05-06"));
+        store.undo();
+        assert_eq!(store.tasks()[0].raw, old);
     }
 }

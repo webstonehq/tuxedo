@@ -113,7 +113,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             cursor_header_line = header_line;
         }
         row_index.push((lines.len(), i));
-        lines.push(task_row::build_line(task, opts, theme));
+        lines.push(task_row::ellipsize(
+            task_row::build_line(task, opts, theme),
+            body_area.width,
+        ));
     }
 
     let scroll_cell = &app.view_scroll[View::Archive.idx()];

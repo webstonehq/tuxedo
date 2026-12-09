@@ -1,5 +1,9 @@
+use std::borrow::Cow;
+
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::link;
 use crate::search::subseq_match_ci;
@@ -149,6 +153,54 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     } else {
         Modifier::empty()
     }))
+}
+
+/// Clip `line` to `width` terminal cells, ending it with `…` when content was
+/// cut so a row running off the pane edge says so. Widths are measured per
+/// grapheme, so wide CJK/emoji count as two cells and are never split; a wide
+/// grapheme that doesn't fit is dropped whole. Lines that fit (and a zero
+/// width) come back untouched. Hidden `key:value` tokens are already absent
+/// from the spans, so they never count against the budget.
+pub fn ellipsize(mut line: Line<'_>, width: u16) -> Line<'_> {
+    let width = usize::from(width);
+    let cells = |s: &str| s.graphemes(true).map(UnicodeWidthStr::width).sum::<usize>();
+    if width == 0 || line.spans.iter().map(|s| cells(&s.content)).sum::<usize>() <= width {
+        return line;
+    }
+    // One cell is reserved for the ellipsis itself.
+    let budget = width - 1;
+    let mut used = 0;
+    let mut ellipsis_style = Style::default();
+    let mut keep = line.spans.len();
+    for (i, span) in line.spans.iter_mut().enumerate() {
+        let w = cells(&span.content);
+        if used + w <= budget {
+            used += w;
+            continue;
+        }
+        ellipsis_style = span.style;
+        let mut end = 0;
+        for g in span.content.graphemes(true) {
+            let gw = g.width();
+            if used + gw > budget {
+                break;
+            }
+            used += gw;
+            end += g.len();
+        }
+        match &mut span.content {
+            Cow::Borrowed(s) => {
+                let full = *s;
+                *s = &full[..end];
+            }
+            Cow::Owned(s) => s.truncate(end),
+        }
+        keep = i + 1;
+        break;
+    }
+    line.spans.truncate(keep);
+    line.spans.push(Span::styled("…", ellipsis_style));
+    line
 }
 
 fn push_token_spans<'a>(
@@ -588,5 +640,72 @@ mod tests {
             line.style.add_modifier.contains(Modifier::DIM),
             "blocked row line style must carry DIM"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod ellipsize_tests {
+    use super::*;
+    use crate::theme::MUTED;
+    use crate::todo::parse_line;
+
+    fn text(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn fitting_line_is_untouched() {
+        assert_eq!(text(&ellipsize(Line::from("abc"), 3)), "abc");
+        assert_eq!(text(&ellipsize(Line::from("abc"), 0)), "abc");
+    }
+
+    #[test]
+    fn overflowing_line_ends_with_ellipsis_at_the_edge() {
+        let line = ellipsize(Line::from("abcdef"), 4);
+        assert_eq!(text(&line), "abc…");
+        assert_eq!(line.width(), 4);
+    }
+
+    #[test]
+    fn wide_graphemes_are_measured_by_cells_and_never_split() {
+        // Budget 5 cells: two CJK chars (4) fit, the third (2) does not.
+        let line = ellipsize(Line::from("日本語テキスト"), 6);
+        assert_eq!(text(&line), "日本…");
+        assert!(line.width() <= 6);
+
+        let line = ellipsize(Line::from("👍👍👍"), 4);
+        assert_eq!(text(&line), "👍…");
+    }
+
+    #[test]
+    fn cut_span_keeps_its_style_and_later_spans_are_dropped() {
+        let red = Style::default().fg(Color::Red);
+        let blue = Style::default().fg(Color::Blue);
+        let line = Line::from(vec![
+            Span::styled("ab", red),
+            Span::styled(String::from("cdef"), blue),
+            Span::raw("gh"),
+        ]);
+        let line = ellipsize(line, 4);
+        assert_eq!(text(&line), "abc…");
+        assert_eq!(line.spans.last().unwrap().style, blue);
+    }
+
+    #[test]
+    fn hidden_keys_do_not_count_toward_the_cutoff() {
+        let task = parse_line("Call mom uid:abcdefghijklmnop").unwrap();
+        let hidden = vec!["uid".to_string()];
+        let opts = RowOpts {
+            today: "2026-05-06",
+            hidden_keys: &hidden,
+            ..RowOpts::default()
+        };
+        let line = build_line(&task, opts, &MUTED);
+        let visible = text(&line);
+        assert_eq!(visible.trim_start(), "Call mom");
+        let width = u16::try_from(visible.chars().count()).unwrap();
+        assert_eq!(text(&ellipsize(line.clone(), width)), visible);
+        assert!(text(&ellipsize(line, width - 1)).ends_with("Call m…"));
     }
 }

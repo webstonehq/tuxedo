@@ -579,9 +579,10 @@ enum DraftEffect {
 
 /// A single text-editing operation on the draft buffer. Covers the standard
 /// keys (insert/backspace/delete/arrows/Home/End) plus the readline/emacs set
-/// (Ctrl+A/E/B/F/H/D/W/U/K, Alt+B/F/D). Modeling the keystroke as an action
-/// keeps the insert/search/prompt/command-palette contexts in sync — they all
-/// route through the same resolver.
+/// (Ctrl+A/E/B/F/H/D/W/U/K, Alt+B/F/D) and Ctrl/Alt+Left/Right word motion.
+/// Modeling the keystroke as an action keeps the insert/search/prompt/
+/// command-palette contexts in sync — they all route through the same
+/// resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditAction {
     Insert(char),
@@ -666,6 +667,11 @@ impl EditAction {
 /// are deliberately left unmapped: upstream handlers reserve them for popup
 /// and list navigation.
 ///
+/// Plain Up/Down jump to the start/end of the (single-line) input. Every
+/// context that uses Up/Down for its own navigation — autocomplete, the slash
+/// menu, the pickers, the command palette — intercepts them before calling
+/// this resolver, so they only reach the buffer when nothing else wants them.
+///
 /// CONTROL **and** ALT together is AltGr, which crossterm reports for printable
 /// characters on international layouts (e.g. AltGr+E → `€`). That is text, not a
 /// chord, so the chord arms are gated on exactly one modifier being held and
@@ -688,6 +694,8 @@ fn resolve_edit_key(key: KeyEvent) -> Option<EditAction> {
             // Ctrl+Backspace as delete-word is a common modern expectation;
             // terminals that report it this way get it for free.
             KeyCode::Backspace => Some(EditAction::DeleteWordBackward),
+            KeyCode::Left => Some(EditAction::MoveWordBackward),
+            KeyCode::Right => Some(EditAction::MoveWordForward),
             _ => None,
         };
     }
@@ -698,6 +706,8 @@ fn resolve_edit_key(key: KeyEvent) -> Option<EditAction> {
             KeyCode::Char('d') => Some(EditAction::DeleteWordForward),
             // M-DEL is readline's backward-kill-word.
             KeyCode::Backspace => Some(EditAction::DeleteWordBackward),
+            KeyCode::Left => Some(EditAction::MoveWordBackward),
+            KeyCode::Right => Some(EditAction::MoveWordForward),
             _ => None,
         };
     }
@@ -706,6 +716,8 @@ fn resolve_edit_key(key: KeyEvent) -> Option<EditAction> {
         KeyCode::Delete => Some(EditAction::DeleteForward),
         KeyCode::Left => Some(EditAction::MoveLeft),
         KeyCode::Right => Some(EditAction::MoveRight),
+        KeyCode::Up => Some(EditAction::MoveHome),
+        KeyCode::Down => Some(EditAction::MoveEnd),
         KeyCode::Home => Some(EditAction::MoveHome),
         KeyCode::End => Some(EditAction::MoveEnd),
         KeyCode::Char(c) => Some(EditAction::Insert(c)),
@@ -2660,6 +2672,85 @@ mod tests {
         app.set_search("abc".into());
         handle_search(&mut app, ctrl('u'));
         assert_eq!(app.draft.text(), "");
+    }
+
+    fn kev(c: KeyCode, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(c, m)
+    }
+
+    #[test]
+    fn ctrl_and_alt_arrows_move_by_word() {
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(
+                resolve_edit_key(kev(KeyCode::Left, m)),
+                Some(EditAction::MoveWordBackward)
+            );
+            assert_eq!(
+                resolve_edit_key(kev(KeyCode::Right, m)),
+                Some(EditAction::MoveWordForward)
+            );
+        }
+
+        // End-to-end in the add/edit input.
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        app.draft_set_insert("buy milk now".into());
+        handle_insert(&mut app, kev(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!(app.draft.cursor(), "buy milk ".len());
+        handle_insert(&mut app, kev(KeyCode::Left, KeyModifiers::ALT));
+        assert_eq!(app.draft.cursor(), "buy ".len());
+        handle_insert(&mut app, kev(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(app.draft.text(), "buy milk now", "motion must not edit");
+        assert!(app.draft.cursor() > "buy ".len());
+    }
+
+    #[test]
+    fn up_down_jump_to_line_start_and_end_in_insert() {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        app.draft_set_insert("buy milk".into());
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), 0);
+        handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), "buy milk".len());
+        assert_eq!(app.draft.text(), "buy milk");
+    }
+
+    #[test]
+    fn up_down_navigate_autocomplete_instead_of_moving_cursor() {
+        let mut app = build_app_with_archive("a +alpha +beta\n", None);
+        app.mode = Mode::Insert;
+        app.draft_set_insert("X +".into());
+        assert!(app.autocomplete_visible());
+        handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.draft.autocomplete_index(), 1);
+        assert_eq!(app.draft.cursor(), "X +".len(), "cursor stays put");
+        handle_insert(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.autocomplete_index(), 0);
+        assert_eq!(app.draft.cursor(), "X +".len(), "cursor stays put");
+    }
+
+    #[test]
+    fn up_down_navigate_slash_menu_instead_of_moving_cursor() {
+        let mut app = build_app();
+        app.mode = Mode::Insert;
+        app.draft_set_insert("Hi ".into());
+        handle_insert(&mut app, key('/'));
+        assert_eq!(app.slash_selected(), 0);
+        handle_insert(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.slash_selected(), 1);
+        assert_eq!(app.draft.cursor(), "Hi /".len(), "cursor stays put");
+    }
+
+    #[test]
+    fn up_down_jump_to_line_start_and_end_in_search() {
+        let mut app = build_app();
+        app.mode = Mode::Search;
+        app.draft_set("abc".into());
+        handle_search(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), 0);
+        handle_search(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.draft.cursor(), 3);
     }
 
     fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {

@@ -38,6 +38,7 @@ pub struct Prefs {
     pub layout: Layout,
     pub show_done: bool,
     pub show_future: bool,
+    pub show_blocked: bool,
     /// Metadata keys whose `key:value` tokens are hidden from task rows.
     /// Config-only (no in-app toggle); see `Config::hidden_keys`.
     pub hidden_keys: Vec<String>,
@@ -49,7 +50,14 @@ pub struct Prefs {
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
     /// `Config::recurrence_builder`.
     pub recurrence_builder: bool,
+    /// Priority letters the `p` key and the dialog's priority chooser cycle
+    /// through, in order. Never empty. Config-only (no in-app toggle); see
+    /// `Config::priorities`.
+    pub priority_presets: Vec<char>,
 }
+
+/// Ring used when the config names no usable priority letters.
+pub const DEFAULT_PRIORITIES: [char; 3] = ['A', 'B', 'C'];
 
 impl Prefs {
     pub fn from_config(cfg: Config) -> Self {
@@ -71,10 +79,16 @@ impl Prefs {
             },
             show_done: cfg.show_done.unwrap_or(false),
             show_future: cfg.show_future.unwrap_or(false),
+            show_blocked: cfg.show_blocked.unwrap_or(true),
             hidden_keys: cfg.hidden_keys,
             include_in_autocomplete: cfg.include_in_autocomplete,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
+            priority_presets: if cfg.priorities.is_empty() {
+                DEFAULT_PRIORITIES.to_vec()
+            } else {
+                cfg.priorities
+            },
         }
     }
 
@@ -141,6 +155,10 @@ impl Prefs {
         self.show_future = !self.show_future;
     }
 
+    pub fn toggle_show_blocked(&mut self) {
+        self.show_blocked = !self.show_blocked;
+    }
+
     pub fn cycle_week_start(&mut self) -> String {
         self.week_start = match self.week_start {
             WeekStart::Sunday => WeekStart::Monday,
@@ -163,6 +181,7 @@ impl Prefs {
         cfg.show_status_bar = Some(self.layout.status_bar);
         cfg.show_done = Some(self.show_done);
         cfg.show_future = Some(self.show_future);
+        cfg.show_blocked = Some(self.show_blocked);
         cfg.hidden_keys = self.hidden_keys.clone();
         cfg.week_start = Some(self.week_start);
         cfg.save_to(path)
@@ -173,5 +192,42 @@ impl Prefs {
         let path = Config::path()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config dir"))?;
         self.save_to(&path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priority_presets_default_when_config_is_silent() {
+        let p = Prefs::from_config(Config::default());
+        assert_eq!(p.priority_presets, vec!['A', 'B', 'C']);
+    }
+
+    #[test]
+    fn priority_presets_take_the_configured_ring() {
+        let cfg = Config {
+            priorities: vec!['A', 'C', 'E'],
+            ..Config::default()
+        };
+        assert_eq!(
+            Prefs::from_config(cfg).priority_presets,
+            vec!['A', 'C', 'E']
+        );
+    }
+
+    #[test]
+    fn priority_presets_fall_back_when_every_entry_was_invalid() {
+        // `Config` parsing drops unusable entries, so an all-invalid line
+        // reaches `Prefs` as an empty vec rather than as junk.
+        let cfg = Config {
+            priorities: Vec::new(),
+            ..Config::default()
+        };
+        assert_eq!(
+            Prefs::from_config(cfg).priority_presets,
+            vec!['A', 'B', 'C']
+        );
     }
 }

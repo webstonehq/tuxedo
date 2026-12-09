@@ -24,7 +24,7 @@ For a more in-depth walkthrough, please watch [this video](https://www.youtube.c
 - **TUI and CLI in one binary.** Run `tuxedo` for the interactive UI, or `tuxedo <command>` for a [todo.txt-cli](https://github.com/todotxt/todo.txt-cli)-compatible command line (`add`, `ls`, `do`, `pri`, `archive`, …) — scriptable, with `--json` output and `$TODO_DIR` / `$TODO_FILE` / `$DONE_FILE` support.
 - **Natural-language add.** Type prose into the add prompt — `Pay rent monthly on the first, show 3 days before due, project home` — and tuxedo rewrites it to canonical todo.txt for you to review and save. Local, offline, no AI service.
 - **Phone capture.** Press `s` for a QR pointing at a tiny PWA on your machine's LAN — type tasks from your phone and they appear in the list. Captures land in a sibling `inbox.txt` first, so any tool that can append a line (shell, iOS Shortcuts, cron) is also a capture source.
-- **Vim keys, no surprises.** `j` / `k` to move, `dd` to delete, `gg` / `G` to jump, `u` to undo (50 levels), chord prompts (`gg`, `dd`, `fp`, `fc`) with a 600 ms window.
+- **Vim keys, no surprises.** `j` / `k` to move, `dd` to delete, `gg` / `G` to jump (with vim counts: `5j`, `12G`, `5gg`), `u` to undo (50 levels), chord prompts (`gg`, `dd`, `fp`, `fc`) with a 600 ms window.
 - **Command palette.** `:` or `Ctrl-P` opens a fuzzy palette over every action — type a few letters, hit Enter. Same matcher as `/` search, ranked so start-of-label hits beat word-boundary hits beat mid-word hits.
 - **Atomic, sync-friendly writes.** Every change goes through write-temp-then-rename. If another process — Dropbox, an editor, a script — modifies the file, tuxedo reloads on the next keypress (or within ~250 ms while idle) and flashes a notice.
 - **Sibling-file archive.** `A` moves completed tasks to `done.txt` next to your file, atomically.
@@ -116,6 +116,30 @@ another theme is skipped with a warning at startup.
 | `done` | completed tasks |
 | `selected` | selected-row background (visual mode) and the active filter |
 | `matched` | search-match highlight |
+
+**Per-element overrides** (optional). Each base field above colors many UI
+elements at once. To recolor a single element, add its dotted key; any
+element you leave out keeps falling back to the base field shown.
+
+| Element key | Colors | Falls back to |
+| --- | --- | --- |
+| `autocomplete.bg` / `autocomplete.fg` | completion popup row | `panel` / `fg` |
+| `autocomplete.sel_bg` / `autocomplete.sel_fg` | selected completion row | `accent` / `bg` |
+| `autocomplete.sigil_sel` | `+`/`@` on the selected completion row | `autocomplete.sel_fg` |
+| `mode.normal_bg` `mode.insert_bg` `mode.search_bg` `mode.visual_bg` | mode chip in that mode | `mode_bg` |
+| `dialog.title` / `dialog.border` | title / border of dialogs and overlays (task editor, command palette, themes, help, share, welcome) | `accent` / `border` |
+| `dialog.prompt` | `›` prompt in the task editor | `accent` |
+| `filters.projects_heading` / `filters.contexts_heading` | filter panel headings | `project` / `context` |
+| `filters.saved_heading` / `filters.saved` | SAVED heading / saved filter names | `accent` |
+| `filters.marker` | `▸` on the active filter | `accent` |
+| `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
+| `header.sort` | `sort:` label | `accent` |
+| `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+
+```toml
+mode.insert_bg = "#b26fc1"
+autocomplete.sigil_sel = "#262626"
+```
 
 </details>
 
@@ -314,6 +338,7 @@ toggle_archive_view = "a"
 archive_completed   = "A"
 toggle_show_done    = "H"
 toggle_show_future  = "F"
+toggle_show_blocked = "B"
 
 # Layout & theme
 toggle_left_pane  = "["
@@ -380,7 +405,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `i` | edit current task in Insert mode (see [Edit dialog](#edit-dialog)) |
 | `x` | toggle complete |
 | `dd` | delete task |
-| `p` | cycle priority A → B → C → · |
+| `p` | cycle priority A → B → C → · ([configurable](#priority-presets)) |
 | `J` / `K` | move task down / up within current sort ties |
 | `c` | add or remove a context |
 | `+` | add a project |
@@ -389,8 +414,8 @@ chord here is ignored rather than bound to a key that could never fire.
 | `u` | undo (50 levels) |
 
 Movement preserves the active sort: priority mode requires matching priority
-and due date, due mode requires matching due date, and file mode allows
-unrestricted movement. Visual selections move in one undoable operation and
+and due date, due mode requires matching due date and priority, and file mode
+allows unrestricted movement. Visual selections move in one undoable operation and
 must be fully visible within one sort tie.
 
 ### Edit dialog
@@ -435,6 +460,7 @@ The modal keys below apply in Normal mode:
 | `l` | list (default) view |
 | `a` | toggle archive view |
 | `A` | archive completed tasks → `done.txt` |
+| `B` | toggle showing [blocked tasks](#dependencies) in the main list |
 | `H` | toggle showing done tasks in the main list |
 | `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
 | `O` | create the current task's note if needed, then open it |
@@ -519,6 +545,36 @@ Recurring example:
 
 Pressing `x` on the line above marks the original complete *and* inserts
 `2026-05-09 Pay rent due:2026-06-15 rec:+1m`. `u` undoes both at once.
+
+### Dependencies
+
+tuxedo follows [topydo](https://github.com/topydo/topydo)'s convention, so
+files stay interchangeable:
+
+- `id:N` goes on the task that has dependencies. Only the first `id:` on a
+  line counts.
+- `p:N` goes on each task it depends on. A task can carry several `p:` tags
+  when it is a prerequisite of more than one task.
+- A task is **blocked** while any task that is not done carries a `p:`
+  pointing at its `id:`. Completing (or deleting) the last one unblocks it.
+
+IDs are short: an integer or a slug you write yourself.
+
+```
+Ship release id:1
+Write changelog p:1
+Tag the build p:1 p:2
+Publish docs id:2
+```
+
+Here `Ship release` stays blocked until both `Write changelog` and `Tag the
+build` are done, and `Publish docs` until `Tag the build` is done.
+
+Blocked tasks show dimmed in the list. Press `B` (or set
+`show_blocked = false` in the [config](#configuration)) to hide them
+instead. Tasks in a dependency cycle (`A id:1 p:2`, `B id:2 p:1`) block
+each other, so with `show_blocked = false` every task in the cycle is
+hidden until you complete one of them.
 
 ## Natural-language add
 
@@ -626,8 +682,31 @@ small Markdown template and appends the generated `note:<path>` token to the
 task; `o` only opens an existing linked note.
 
 ```toml
-notes_dir = ~/notes
+notes_dir = "~/notes"
 ```
+
+### Priority presets
+
+`p` cycles the selected task's priority. The ring defaults to
+`A → B → C → none`; set `priorities` to pick your own letters and order:
+
+```toml
+priorities = A, C, E
+```
+
+Entries are single A-Z letters, case-insensitive and comma-separated; the
+array form `priorities = ["A", "C", "E"]` works too.
+Anything else is dropped, repeats are ignored, and an empty or wholly
+unusable list falls back to `A, B, C`. The same ring drives the create/edit
+dialog's **PRIORITY** chooser, so the letters you configure are the ones it
+offers — a long ring scrolls to keep the cursor in view.
+
+A task whose priority is not in your ring — say a `(Z)` that arrived from
+another tool — is cleared by `p`, just like the last preset; press `p` again
+to start the ring from the first preset.
+
+The setting is config-only (no in-app toggle) and hot-reloads like every
+other field.
 
 ### Recurrence builder
 
@@ -671,13 +750,24 @@ sync against. Add a comma-separated `hide_keys` line to `config.toml` and
 those keys' tokens are dropped from the task rows (list and archive views):
 
 ```toml
-hide_keys = uid, sync
+hide_keys = "uid, sync"
 ```
 
 Matching is case-insensitive. Hiding is purely visual — the tags stay on
 disk untouched, still serialize, and still show in the detail pane's **RAW**
 section (a deliberate escape hatch). Searches still match hidden text; the
 hidden characters just aren't drawn.
+
+### Blocked tasks
+
+Tasks blocked by an undone [dependency](#dependencies) are shown dimmed by
+default. To hide them from the main list, set:
+
+```toml
+show_blocked = false
+```
+
+`B` toggles the setting in-app and writes it back to `config.toml`.
 
 ## Development
 

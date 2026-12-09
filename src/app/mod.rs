@@ -687,6 +687,12 @@ impl App {
                     self.set_context_filter(Some(name));
                 }
             }
+            FilterTarget::Status(name) => {
+                let next = (self.filter.status.as_deref() != Some(name.as_str())).then_some(name);
+                self.filter.status = next;
+                self.cursor = 0;
+                self.recompute_visible();
+            }
         }
     }
 

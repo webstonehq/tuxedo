@@ -79,13 +79,11 @@ pub const DEFAULT_PRIORITIES: [char; 3] = ['A', 'B', 'C'];
 
 impl Prefs {
     pub fn from_config(cfg: Config) -> Self {
-        let (order, done_status) = if cfg.statuses.is_empty() {
-            (
-                DEFAULT_STATUSES.map(String::from).to_vec(),
-                cfg.done_status.or_else(|| Some("done".to_string())),
-            )
+        let done_status = cfg.effective_done_status();
+        let order = if cfg.statuses.is_empty() {
+            DEFAULT_STATUSES.map(String::from).to_vec()
         } else {
-            (cfg.statuses, cfg.done_status)
+            cfg.statuses
         };
         let theme_idx = cfg
             .theme

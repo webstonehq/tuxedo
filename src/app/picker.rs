@@ -293,6 +293,32 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_sidebar_status_row_toggles_the_status_filter() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = build_app("a status:todo\nb status:doing\n");
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
+        terminal.draw(|f| crate::ui::draw(f, &app)).expect("draw");
+        let buf = terminal.backend().buffer().clone();
+        let row = (0..buf.area.height)
+            .find(|&y| {
+                (0..20)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .contains("doing")
+            })
+            .expect("doing row in sidebar");
+        let target = app
+            .filter_target_at(4, row)
+            .expect("status row is clickable");
+        assert_eq!(target, crate::app::FilterTarget::Status("doing".into()));
+        app.toggle_filter_target(target.clone());
+        assert_eq!(app.filter.status.as_deref(), Some("doing"));
+        assert_eq!(app.visible_indices(), [1]);
+        app.toggle_filter_target(target);
+        assert_eq!(app.filter.status, None);
+    }
+
+    #[test]
     fn pick_cancel_clears_only_relevant_filter() {
         let mut app = build_app(crate::sample::TODO_RAW);
         // Pretend the user already had a project filter set, then opened

@@ -80,6 +80,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         ));
         for (name, count) in statuses {
             let active = app.filter.status.as_deref() == Some(name);
+            row_index.push((lines.len(), FilterTarget::Status(name.to_string())));
             lines.push(filter_row(theme, "", name, count, active, theme.accent));
         }
     }

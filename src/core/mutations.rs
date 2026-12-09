@@ -580,9 +580,17 @@ fn build_next_instance(
     let body = todo::body_after_priority(raw);
 
     // Substitute the first `due:` with the new value, drop later `due:` dups.
+    // The `status:` tag is dropped: the next instance starts like a new task
+    // (default column), never in the column the finished one left from.
     let mut out_tokens: Vec<String> = Vec::new();
     let mut due_seen = false;
     for tok in body.split_whitespace() {
+        if tok
+            .strip_prefix("status:")
+            .is_some_and(|v| !v.is_empty() && !v.starts_with('"'))
+        {
+            continue;
+        }
         if let Some(rest) = tok.strip_prefix("due:")
             && !rest.is_empty()
         {

@@ -79,6 +79,7 @@ impl View {
 pub enum FilterTarget {
     Project(String),
     Context(String),
+    Status(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

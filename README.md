@@ -809,7 +809,10 @@ With `done_status` set, completion and status stay in sync: `x` completes a
 task and moves it to `done_status`; `x` on a task there reopens it into the
 previous column; moving a task into that column completes it, and moving a
 done task out reopens it. Each is one line rewrite and one undo step.
-Without `done_status`, `x` and `status:` are independent.
+Without `done_status`, `x` and `status:` are independent. The CLI's `do`
+applies `done_status` too. When completing a recurring task spawns its next
+instance, the new instance has no `status:` tag, so it starts in
+`default_status` (or `NO STATUS`) like any new task.
 
 Values found in the file but missing from `statuses` show after the
 configured columns, alphabetically. A new value typed into the `m` prompt is

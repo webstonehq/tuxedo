@@ -689,6 +689,34 @@ mod tests {
     }
 
     #[test]
+    fn recurring_spawn_drops_status_on_x_and_on_move_into_done() {
+        let mut app = build_app("a rec:1d due:2026-05-06 status:in_review\n");
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[1].raw, "2026-05-06 a rec:1d due:2026-05-07");
+        let mut app = build_app("a rec:1d due:2026-05-06 status:in_review\n");
+        app.step_status(true);
+        assert!(app.tasks()[0].done);
+        assert_eq!(app.tasks()[1].raw, "2026-05-06 a rec:1d due:2026-05-07");
+    }
+
+    #[test]
+    fn bulk_complete_sets_done_status_and_spawn_drops_status() {
+        let mut app = build_app("a rec:1d due:2026-05-06 status:todo\nb status:todo\n");
+        app.selection.toggle(0);
+        app.selection.toggle(1);
+        app.complete_selected();
+        let raws: Vec<&str> = app.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "x 2026-05-06 2026-05-06 a rec:1d due:2026-05-06 status:done",
+                "2026-05-06 a rec:1d due:2026-05-07",
+                "x 2026-05-06 2026-05-06 b status:done",
+            ]
+        );
+    }
+
+    #[test]
     fn x_reopen_keeps_a_status_other_than_done_status() {
         let mut app = build_app("x 2026-05-01 2026-05-01 old status:todo\n");
         app.prefs.show_done = true;

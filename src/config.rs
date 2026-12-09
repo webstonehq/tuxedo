@@ -131,6 +131,14 @@ pub struct Config {
 }
 
 impl Config {
+    /// The `done_status` in effect: the configured one, else `done` when
+    /// `statuses` is unset (the built-in board ends in `done`).
+    pub fn effective_done_status(&self) -> Option<String> {
+        self.done_status
+            .clone()
+            .or_else(|| self.statuses.is_empty().then(|| "done".to_string()))
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
             return Self::default();

@@ -1,6 +1,6 @@
 #![warn(clippy::unwrap_used)]
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -30,10 +30,8 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
     let arg = argv.first().cloned();
-    // `start_mode` is `Welcome` only on a true first run (no target and no
-    // ./todo.txt); every other entry opens straight into Normal.
-    let (path, start_mode) = match arg.as_deref() {
-        Some("--help") | Some("-h") => {
+    match arg.as_deref() {
+        Some("help") | Some("--help") | Some("-h") => {
             print_usage();
             return Ok(());
         }
@@ -45,12 +43,22 @@ fn main() -> Result<()> {
             update::run()?;
             return Ok(());
         }
-        Some("--sample") => (cli::sample_path()?, Mode::Normal),
-        Some(s) if s.starts_with('-') => {
+        Some(s) if s.starts_with('-') && s != "--sample" => {
             eprintln!("tuxedo: unknown option: {s}");
             eprintln!("try `tuxedo --help`");
             std::process::exit(2);
         }
+        _ => {}
+    }
+    // Check before resolving the target: resolution can create a new file.
+    anyhow::ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "the interactive UI requires a terminal; run tuxedo in a terminal or use `tuxedo --help` for command-line usage"
+    );
+    // `start_mode` is `Welcome` only on a true first run (no target and no
+    // ./todo.txt); every other entry opens straight into Normal.
+    let (path, start_mode) = match arg.as_deref() {
+        Some("--sample") => (cli::sample_path()?, Mode::Normal),
         _ => match cli::resolve_target(arg)? {
             cli::Target::File(p) => (p, Mode::Normal),
             // Open into the welcome prompt backed by an as-yet-uncreated
@@ -109,7 +117,12 @@ fn main() -> Result<()> {
         app_state.set_update_check(update::spawn_check());
     }
 
-    let terminal = ratatui::init();
+    let terminal = ratatui::try_init()
+        .inspect_err(|_| {
+            // Initialization may have enabled raw mode before a later step failed.
+            let _ = ratatui::try_restore();
+        })
+        .context("initializing terminal")?;
     // Give the window/tab a consistent `tuxedo <path>` title across terminals
     // and operating systems, shortening long paths to fit a fixed budget.
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -135,6 +148,7 @@ fn print_usage() {
     println!("usage: tuxedo [FILE]                 launch the TUI");
     println!("       tuxedo <command> [args]       run a one-shot command");
     println!("       tuxedo update");
+    println!("       tuxedo help");
     println!();
     println!("Without FILE or a command, opens ./todo.txt if present; otherwise");
     println!("prompts to create ./todo.txt here or open a sample todo.txt, in");
@@ -1412,6 +1426,8 @@ fn copy_payload(app: &App, body_only: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use chrono::NaiveDate;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1438,6 +1454,12 @@ mod tests {
         app.tasks().iter().map(|task| task.raw.as_str()).collect()
     }
 
+    fn mktempcfg(basename: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!("tuxedo-{basename}-{}-{n}.txt", std::process::id(),))
+    }
+
     fn welcome_app(name: &str) -> (App, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "tuxedo-welcome-{name}-{}-{:?}.txt",
@@ -1451,6 +1473,7 @@ mod tests {
             "2026-05-07".into(),
             Config::default(),
         );
+        app.config_path = Some(mktempcfg("welcome-config"));
         app.mode = Mode::Welcome;
         (app, path)
     }
@@ -1526,6 +1549,28 @@ mod tests {
     }
 
     #[test]
+    fn cycle_prefs_persist_to_config_path() {
+        let path = mktempcfg("prefs-save");
+        let _ = std::fs::remove_file(&path);
+
+        let mut app = build_app();
+        app.config_path = Some(path.clone());
+
+        app.cycle_density();
+        app.cycle_sort();
+        // cycle_theme() also exercised for parity — no dedicated App-level
+        // wrapper test exists for it today either.
+        app.cycle_theme();
+
+        let saved = Config::load_from(&path);
+        assert_eq!(saved.density, Some(app.prefs.density));
+        assert_eq!(saved.sort, Some(app.prefs.sort));
+        assert_eq!(saved.theme.as_deref(), Some(app.theme().name));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn pick_theme_t_cycles_like_j_and_esc_still_cancels() {
         let mut app = build_app();
         app.enter_pick_theme();
@@ -1578,33 +1623,32 @@ mod tests {
     }
 
     fn build_app() -> App {
-        let path = std::env::temp_dir().join(format!(
-            "tuxedo-bindings-{}-{:?}.txt",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let path = mktempcfg("bindings");
         let _ = std::fs::write(&path, "a\nb\nc\n");
-        App::new(
+        let mut app = App::new(
             path,
             "a\nb\nc\n".into(),
             "2026-05-07".into(),
             Config::default(),
-        )
+        );
+        // Give saves a scratch destination so tests that exercise a
+        // save_prefs-triggering action (e.g. via handle_settings) never
+        // fall through to the real XDG config path.
+        app.config_path = Some(mktempcfg("config"));
+        app
     }
 
     fn build_app_with_due() -> App {
-        let path = std::env::temp_dir().join(format!(
-            "tuxedo-bindings-{}-{:?}.txt",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let path = mktempcfg("bindings");
         let _ = std::fs::write(&path, "Buy milk due:2026-06-30\n");
-        App::new(
+        let mut app = App::new(
             path,
             "Buy milk due:2026-06-30\n".into(),
             "2026-05-07".into(),
             Config::default(),
-        )
+        );
+        app.config_path = Some(mktempcfg("due-config"));
+        app
     }
 
     #[test]
@@ -2000,6 +2044,7 @@ mod tests {
             "2026-05-06".into(),
             Config::default(),
         );
+        app.config_path = Some(dir.join("config.toml"));
         if done_raw.is_some() {
             // Drain the startup archive loader so app.archive is populated.
             let deadline = Instant::now() + Duration::from_secs(2);

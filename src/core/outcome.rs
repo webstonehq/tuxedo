@@ -193,6 +193,15 @@ pub enum UndoOutcome {
     Error(StoreError),
 }
 
+/// Result of [`Store::run_pending_hook`](super::Store::run_pending_hook).
+#[derive(Debug)]
+pub struct HookRun {
+    pub report: crate::hooks::HookReport,
+    /// The hook rewrote `todo.txt` or `done.txt` and the store took the new
+    /// content in; the caller should refresh any view of the tasks.
+    pub adopted: bool,
+}
+
 /// Result of draining a sibling `inbox.txt`. Replaces the drain flash strings
 /// the TUI used to emit inline; the caller renders this however it likes.
 #[derive(Debug, Default)]

@@ -7,6 +7,7 @@ mod json;
 use anyhow::{Context, Result};
 
 use crate::app::Filter;
+use crate::config::Config;
 use crate::core::filter as corefilter;
 use crate::core::{
     AddOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, PriorityOutcome, Store,
@@ -93,11 +94,14 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut store = Store::open_sync_with_done(path, done, body, today);
+    if is_mutating_command(&cmd) {
+        store.set_hooks(Config::load().hooks);
+    }
 
     let json = args.json;
     let force = args.force;
     let pos = &args.free;
-    let code = match cmd.as_str() {
+    let mut code = match cmd.as_str() {
         "add" | "a" => cmd_add(&mut store, pos, json),
         "append" | "app" => cmd_text_op(&mut store, pos, json, TextOp::Append),
         "prepend" | "prep" => cmd_text_op(&mut store, pos, json, TextOp::Prepend),
@@ -118,7 +122,39 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
             2
         }
     };
+    // One hook run for the whole command, after every mutation committed.
+    if let Some(run) = store.run_pending_hook()
+        && run.report.failed()
+    {
+        eprintln!("tuxedo: {}", run.report.diagnostic());
+        if code == 0 {
+            code = 1;
+        }
+    }
     Ok(Some(code))
+}
+
+fn is_mutating_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "add"
+            | "a"
+            | "append"
+            | "app"
+            | "prepend"
+            | "prep"
+            | "replace"
+            | "pri"
+            | "p"
+            | "depri"
+            | "dp"
+            | "done"
+            | "do"
+            | "complete"
+            | "del"
+            | "rm"
+            | "archive"
+    )
 }
 
 // ----- helpers -----------------------------------------------------------

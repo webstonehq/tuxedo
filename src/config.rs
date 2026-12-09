@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app::WeekStart;
 use crate::app::{Density, Sort};
+use crate::hooks::HookConfig;
 
 /// Archive (done.txt) tags offered by autocomplete.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,7 @@ impl ArchiveAutocomplete {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub hooks: HookConfig,
     pub theme: Option<String>,
     pub density: Option<Density>,
     pub sort: Option<Sort>,
@@ -195,6 +197,9 @@ fn parse(s: &str) -> Config {
         let v = unquote(v.trim());
         let v: &str = &v;
         match k {
+            "hook.after_mutation" => {
+                c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+            }
             "theme" => c.theme = Some(v.to_string()),
             "density" => c.density = v.parse().ok(),
             "sort" => c.sort = v.parse().ok(),
@@ -260,6 +265,9 @@ fn parse(s: &str) -> Config {
 fn serialize(c: &Config) -> String {
     let mut out = String::from("# tuxedo config\n");
     // writeln! against a String is infallible; the unwrap can never fire.
+    if let Some(v) = &c.hooks.after_mutation {
+        let _ = writeln!(out, "hook.after_mutation = {}", quote(&v.to_string_lossy()));
+    }
     if let Some(v) = &c.theme {
         let _ = writeln!(out, "theme = {}", quote(v));
     }
@@ -418,6 +426,9 @@ mod tests {
     #[test]
     fn round_trips() {
         let c = Config {
+            hooks: HookConfig {
+                after_mutation: Some("/opt/tuxedo/hooks/mutation".into()),
+            },
             theme: Some("Nord".into()),
             density: Some(Density::Cozy),
             sort: Some(Sort::Due),
@@ -680,6 +691,9 @@ mod tests {
         assert!(path.ends_with("tuxedo/config.toml"));
 
         let written = Config {
+            hooks: HookConfig {
+                after_mutation: Some("/tmp/tuxedo-all-hook".into()),
+            },
             theme: Some("Dawn".into()),
             density: Some(Density::Compact),
             sort: Some(Sort::File),
@@ -706,5 +720,13 @@ mod tests {
         let loaded = Config::load_from(&path);
         assert_eq!(loaded, written);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn empty_hook_path_is_disabled() {
+        assert_eq!(
+            parse("hook.after_mutation = \"\"\n").hooks.after_mutation,
+            None
+        );
     }
 }

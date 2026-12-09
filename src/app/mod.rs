@@ -186,9 +186,10 @@ impl App {
         Self::from_store(store, file_path, cfg)
     }
 
-    fn from_store(store: Store, file_path: PathBuf, cfg: Config) -> Self {
+    fn from_store(mut store: Store, file_path: PathBuf, cfg: Config) -> Self {
         // Read saved filters before `cfg` is moved into `Prefs::from_config`.
         let note_dir = note::notes_dir_from_config(cfg.notes_dir.as_deref());
+        store.set_hooks(cfg.hooks.clone());
         let saved_filters = cfg
             .filters
             .iter()
@@ -241,7 +242,9 @@ impl App {
     /// chosen one. Resets the cursor and recomputes the visible cache.
     pub fn open_file(&mut self, file_path: PathBuf, done_path: PathBuf, body: String) {
         let today = self.store.today().to_string();
+        let hooks = self.store.hooks();
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
+        self.store.set_hooks(hooks);
         self.file_path = file_path;
         self.cursor = 0;
         self.recompute_visible();
@@ -650,11 +653,31 @@ impl App {
         }
     }
 
+    /// Run the post-mutation hook for whatever the last key (or inbox drain)
+    /// committed. If the hook rewrote the task files the store has already
+    /// taken the rewrite in, keeping undo history and without the "file
+    /// changed on disk" flash; refresh the view and drop the selection, whose
+    /// indices may now point at different tasks. A failed hook only flashes.
+    pub fn run_pending_hook(&mut self) {
+        let Some(run) = self.store.run_pending_hook() else {
+            return;
+        };
+        if run.adopted {
+            self.selection.clear();
+            self.recompute_visible();
+            self.clamp_cursor();
+        }
+        if run.report.failed() {
+            self.flash(run.report.diagnostic());
+        }
+    }
+
     /// Apply a freshly loaded [`Config`] at runtime — used by the hot-reload
     /// watcher. Rebuilds `prefs` and `saved_filters` from the new config
     /// values, then refreshes the visible task cache so theme/density/sort/
     /// layout changes take effect immediately.
     pub fn reload_config(&mut self, new_cfg: Config) {
+        self.store.set_hooks(new_cfg.hooks.clone());
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters
@@ -677,6 +700,7 @@ impl App {
         }
         let report = self.store.drain_inbox();
         self.apply_drain(report);
+        self.run_pending_hook();
         matches!(reconcile, Reconcile::Unchanged)
     }
 }

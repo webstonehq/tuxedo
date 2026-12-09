@@ -22,6 +22,7 @@ fn run(args: &[&str], env: &[(&str, &str)]) -> String {
     let dir = fixture();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
     cmd.args(args)
+        .current_dir(&dir)
         .env("TODO_FILE", dir.join("todo.txt"))
         .env("DONE_FILE", dir.join("done.txt"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
@@ -66,4 +67,18 @@ fn plain_switches_disable_forced_color() {
 #[test]
 fn json_is_never_colored() {
     assert!(!run(&["-c", "--json", "ls"], &[]).contains('\x1b'));
+}
+
+#[test]
+fn color_flags_combine_with_search_up_and_json() {
+    let colored = run(&["-c", "ls"], &[]);
+    assert_eq!(run(&["--search-up", "-c", "ls"], &[]), colored);
+    assert_eq!(run(&["-c", "--search-up", "ls"], &[]), colored);
+    assert_eq!(
+        run(&["--search-up", "-p", "ls"], &[("TODOTXT_PLAIN", "0")]),
+        PLAIN_LS
+    );
+    let json = run(&["--search-up", "-c", "--json", "ls"], &[]);
+    assert!(!json.contains('\x1b'), "{json}");
+    assert_eq!(run(&["--json", "--search-up", "ls"], &[]), json);
 }

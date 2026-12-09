@@ -1,0 +1,36 @@
+---
+source: tests/snapshots.rs
+expression: buffer_to_text(&buf)
+---
+ FILTERS                   ▶▮◀ done.txt  •  2 tasks  •  sort:completion-date   filter:+work         
+                                                                                                    
+ PROJECTS                  2026-05-04  1 completed                                                  
+ ▸ +work             2      1 ✓     ship release +work @laptop                                      
+   +finance          1     2026-05-03  1 completed                                                  
+   +home             1      2 ✓     review PR +work @laptop                                         
+                                                                                                    
+ CONTEXTS                                                                                           
+   @laptop           2                                                                              
+   @phone            1                                                                              
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ARCHIVE   j/k · n new · r reschedule · x done · / search 4 archived · 2026-05-06 · tuxedo 2026.8.1

@@ -2,14 +2,15 @@
 //!
 //! Lines are colored by priority (or dimmed when done), with `+project`,
 //! `@context`, dates, `key:value` metadata, and overdue / due-today `due:`
-//! tokens highlighted inside them. The same environment variables todo.sh
+//! tokens highlighted inside them. A timed `due:YYYY-MM-DDTHH:MM` counts as
+//! overdue once its time has passed today, as in the TUI. The same environment variables todo.sh
 //! reads (`PRI_A`…`PRI_Z`, `PRI_X`, `COLOR_DONE`, `COLOR_PROJECT`,
 //! `COLOR_CONTEXT`, `COLOR_DATE`, `COLOR_NUMBER`, `COLOR_META`) override the
 //! defaults; values use todo.sh's `\033[…m` notation, and an empty value turns
 //! that highlight off.
 
 use crate::link;
-use crate::todo::{Task, starts_with_iso_date};
+use crate::todo::{Task, split_due, starts_with_iso_date};
 
 const RESET: &str = "\x1b[0m";
 const OVERDUE: &str = "\x1b[1;31m";
@@ -44,11 +45,16 @@ pub(super) struct Palette {
     date: String,
     number: String,
     meta: String,
+    /// Local wall-clock time (`HH:MM`) a timed `due:` today is compared to.
+    now: String,
 }
 
 impl Palette {
     pub(super) fn from_env() -> Self {
-        Self::from_lookup(|k| std::env::var(k).ok())
+        Self {
+            now: chrono::Local::now().format("%H:%M").to_string(),
+            ..Self::from_lookup(|k| std::env::var(k).ok())
+        }
     }
 
     /// Build from an env lookup; unset keys fall back to the defaults.
@@ -76,6 +82,7 @@ impl Palette {
             date: var("COLOR_DATE", ""),
             number: var("COLOR_NUMBER", "\x1b[2m"),
             meta: var("COLOR_META", "\x1b[2m"),
+            now: String::new(),
         }
     }
 
@@ -133,11 +140,13 @@ impl Palette {
             return &self.context;
         }
         if let Some(due) = token.strip_prefix("due:")
-            && is_date(due)
+            && let (date, time) = split_due(due)
+            && is_date(date)
             && today.len() == 10
         {
-            return match due.cmp(today) {
+            return match date.cmp(today) {
                 std::cmp::Ordering::Less => OVERDUE,
+                std::cmp::Ordering::Equal if time.is_some_and(|t| self.now.as_str() > t) => OVERDUE,
                 std::cmp::Ordering::Equal => DUE_TODAY,
                 std::cmp::Ordering::Greater => &self.meta,
             };
@@ -283,11 +292,54 @@ mod tests {
     }
 
     #[test]
+    fn timed_due_today_turns_overdue_once_its_time_passes() {
+        let p = Palette {
+            now: "12:00".into(),
+            ..defaults()
+        };
+        let today = "2026-05-06";
+        let row = p.row(1, 1, &parse_line("a due:2026-05-06T09:30").unwrap(), today);
+        assert!(
+            row.contains("\x1b[1;31mdue:2026-05-06T09:30\x1b[0m"),
+            "{row:?}"
+        );
+        let row = p.row(1, 1, &parse_line("a due:2026-05-06T18:00").unwrap(), today);
+        assert!(
+            row.contains("\x1b[1;33mdue:2026-05-06T18:00\x1b[0m"),
+            "{row:?}"
+        );
+        let row = p.row(1, 1, &parse_line("a due:2026-05-05T18:00").unwrap(), today);
+        assert!(
+            row.contains("\x1b[1;31mdue:2026-05-05T18:00\x1b[0m"),
+            "{row:?}"
+        );
+        let row = p.row(1, 1, &parse_line("a due:2026-06-01T08:00").unwrap(), today);
+        assert!(
+            row.contains("\x1b[2mdue:2026-06-01T08:00\x1b[0m"),
+            "{row:?}"
+        );
+    }
+
+    #[test]
+    fn done_line_with_pri_tag_is_dimmed_not_priority_colored() {
+        // `x` moves the priority into a `pri:` tag; the line stays done-dim
+        // and the tag gets no priority or metadata color of its own.
+        let t = parse_line("x 2026-05-06 2026-05-01 call mom +family pri:A").unwrap();
+        let row = defaults().row(2, 1, &t, "2026-05-06");
+        assert_eq!(
+            row,
+            "\x1b[2m2\x1b[0m \x1b[2mx 2026-05-06 2026-05-01 call mom +family pri:A\x1b[0m"
+        );
+    }
+
+    #[test]
     fn stripping_escapes_yields_plain_row() {
         let p = defaults();
         for raw in [
             "(B) 2026-05-01 plan  trip +travel @home due:2026-05-01 https://x.y/z",
             "x 2026-05-02 done thing",
+            "x 2026-05-06 2026-05-01 call mom pri:B due:2026-05-06T09:30",
+            "(A) timed due:2026-05-06T09:30",
             "plain words only",
             "(Q) odd priority key:val",
         ] {

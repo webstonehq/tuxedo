@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 
 use std::io::Write;
 
@@ -123,12 +126,24 @@ fn main() -> Result<()> {
             let _ = ratatui::try_restore();
         })
         .context("initializing terminal")?;
+    // Installed after try_init so it runs before ratatui's own restore hook.
+    let default_panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        set_mouse_capture(false);
+        default_panic_hook(info);
+    }));
+    if app_state.prefs.mouse {
+        set_mouse_capture(true);
+    }
     // Give the window/tab a consistent `tuxedo <path>` title across terminals
     // and operating systems, shortening long paths to fit a fixed budget.
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let title = ui::title::terminal_title(&path, home.as_deref(), ui::title::DEFAULT_BUDGET);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title));
     let result = run(terminal, &mut app_state, &keybinds, config_rx);
+    if app_state.prefs.mouse {
+        set_mouse_capture(false);
+    }
     ratatui::restore();
     // Clear the title on exit so the shell retitles on its next prompt rather
     // than leaving `tuxedo …` behind.
@@ -196,6 +211,9 @@ fn run(
     config_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<()> {
     let mut dirty = true;
+    // Tracks the terminal's capture state so a hot-reloaded `mouse = …`
+    // takes effect without a restart.
+    let mut mouse_captured = app.prefs.mouse;
     while !app.should_quit {
         // Pick up midnight rollover so threshold-hidden tasks reveal
         // themselves without requiring an app restart.
@@ -217,6 +235,10 @@ fn run(
         // and apply the new prefs. On parse failure the old config stays
         // intact and a warning is flashed.
         if poll_config_reload(app, &config_rx) {
+            if app.prefs.mouse != mouse_captured {
+                mouse_captured = app.prefs.mouse;
+                set_mouse_capture(mouse_captured);
+            }
             dirty = true;
         }
         if dirty {
@@ -243,13 +265,14 @@ fn run(
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key, keybinds);
                     if let Some(path) = app.take_pending_editor_path()
-                        && let Err(e) =
-                            with_editor(&mut terminal, |ed| tuxedo::editor::run_editor(ed, &path))?
+                        && let Err(e) = with_editor(&mut terminal, mouse_captured, |ed| {
+                            tuxedo::editor::run_editor(ed, &path)
+                        })?
                     {
                         app.flash(format!("{e:#}"));
                     }
                     if let Some((idx, raw)) = app.take_pending_editor_task() {
-                        let result = with_editor(&mut terminal, |ed| {
+                        let result = with_editor(&mut terminal, mouse_captured, |ed| {
                             tuxedo::editor::edit_task_line(ed, &raw)
                         })?;
                         app.finish_editor_edit(idx, result);
@@ -261,6 +284,9 @@ fn run(
                 Event::Resize(_, _) => {
                     dirty = true;
                 }
+                // Any-motion reporting floods us with Moved/Drag events;
+                // only redraw when the event actually changed something.
+                Event::Mouse(mouse) => dirty |= handle_mouse(app, mouse),
                 _ => {}
             }
         } else if !app.check_external_changes() {
@@ -319,14 +345,20 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
 /// Resolve `$VISUAL` / `$EDITOR`, suspend the TUI, run `f` with the editor
 /// command, then restore the TUI. The outer `Result` is a terminal failure
 /// (fatal); the inner one is the editor outcome, which callers flash. When no
-/// editor is configured the TUI is never suspended.
+/// editor is configured the TUI is never suspended. Mouse capture (when
+/// `mouse` is on) is dropped while the editor owns the terminal, or its
+/// clicks would arrive as raw escape codes.
 fn with_editor<T>(
     terminal: &mut DefaultTerminal,
+    mouse: bool,
     f: impl FnOnce(&str) -> Result<T>,
 ) -> Result<Result<T>> {
     let Some(editor) = tuxedo::editor::editor_from_env() else {
         return Ok(Err(anyhow::anyhow!(tuxedo::editor::NO_EDITOR)));
     };
+    if mouse {
+        set_mouse_capture(false);
+    }
     ratatui::restore();
     let result = f(&editor);
     ratatui::crossterm::terminal::enable_raw_mode()?;
@@ -334,8 +366,21 @@ fn with_editor<T>(
         io::stdout(),
         ratatui::crossterm::terminal::EnterAlternateScreen
     )?;
+    if mouse {
+        set_mouse_capture(true);
+    }
     terminal.clear()?;
     Ok(result)
+}
+
+/// Turn terminal mouse reporting on or off. Best effort: a terminal that
+/// rejects the sequence just keeps its native mouse behaviour.
+fn set_mouse_capture(on: bool) {
+    let _ = if on {
+        crossterm::execute!(io::stdout(), event::EnableMouseCapture)
+    } else {
+        crossterm::execute!(io::stdout(), event::DisableMouseCapture)
+    };
 }
 
 fn next_timeout(app: &App) -> Duration {
@@ -381,6 +426,39 @@ fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
         Mode::Normal | Mode::Visual => handle_normal(app, key, keybinds),
     }
     app.run_pending_hook();
+}
+
+/// Handles mouse input: clicking a task row moves the cursor there,
+/// clicking a project/context in the sidebar or a `+project`/`@context`
+/// token in the detail pane toggles that filter, and the scroll wheel
+/// moves the cursor up/down like `j`/`k`.
+/// Ignored outside Normal/Visual.
+/// Returns `true` when the event changed state (and so needs a redraw).
+fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
+    if !matches!(app.mode, Mode::Normal | Mode::Visual) {
+        return false;
+    }
+    let before = app.cursor;
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(target) = app
+                .filter_target_at(mouse.column, mouse.row)
+                .or_else(|| app.detail_target_at(mouse.column, mouse.row))
+            {
+                app.toggle_filter_target(target);
+                app.clamp_cursor();
+                return true;
+            }
+            if let Some(i) = app.row_at(mouse.column, mouse.row) {
+                app.cursor = i;
+            }
+        }
+        MouseEventKind::ScrollDown => app.cursor = app.cursor.saturating_add(1),
+        MouseEventKind::ScrollUp => app.cursor = app.cursor.saturating_sub(1),
+        _ => return false,
+    }
+    app.clamp_cursor();
+    app.cursor != before
 }
 
 /// First-run welcome prompt. `c` creates `./todo.txt` (the App's current
@@ -1493,7 +1571,7 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use tuxedo::app::Sort;
+    use tuxedo::app::{Density, Sort};
     use tuxedo::config::Config;
 
     fn key(c: char) -> KeyEvent {
@@ -2520,6 +2598,298 @@ mod tests {
         app.set_search("abc".into());
         handle_search(&mut app, ctrl('u'));
         assert_eq!(app.draft.text(), "");
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn render_for_mouse_test(app: &App) {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(40, 20)).expect("test backend");
+        terminal
+            .draw(|f| ui::draw(f, app))
+            .expect("render for mouse test");
+    }
+    fn build_app_for_mouse() -> App {
+        let mut app = build_app();
+        app.prefs.sort = Sort::File;
+        app.prefs.density = Density::Compact;
+        app.prefs.layout.left = false;
+        app.prefs.layout.right = false;
+        app.recompute_visible();
+        app
+    }
+
+    #[test]
+    fn click_on_task_row_moves_cursor_there() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+        assert_eq!(app.cursor, 0);
+
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 3, 4),
+        );
+
+        assert_eq!(app.cursor, 2);
+    }
+
+    #[test]
+    fn click_above_the_list_body_is_ignored() {
+        let mut app = build_app_for_mouse();
+        app.cursor = 1;
+        render_for_mouse_test(&app);
+
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 3, 0),
+        );
+
+        assert_eq!(
+            app.cursor, 1,
+            "clicking the header must not move the cursor"
+        );
+    }
+
+    #[test]
+    fn click_is_ignored_outside_normal_and_visual_modes() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+        app.mode = Mode::Insert;
+
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 3, 4),
+        );
+
+        assert_eq!(
+            app.cursor, 0,
+            "a click behind an open overlay must not move the cursor underneath it"
+        );
+    }
+
+    #[test]
+    fn scroll_wheel_moves_cursor_like_j_and_k() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+        assert_eq!(app.cursor, 0);
+
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 3, 4));
+        assert_eq!(app.cursor, 1);
+
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 3, 4));
+        assert_eq!(app.cursor, 2);
+
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollUp, 3, 4));
+        assert_eq!(app.cursor, 1);
+    }
+
+    #[test]
+    fn scroll_wheel_clamps_at_list_bounds() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollUp, 3, 4));
+        assert_eq!(app.cursor, 0, "must not go negative");
+
+        app.cursor = 2;
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 3, 4));
+        assert_eq!(app.cursor, 2, "must not scroll past the last task");
+    }
+
+    fn build_app_with_raw(raw: &str) -> App {
+        let path = mktempcfg("mouse-bindings");
+        let _ = std::fs::write(&path, raw);
+        let mut app = App::new(path, raw.into(), "2026-05-07".into(), Config::default());
+        app.config_path = Some(mktempcfg("mouse-config"));
+        app
+    }
+
+    fn build_app_for_filters_mouse() -> App {
+        let mut app = build_app_with_raw("buy milk +home\ncall bob +work @phone\n");
+        app.prefs.layout.left = true;
+        app.prefs.layout.right = false;
+        app
+    }
+
+    fn render_filters_test(app: &App) {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("test backend");
+        terminal
+            .draw(|f| ui::draw(f, app))
+            .expect("render for filters mouse test");
+    }
+
+    #[test]
+    fn click_project_row_applies_filter_click_again_clears_it() {
+        let mut app = build_app_for_filters_mouse();
+        render_filters_test(&app);
+
+        // Sidebar rows: 0 filters, 1 blank, 2 projects, 3 home, 4 work,
+        // 5 blank, 6 contxt, 7 phone.
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 3),
+        );
+        assert_eq!(app.filter().project.as_deref(), Some("home"));
+
+        render_filters_test(&app);
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 3),
+        );
+        assert_eq!(
+            app.filter().project,
+            None,
+            "clicking the active project row again must clear the filter"
+        );
+    }
+
+    #[test]
+    fn click_context_row_applies_filter() {
+        let mut app = build_app_for_filters_mouse();
+        render_filters_test(&app);
+
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 7),
+        );
+        assert_eq!(app.filter().context.as_deref(), Some("phone"));
+    }
+
+    #[test]
+    fn click_sidebar_header_row_does_nothing() {
+        let mut app = build_app_for_filters_mouse();
+        render_filters_test(&app);
+
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 2),
+        );
+        assert_eq!(app.filter().project, None);
+        assert_eq!(app.filter().context, None);
+    }
+
+    fn build_app_for_detail_mouse() -> App {
+        let mut app = build_app_with_raw("call bob +work @phone\n");
+        app.prefs.layout.left = false;
+        app.prefs.layout.right = true;
+        app
+    }
+
+    fn render_detail_test(app: &App) {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("test backend");
+        terminal
+            .draw(|f| ui::draw(f, app))
+            .expect("render for detail mouse test");
+    }
+
+    #[test]
+    fn click_project_token_in_detail_pane_applies_filter() {
+        let mut app = build_app_for_detail_mouse();
+        render_detail_test(&app);
+
+        let rect = app.detail_rect();
+        handle_mouse(
+            &mut app,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                rect.x + 12,
+                rect.y + 4,
+            ),
+        );
+        assert_eq!(app.filter().project.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn click_context_token_in_detail_pane_applies_filter() {
+        let mut app = build_app_for_detail_mouse();
+        render_detail_test(&app);
+
+        let rect = app.detail_rect();
+        handle_mouse(
+            &mut app,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                rect.x + 12,
+                rect.y + 5,
+            ),
+        );
+        assert_eq!(app.filter().context.as_deref(), Some("phone"));
+    }
+
+    #[test]
+    fn click_between_detail_tokens_does_nothing() {
+        let mut app = build_app_for_detail_mouse();
+        render_detail_test(&app);
+
+        let rect = app.detail_rect();
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y + 4),
+        );
+        assert_eq!(app.filter().project, None);
+    }
+
+    #[test]
+    fn repro_stale_filters_rect_after_hiding_left_pane() {
+        let mut app = build_app_for_filters_mouse();
+        render_filters_test(&app);
+        assert_eq!(app.filter().project, None);
+
+        app.prefs.layout.left = false;
+        render_filters_test(&app);
+
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 3),
+        );
+        assert_eq!(
+            app.filter().project,
+            None,
+            "clicking where the sidebar used to be, after it was hidden, must not apply a stale filter"
+        );
+    }
+
+    #[test]
+    fn mouse_motion_does_not_request_a_redraw() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+        for kind in [
+            MouseEventKind::Moved,
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            assert!(!handle_mouse(&mut app, mouse(kind, 3, 4)), "{kind:?}");
+        }
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn mouse_redraws_only_when_the_cursor_moves() {
+        let mut app = build_app_for_mouse();
+        render_for_mouse_test(&app);
+        let click = mouse(MouseEventKind::Down(MouseButton::Left), 3, 4);
+        assert!(handle_mouse(&mut app, click));
+        assert!(
+            !handle_mouse(&mut app, click),
+            "re-clicking the current row"
+        );
+        app.cursor = 0;
+        assert!(
+            !handle_mouse(&mut app, mouse(MouseEventKind::ScrollUp, 3, 4)),
+            "scrolling up at the top"
+        );
     }
 
     #[test]

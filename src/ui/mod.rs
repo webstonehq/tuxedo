@@ -53,7 +53,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
     // Paint full background.
     frame.render_widget(Block::default().style(Style::default().bg(theme.bg)), area);
 
-    let bottom = if app.prefs.layout.status_bar { 1 } else { 0 };
+    // With the status bar hidden, the search line still pops in while typing
+    // a search so the query and match count stay visible.
+    let bottom = if app.prefs.layout.status_bar || app.mode == Mode::Search {
+        1
+    } else {
+        0
+    };
     let [body_area, bottom_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(bottom)]).areas(area);
 
@@ -103,12 +109,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
         app.detail_token_index.replace(Vec::new());
     }
 
-    if app.prefs.layout.status_bar {
-        if app.mode == Mode::Search {
-            status::render_command_line(frame, bottom_area, app);
-        } else {
-            status::render(frame, bottom_area, app);
-        }
+    if app.mode == Mode::Search {
+        status::render_command_line(frame, bottom_area, app);
+    } else if app.prefs.layout.status_bar {
+        status::render(frame, bottom_area, app);
     }
 
     // Overlays

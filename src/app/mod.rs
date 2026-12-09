@@ -111,6 +111,8 @@ pub struct App {
     flash_state: Flash,
     pub chord: Chord,
     pub count: Count,
+    /// Bindings shared by input dispatch and action guidance.
+    pub keybinds: crate::keybinds::KeyBindings,
     pub file_path: PathBuf,
     /// Config path set by the binary, shared by preference saves, reloads and
     /// the settings display. `None` uses the XDG default for preference saves.
@@ -239,6 +241,7 @@ impl App {
             flash_state: Flash::default(),
             chord: Chord::default(),
             count: Count::default(),
+            keybinds: crate::keybinds::KeyBindings::default(),
             file_path,
             config_path: None,
             should_quit: false,

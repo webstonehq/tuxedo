@@ -1070,7 +1070,7 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
         Line::raw("").style(Style::default().bg(theme.panel)),
         line_preview,
         Line::raw("").style(Style::default().bg(theme.panel)),
-        rec_footer(theme),
+        rec_footer(theme, app),
     ];
 
     frame.render_widget(
@@ -1079,31 +1079,42 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
     );
 }
 
-fn rec_footer<'a>(theme: &Theme) -> Line<'a> {
-    Line::from(vec![
-        Span::raw("  "),
-        Span::styled(
-            "jk",
+/// Footer hints from the effective `[recurrence]` bindings: the first key
+/// of each action, so a rebound overlay advertises what actually fires.
+/// Segments whose actions are all unbound are left out.
+fn rec_footer<'a>(theme: &Theme, app: &App) -> Line<'a> {
+    use crate::action::RecAction;
+    let first = |action| {
+        app.keybinds
+            .effective_recurrence_keys(action)
+            .into_iter()
+            .next()
+    };
+    let segments: [(&[RecAction], &str); 4] = [
+        (&[RecAction::FocusNext, RecAction::FocusPrev], "field"),
+        (&[RecAction::ValuePrev, RecAction::ValueNext], "change"),
+        (&[RecAction::Accept], "save"),
+        (&[RecAction::Cancel], "cancel"),
+    ];
+    let mut spans = vec![Span::raw("  ")];
+    for (actions, label) in segments {
+        let keys: Vec<String> = actions.iter().filter_map(|&action| first(action)).collect();
+        if keys.is_empty() {
+            continue;
+        }
+        if spans.len() > 1 {
+            spans.push(Span::styled(" · ", Style::default().fg(theme.dim)));
+        }
+        spans.push(Span::styled(
+            keys.join("/"),
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" field · ", Style::default().fg(theme.dim)),
-        Span::styled(
-            "hl/+-",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" change · ", Style::default().fg(theme.dim)),
-        Span::styled(
-            "Enter",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" save · ", Style::default().fg(theme.dim)),
-        Span::styled(
-            "Esc",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" cancel", Style::default().fg(theme.dim)),
-    ])
-    .style(Style::default().bg(theme.panel))
+        ));
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::default().fg(theme.dim),
+        ));
+    }
+    Line::from(spans).style(Style::default().bg(theme.panel))
 }
 
 fn render_priority_chooser(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {

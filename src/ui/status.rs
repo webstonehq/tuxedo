@@ -4,6 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::action::Action;
 use crate::app::{App, DialogInputMode, Mode, View};
 use crate::ui::dialog::draft_cursor_spans;
 
@@ -41,14 +42,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         mode_label = format!("{mode_label} · {f}").into();
     }
 
-    let hint = match app.mode {
+    let hint_text;
+    let hint: &str = match app.mode {
         Mode::Insert => match app.draft.input_mode() {
             DialogInputMode::Normal => {
                 "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel"
             }
             DialogInputMode::Insert => "Enter save · Esc normal",
         },
-        Mode::Visual => "space toggle · x complete · dd delete · Esc cancel",
+        Mode::Visual => {
+            hint_text = visual_hint(app);
+            &hint_text
+        }
         Mode::Help => "? close help",
         Mode::Settings => "Esc back",
         Mode::PromptProject => "type +project name · Enter save · Esc cancel",
@@ -61,7 +66,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Share => "scan the QR · any key dismisses",
         Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
         Mode::PromptGithub => "issue number (123 or #123) · Enter save · Esc cancel",
-        _ => "j/k · n new · r reschedule · x done · / search · ? help · u undo · q quit",
+        _ => {
+            hint_text = normal_hint(app);
+            &hint_text
+        }
     };
 
     let mut right_parts = Vec::new();
@@ -172,6 +180,54 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             .right_aligned(),
         right_area,
     );
+}
+
+/// `key label` hints from the first effective key of each action, so custom
+/// bindings are advertised and unbound actions drop out.
+fn action_hints(app: &App, actions: &[(Action, &str)]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|&(action, label)| {
+            let key = app.keybinds.effective_keys(action).into_iter().next()?;
+            Some(format!("{key} {label}"))
+        })
+        .collect()
+}
+
+fn normal_hint(app: &App) -> String {
+    let first = |action| app.keybinds.effective_keys(action).into_iter().next();
+    let mut parts = Vec::new();
+    match (first(Action::CursorDown), first(Action::CursorUp)) {
+        (Some(down), Some(up)) => parts.push(format!("{down}/{up}")),
+        (Some(key), None) | (None, Some(key)) => parts.push(key),
+        (None, None) => {}
+    }
+    parts.extend(action_hints(
+        app,
+        &[
+            (Action::BeginAdd, "new"),
+            (Action::Reschedule, "reschedule"),
+            (Action::ToggleComplete, "done"),
+            (Action::BeginSearch, "search"),
+            (Action::OpenHelp, "help"),
+            (Action::Undo, "undo"),
+            (Action::Quit, "quit"),
+        ],
+    ));
+    parts.join(" · ")
+}
+
+fn visual_hint(app: &App) -> String {
+    action_hints(
+        app,
+        &[
+            (Action::ToggleSelected, "toggle"),
+            (Action::ToggleComplete, "complete"),
+            (Action::Delete, "delete"),
+            (Action::EscapeStack, "cancel"),
+        ],
+    )
+    .join(" · ")
 }
 
 pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {

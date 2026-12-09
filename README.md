@@ -322,9 +322,7 @@ begin_prompt_github  = "#"
 copy_line            = "yy"
 copy_body            = "yb"
 undo                 = "u"
-# begin_prompt_project defaults to "+", which can't be written here (the
-# parser reads "+" as a modifier separator). Pick another key to move it, e.g.
-# begin_prompt_project = "P"
+begin_prompt_project = "+"
 
 # Filtering, sort, view
 begin_search        = "/"
@@ -364,8 +362,12 @@ quit                 = "q"
 
 Custom bindings are checked before the defaults. The default bindings remain
 available unless the same key or two-key chord is bound to another action in
-the file. Action names are snake_case, matching the names in the command
-palette where possible: `toggle_complete`, `pick_project`,
+the file. A custom single key also shadows a default chord that starts or ends
+with it, and a custom two-key chord shadows the default single key it starts
+with. The help overlay (`?`), the command palette, the status-bar hints and the
+empty-list hints show the keys that actually fire, including your aliases. A
+bare `+` or `-` is a valid key. Action names are snake_case, matching the
+names in the command palette where possible: `toggle_complete`, `pick_project`,
 `open_theme_picker`, and so on. Key names can be single characters, two-key
 chords like `ZZ`, modifier forms like `Ctrl-n` / `Alt-x`, named keys like
 `Esc`, `Enter`, `Tab`, arrows, `Page-Up`, `Page-Down`, or `F1` through `F24`.
@@ -454,7 +456,7 @@ The modal keys below apply in Normal mode:
 
 | Key | Action |
 | --- | --- |
-| `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)) |
+| `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
 | `fp` | filter by project (`j` / `k` cycles, `Esc` clears) |
 | `fc` | filter by context (`j` / `k` cycles, `Esc` clears) |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |

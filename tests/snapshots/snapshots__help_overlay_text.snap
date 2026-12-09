@@ -5,7 +5,7 @@ expression: buffer_to_text(&buf)
  FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  15 tas DETAIL                           
      ┌ tuxedo · help ─────────────────────────────────────────────────────────────────────────┐     
  PROJ│  NAVIGATION                                  VIEW                                      │     
-   +w│    j / k  (↓ / ↑)    next / previous task      /                 fuzzy search          │     
+   +w│    j, ↓ / k, ↑       next / previous task      /                 fuzzy search          │     
    +h│    gg / G            first / last task         fp / fc           filter project/context│     
    +f│    5j / 5k / 5G      count: move 5 / to #5     ff / fs           saved filter pick/save│     
    +h│    Ctrl-d / Ctrl-u   page down / up            S                 cycle sort            │     
@@ -22,11 +22,11 @@ expression: buffer_to_text(&buf)
      │    + / #             add project / issue       L                 toggle line numbers   │     
      │    yy / yb           copy line / body                                                  │     
      │    u                 undo                    SYSTEM                                    │     
-     │                                                : / Ctrl-P        command palette       │     
+     │                                                :, Ctrl-p         command palette       │     
      │  RECURRENCE (rec:)                             s                 share capture QR      │     
-     │    j / k / Tab       next / prev field         Ctrl-O            open URL / link: tag  │     
-     │    h / l / + / -     change value              ? / ,             help / settings       │     
-     │    Enter / Esc       save / cancel             q / Ctrl-c        quit                  │     
+     │    j, Tab / k        next / prev field         Ctrl-o            open URL / link: tag  │     
+     │    h, - / l, +       change value              ? / ,             help / settings       │     
+     │    Enter / Esc       save / cancel             q, Ctrl-c         quit                  │     
      │────────────────────────────────────────────────────────────────────────────────────────│     
      │  FORMAT                                                                                │     
      │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     

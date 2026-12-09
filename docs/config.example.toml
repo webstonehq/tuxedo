@@ -1,0 +1,109 @@
+# Example tuxedo config: every key tuxedo understands, set to its default.
+#
+# Copy to ${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml and keep only
+# the lines you want to change; a missing key keeps its default. Unknown keys
+# are ignored. Edits hot-reload while the TUI is running.
+#
+# Which todo.txt / done.txt to open is NOT configured here. Set the
+# TODO_FILE, TODO_DIR and DONE_FILE environment variables in your shell
+# profile (e.g. ~/.zshrc) instead:
+#
+#   export TODO_DIR="$HOME/Documents/todo"
+#   export TODO_FILE="$TODO_DIR/todo.txt"
+#   export DONE_FILE="$TODO_DIR/done.txt"
+#
+# Keybindings live in a separate file, keybinds.toml (see the README).
+#
+# Keys shown commented out have no value by default; uncomment and edit them
+# to opt in.
+
+# --- Appearance -------------------------------------------------------------
+
+# Theme name: "Muted Slate", "Dawn", "Nord", "Matrix", "Terminal", or the
+# `name` of a custom theme in ~/.config/tuxedo/themes/. Cycled with `T`.
+theme = "Muted Slate"
+
+# Row spacing: "compact", "comfortable" or "cozy". Cycled with `D`.
+density = "comfortable"
+
+# --- List ------------------------------------------------------------------
+
+# Task order: "priority", "due" or "file".
+sort = "priority"
+
+# Grouping: "auto" (follows sort), "none", "priority" or "due". Set with `fg`.
+group_by = "auto"
+
+# Show completed tasks in the main list.
+show_done = false
+
+# Show tasks whose threshold date (t:) is still in the future.
+show_future = false
+
+# Show tasks blocked by an undone dependency (dimmed). Toggled with `B`.
+show_blocked = true
+
+# Comma-separated metadata keys whose key:value tags are hidden from task
+# rows (display only; the file is untouched). Empty hides nothing.
+hide_keys = ""
+
+# --- Layout ----------------------------------------------------------------
+
+# Left sidebar (projects / contexts).
+show_left = true
+
+# Right detail pane.
+show_right = true
+
+# Line numbers in the task list.
+show_line_num = true
+
+# Task counts.
+show_task_count = true
+
+# Bottom status bar.
+show_status_bar = true
+
+# --- Editing ---------------------------------------------------------------
+
+# Priority letters `p` and the dialog's priority chooser cycle through, in
+# order. A-Z letters; also accepted as `priorities = A, B, C`.
+priorities = ["A", "B", "C"]
+
+# First day of the week in the date picker: "sunday" or "monday".
+week_start = "sunday"
+
+# Open the recurrence builder when typing `rec:` in the create/edit dialog.
+recurrence_builder = true
+
+# Also offer done.txt projects/contexts in +/@ autocomplete: true, false, or
+# a comma-separated list of tags such as "+garden, @errands".
+include_in_autocomplete = false
+
+# Capture the mouse (click to select, wheel to scroll, click filters).
+mouse = true
+
+# Directory for relative note:<path> tokens. Unset: $NOTES_DIR, then ~/notes.
+# notes_dir = "~/notes"
+
+# --- Saved searches and links ----------------------------------------------
+
+# Saved searches, one per line: filter.<name> = "<search query>".
+# Created with `fs`; none by default.
+# filter.work = "+work"
+
+# URL templates for Ctrl-O: a <key>:<value> tag on a task opens the template
+# with {} replaced by the value. None by default.
+# link.github = "https://github.com/webstonehq/tuxedo/issues/{}"
+
+# --- Hooks -----------------------------------------------------------------
+
+# Absolute path of an executable run after task files change. Unset: no hook.
+# hook.after_mutation = "/home/me/.config/tuxedo/hooks/after-mutation"
+
+# --- Phone capture (written by tuxedo) -------------------------------------
+
+# Port and secret token of the phone capture server, generated on first `s`.
+# Keep share_token secret; delete it to rotate. Unset until first use.
+# share_port = 8080
+# share_token = "0000000000000000000000000000000000000000000000000000000000000000"

@@ -211,7 +211,12 @@ Both the TUI and the CLI resolve the todo file the same way, in order:
 The archive file is `$DONE_FILE` if set, otherwise a sibling `done.txt` next
 to the todo file. The file (and any missing parent directories) is created on
 first use. These are the same `TODO_DIR` / `TODO_FILE` / `DONE_FILE` variables
-todo.txt-cli uses, so an existing `todo.cfg` works as-is:
+todo.txt-cli uses, so an existing `todo.cfg` works as-is.
+
+They are **environment variables**, not `config.toml` keys: tuxedo ignores
+them in `config.toml`. To open the same file from any directory, export them
+from your shell profile (e.g. `~/.zshrc` or `~/.bashrc`), then open a new
+shell:
 
 ```sh
 export TODO_DIR="$HOME/Documents/todo"
@@ -684,6 +689,10 @@ Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling
 theme, density, or sort, and toggling sidebars / line-numbers / done-visibility
 all update the file. Unknown keys are ignored, so older binaries don't break
 on newer files.
+
+[`docs/config.example.toml`](docs/config.example.toml) lists every key with
+its meaning and default — copy the lines you want to change. Which todo file to
+open is set by [environment variables](#which-file-tuxedo-opens), not here.
 
 **Hot-reload.** Edits to `config.toml` are picked up while the TUI is running —
 change the theme, density, sort, layout, saved filters, or any other field and

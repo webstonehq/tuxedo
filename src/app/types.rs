@@ -27,12 +27,15 @@ pub enum Mode {
     Visual,
     Help,
     Settings,
-    PromptProject,       // text input → add project on current task
+    PromptProject,       // text input → add/remove project on current task
     PromptContext,       // text input → add/remove context on current task
     PromptRenameProject, // text input → rename all project occurrences on current project in project list
     PromptRenameContext, // text input → rename all context occurrences on current context in context list
     PickProject,         // j/k cycles through projects to filter by
     PickContext,         // j/k cycles through contexts to filter by
+    PickStatus,          // j/k cycles through statuses to filter by
+    PromptStatus,        // text input → set the `status:` tag on current task
+    PickDueDate,         // j/k steps the due-date filter by day, J/K by populated date
     PickSavedFilter,     // j/k cycles through saved searches to apply
     PromptSaveFilter,    // text input → name the current search and save it
     CommandPalette,
@@ -57,6 +60,9 @@ pub enum Mode {
 pub enum View {
     List,
     Archive,
+    /// Month grid of due tasks (`C`). Shares the list's visible cache so
+    /// counts and the detail pane stay consistent on the way back.
+    Calendar,
 }
 
 impl View {
@@ -66,6 +72,7 @@ impl View {
         match self {
             View::List => 0,
             View::Archive => 1,
+            View::Calendar => 2,
         }
     }
 }
@@ -77,12 +84,14 @@ impl View {
 pub enum FilterTarget {
     Project(String),
     Context(String),
+    Status(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
     Priority,
     Due,
+    Status,
     File,
 }
 
@@ -91,6 +100,7 @@ impl Sort {
         match self {
             Sort::Priority => "priority",
             Sort::Due => "due",
+            Sort::Status => "status",
             Sort::File => "file",
         }
     }
@@ -108,6 +118,7 @@ impl FromStr for Sort {
         match s {
             "priority" => Ok(Sort::Priority),
             "due" => Ok(Sort::Due),
+            "status" => Ok(Sort::Status),
             "file" => Ok(Sort::File),
             _ => Err(()),
         }
@@ -125,16 +136,24 @@ pub enum GroupBy {
     None,
     Priority,
     Due,
+    Status,
 }
 
 impl GroupBy {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::None, Self::Priority, Self::Due];
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::None,
+        Self::Priority,
+        Self::Due,
+        Self::Status,
+    ];
 
     /// The grouping actually applied under `sort`.
     pub fn effective(self, sort: Sort) -> Self {
         match (self, sort) {
             (Self::Auto, Sort::Priority) => Self::Priority,
             (Self::Auto, Sort::Due) => Self::Due,
+            (Self::Auto, Sort::Status) => Self::Status,
             (Self::Auto, Sort::File) => Self::None,
             _ => self,
         }
@@ -146,6 +165,7 @@ impl GroupBy {
             Self::None => "none",
             Self::Priority => "priority",
             Self::Due => "due date",
+            Self::Status => "status",
         }
     }
 }
@@ -157,6 +177,7 @@ impl fmt::Display for GroupBy {
             Self::None => "none",
             Self::Priority => "priority",
             Self::Due => "due",
+            Self::Status => "status",
         })
     }
 }
@@ -169,6 +190,97 @@ impl FromStr for GroupBy {
             "none" => Ok(Self::None),
             "priority" => Ok(Self::Priority),
             "due" => Ok(Self::Due),
+            "status" => Ok(Self::Status),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Order of the projects and contexts listed in the filters sidebar and
+/// stepped through by the `fp` / `fc` pickers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FilterOrder {
+    /// Most open tasks first, ties alphabetical.
+    #[default]
+    Count,
+    /// Case-insensitive alphabetical.
+    Alpha,
+}
+
+impl fmt::Display for FilterOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Count => "count",
+            Self::Alpha => "alpha",
+        })
+    }
+}
+
+impl FromStr for FilterOrder {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "count" => Ok(Self::Count),
+            "alpha" => Ok(Self::Alpha),
+            _ => Err(()),
+        }
+    }
+}
+
+/// A section of the filters sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterSection {
+    Saved,
+    Projects,
+    Contexts,
+    Statuses,
+}
+
+impl FilterSection {
+    /// Sidebar order when the config doesn't set `filter_sections`.
+    pub const DEFAULT_ORDER: [Self; 4] =
+        [Self::Projects, Self::Contexts, Self::Statuses, Self::Saved];
+
+    /// Parse a comma-separated section list. Unknown and repeated names are
+    /// dropped; sections left out are appended in default order. A list
+    /// naming no known section yields an empty vec (unset).
+    pub fn parse_list(v: &str) -> Vec<Self> {
+        let mut out: Vec<Self> = Vec::with_capacity(Self::DEFAULT_ORDER.len());
+        for s in v.split(',').filter_map(|s| s.trim().parse::<Self>().ok()) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        if !out.is_empty() {
+            for s in Self::DEFAULT_ORDER {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+}
+
+impl fmt::Display for FilterSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Saved => "saved",
+            Self::Projects => "projects",
+            Self::Contexts => "contexts",
+            Self::Statuses => "statuses",
+        })
+    }
+}
+
+impl FromStr for FilterSection {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "saved" => Ok(Self::Saved),
+            "projects" => Ok(Self::Projects),
+            "contexts" => Ok(Self::Contexts),
+            "statuses" => Ok(Self::Statuses),
             _ => Err(()),
         }
     }
@@ -209,33 +321,53 @@ impl FromStr for Density {
     }
 }
 
+/// Active list filter. A task passes when it carries ANY of `projects`
+/// (if non-empty) and ANY of `contexts` (if non-empty), is due on `due`
+/// (if set), and matches `search`.
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
-    pub project: Option<String>,
-    pub context: Option<String>,
+    pub projects: Vec<String>,
+    pub contexts: Vec<String>,
+    /// Exact `status:` tag values; a task passes when its tag equals ANY of
+    /// them. Untagged tasks never match.
+    pub statuses: Vec<String>,
+    /// `YYYY-MM-DD` set by the `fd` picker; matches the date part of a
+    /// task's `due:`, so a timed `due:` counts for its day.
+    pub due: Option<String>,
     pub search: String,
 }
 
 impl Filter {
-    /// True when at least one of project / context / search is non-empty.
+    /// True when at least one of project / context / status / due / search
+    /// is set.
     pub fn has_any(&self) -> bool {
-        self.project.is_some() || self.context.is_some() || !self.search.is_empty()
+        !self.projects.is_empty()
+            || !self.contexts.is_empty()
+            || !self.statuses.is_empty()
+            || self.due.is_some()
+            || !self.search.is_empty()
     }
 
-    /// The active `+project` / `@context` tags as an add-prompt prefix, with
-    /// a trailing space; empty when neither is set. A task added under a
-    /// filter that doesn't carry its tags drops out of the view the moment it
-    /// saves. `search` contributes nothing — it is a needle, not a tag.
+    /// The active `+project` / `@context` / `status:` tags and `due:` date
+    /// as an add-prompt prefix, with a trailing space; empty when none is
+    /// set. A task added under a filter that doesn't carry its tags drops
+    /// out of the view the moment it saves. `status:` is single-valued, so
+    /// only the first selected status seeds. `search` contributes nothing —
+    /// it is a needle, not a tag.
     pub fn tag_seed(&self) -> String {
-        let project = self.project.as_deref().map(|p| format!("+{p} "));
-        let context = self.context.as_deref().map(|c| format!("@{c} "));
-        project.unwrap_or_default() + &context.unwrap_or_default()
+        let projects = self.projects.iter().map(|p| format!("+{p} "));
+        let contexts = self.contexts.iter().map(|c| format!("@{c} "));
+        let status = self.statuses.first().map(|s| format!("status:{s} "));
+        let due = self.due.iter().map(|d| format!("due:{d} "));
+        projects.chain(contexts).chain(status).chain(due).collect()
     }
 
     /// Drop every filter component back to its empty state.
     pub fn clear(&mut self) {
-        self.project = None;
-        self.context = None;
+        self.projects.clear();
+        self.contexts.clear();
+        self.statuses.clear();
+        self.due = None;
         self.search.clear();
     }
 }
@@ -265,20 +397,52 @@ mod tests {
     #[test]
     fn tag_seed_leads_with_project_then_context() {
         let filter = Filter {
-            project: Some("work".to_string()),
-            context: Some("home".to_string()),
-            search: String::new(),
+            projects: vec!["work".to_string()],
+            contexts: vec!["home".to_string()],
+            ..Filter::default()
         };
         // Trailing space: the seed is a prefix the body gets typed after.
         assert_eq!(filter.tag_seed(), "+work @home ");
     }
 
     #[test]
+    fn tag_seed_carries_the_status_filter() {
+        let filter = Filter {
+            projects: vec!["work".to_string()],
+            statuses: vec!["in_review".to_string(), "todo".to_string()],
+            due: Some("2026-05-06".to_string()),
+            ..Filter::default()
+        };
+        // `status:` is single-valued: only the first selected one seeds.
+        assert_eq!(filter.tag_seed(), "+work status:in_review due:2026-05-06 ");
+    }
+
+    #[test]
     fn tag_seed_covers_a_single_active_filter() {
         let filter = Filter {
-            context: Some("home".to_string()),
+            contexts: vec!["home".to_string()],
             ..Filter::default()
         };
         assert_eq!(filter.tag_seed(), "@home ");
+    }
+
+    #[test]
+    fn tag_seed_includes_every_selected_tag() {
+        let filter = Filter {
+            projects: vec!["work".to_string(), "home".to_string()],
+            contexts: vec!["phone".to_string(), "pc".to_string()],
+            ..Filter::default()
+        };
+        assert_eq!(filter.tag_seed(), "+work +home @phone @pc ");
+    }
+
+    #[test]
+    fn tag_seed_appends_due_date_after_tags() {
+        let filter = Filter {
+            projects: vec!["work".to_string()],
+            due: Some("2026-05-06".to_string()),
+            ..Filter::default()
+        };
+        assert_eq!(filter.tag_seed(), "+work due:2026-05-06 ");
     }
 }

@@ -1,14 +1,15 @@
-//! In-TUI capture server: a tiny HTTP endpoint exposing a mobile-friendly
-//! PWA on the local network. Bound lazily — the first time the user
-//! presses the share key the TUI calls [`start`], which binds a
-//! listener, spawns a background thread for the accept loop, and
-//! returns a [`ShareInfo`] for the QR overlay to render.
+//! Capture server: a tiny HTTP endpoint exposing a mobile-friendly PWA on
+//! the local network. The TUI binds it lazily — the first time the user
+//! presses the share key it calls [`start_with_config`], which binds a
+//! listener, spawns a background thread for the accept loop, and returns
+//! a [`ShareInfo`] for the QR overlay to render. `tuxedo serve` runs the
+//! same server headless (see [`daemon`]).
 //!
 //! Architecture: the server never touches `todo.txt` directly. Every
-//! captured task is appended to a sibling `inbox.txt`, where the
-//! running TUI drains it through the same natural-language pipeline
-//! used by the `n` add prompt. This keeps the server isolated — no
-//! shared in-process state between the HTTP threads and the TUI — and
+//! captured task is appended to a sibling `inbox.txt`, which the running
+//! TUI (or the headless server's drain loop) merges through the same
+//! natural-language pipeline used by the `n` add prompt. This keeps the
+//! HTTP threads isolated — no shared in-process state with the TUI — and
 //! every entry point (TUI, file drop, HTTP) lands on the exact same
 //! merge code.
 //!
@@ -23,9 +24,11 @@ use std::thread;
 use anyhow::{Context, Result, anyhow};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
+use crate::config::Config;
 use crate::inbox;
 
 pub mod assets;
+pub mod daemon;
 pub mod net;
 pub mod qr;
 
@@ -83,28 +86,45 @@ pub fn start(todo_path: PathBuf, token: String, port: u16) -> Result<ShareInfo> 
     })
 }
 
+/// Bind the capture server the way every entry point does: reuse the
+/// persisted `share_token` / `share_port` from config (generating a token
+/// on first use), and fall back to an OS-assigned port when the configured
+/// one is taken (another tuxedo instance on the same machine, say). Pair
+/// with [`persist`] so the next session reuses what was bound.
+pub fn start_with_config(todo_path: PathBuf) -> Result<ShareInfo> {
+    let cfg = Config::load();
+    let token = match cfg.share_token {
+        Some(t) => t,
+        None => net::generate_token().context("token")?,
+    };
+    let requested_port = cfg.share_port.unwrap_or(0);
+    match start(todo_path.clone(), token.clone(), requested_port) {
+        Err(_) if requested_port != 0 => start(todo_path, token, 0),
+        bound => bound,
+    }
+}
+
+/// Write the bound token + port back to config so phone bookmarks survive.
+/// Loads fresh first so prefs toggled since startup aren't clobbered.
+pub fn persist(info: &ShareInfo) -> std::io::Result<()> {
+    let mut cfg = Config::load();
+    cfg.share_token = Some(info.token.clone());
+    cfg.share_port = Some(info.port);
+    cfg.save()
+}
+
 fn handle(req: Request, todo_path: &Path, token: &str) -> Result<()> {
-    // Public assets first — these don't need the token because PWA
-    // installers (manifest discovery, favicon) fetch them from a
-    // separate origin context that doesn't carry our token through.
-    match (req.method(), req.url()) {
-        (Method::Get, "/manifest.webmanifest") => {
-            return respond(
-                req,
-                200,
-                "application/manifest+json; charset=utf-8",
-                assets::MANIFEST.as_bytes().to_vec(),
-            );
-        }
-        (Method::Get, "/icon.svg") => {
-            return respond(
-                req,
-                200,
-                "image/svg+xml; charset=utf-8",
-                assets::ICON_SVG.as_bytes().to_vec(),
-            );
-        }
-        _ => {}
+    // The icon is public: home-screen installers and favicon fetches may
+    // request it outside the token context. Everything else, including the
+    // manifest, lives under `/t/<token>/` so the manifest's relative
+    // `start_url`/`scope` resolve back to the tokenized page.
+    if *req.method() == Method::Get && req.url() == "/icon.svg" {
+        return respond(
+            req,
+            200,
+            "image/svg+xml; charset=utf-8",
+            assets::ICON_SVG.as_bytes().to_vec(),
+        );
     }
 
     let path = req.url().to_string();
@@ -113,17 +133,34 @@ fn handle(req: Request, todo_path: &Path, token: &str) -> Result<()> {
     };
 
     match (req.method().clone(), rest.as_str()) {
-        (Method::Get, "" | "/") => respond(
+        // Relative asset links (the manifest) only resolve under the
+        // trailing-slash form, so normalize `/t/<token>` to it.
+        (Method::Get, "") => redirect(req, &format!("{path}/")),
+        (Method::Get, "/") => respond(
             req,
             200,
             "text/html; charset=utf-8",
             assets::INDEX_HTML.as_bytes().to_vec(),
+        ),
+        (Method::Get, "/manifest.webmanifest") => respond(
+            req,
+            200,
+            "application/manifest+json; charset=utf-8",
+            assets::MANIFEST.as_bytes().to_vec(),
         ),
         (Method::Get, "/tasks") => {
             let body = build_tasks_view(todo_path)?;
             respond(req, 200, "text/plain; charset=utf-8", body.into_bytes())
         }
         (Method::Post, "/add") => handle_add(req, todo_path),
+        // Identity probe for `tuxedo serve stop|status` and the TUI: a
+        // pidfile is trusted only when its port answers with its pid.
+        (Method::Get, "/pid") => respond(
+            req,
+            200,
+            "text/plain; charset=utf-8",
+            std::process::id().to_string().into_bytes(),
+        ),
         _ => respond(req, 404, "text/plain; charset=utf-8", b"not found".to_vec()),
     }
 }
@@ -212,6 +249,13 @@ fn respond(req: Request, status: u16, content_type: &str, body: Vec<u8>) -> Resu
     req.respond(resp).context("writing response")
 }
 
+fn redirect(req: Request, location: &str) -> Result<()> {
+    let header = Header::from_bytes(&b"Location"[..], location.as_bytes())
+        .map_err(|_| anyhow!("invalid location header"))?;
+    req.respond(Response::empty(StatusCode(308)).with_header(header))
+        .context("writing response")
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -293,5 +337,65 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let resp = std::net::TcpStream::connect(("127.0.0.1", info.port));
         assert!(resp.is_ok(), "server should accept TCP connections");
+    }
+
+    /// Minimal HTTP/1.0 GET against the local server; returns the raw
+    /// response (status line, headers, body).
+    fn http_get(port: u16, path: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    fn start_test_server(name: &str) -> (u16, String) {
+        let dir = std::env::temp_dir().join(format!("tuxedo-serve-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let todo_path = dir.join("todo.txt");
+        std::fs::write(&todo_path, "").unwrap();
+        let token = net::generate_token().unwrap();
+        let info = start(todo_path, token.clone(), 0).unwrap();
+        (info.port, token)
+    }
+
+    #[test]
+    fn manifest_is_served_under_token_path_only() {
+        let (port, token) = start_test_server("manifest");
+        let resp = http_get(port, &format!("/t/{token}/manifest.webmanifest"));
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+        assert!(resp.contains("application/manifest+json"));
+        assert!(resp.contains("\"start_url\": \"./\""));
+
+        let wrong = "b".repeat(token.len());
+        let resp = http_get(port, &format!("/t/{wrong}/manifest.webmanifest"));
+        assert!(resp.starts_with("HTTP/1.0 404"), "{resp}");
+        // The old public route is gone: its `./` start_url resolved to `/`.
+        let resp = http_get(port, "/manifest.webmanifest");
+        assert!(resp.starts_with("HTTP/1.0 404"), "{resp}");
+        // The icon stays public for installers fetching it out of context.
+        let resp = http_get(port, "/icon.svg");
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+    }
+
+    #[test]
+    fn index_links_manifest_relatively() {
+        let (port, token) = start_test_server("index");
+        let resp = http_get(port, &format!("/t/{token}/"));
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+        assert!(resp.contains(r#"<link rel="manifest" href="manifest.webmanifest">"#));
+    }
+
+    #[test]
+    fn token_root_without_slash_redirects_to_slash() {
+        let (port, token) = start_test_server("redirect");
+        let resp = http_get(port, &format!("/t/{token}"));
+        assert!(resp.starts_with("HTTP/1.0 308"), "{resp}");
+        assert!(resp.contains(&format!("Location: /t/{token}/")), "{resp}");
     }
 }

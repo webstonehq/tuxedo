@@ -13,7 +13,7 @@ pub struct NoteTarget {
 
 pub fn notes_dir_from_config(configured: Option<&str>) -> PathBuf {
     if let Some(value) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        return expand_note_dir(value);
+        return expand_tilde(value);
     }
     if let Some(value) = std::env::var_os("NOTES_DIR") {
         return PathBuf::from(value);
@@ -66,7 +66,7 @@ pub fn note_template(task: &Task) -> String {
     if let Some(created) = &task.created_date {
         out.push_str(&format!("- Created: {created}\n"));
     }
-    if let Some(due) = &task.due {
+    if let Some(due) = task.due_display() {
         out.push_str(&format!("- Due: {due}\n"));
     }
     if !task.projects.is_empty() {
@@ -116,7 +116,8 @@ pub fn note_template(task: &Task) -> String {
     out
 }
 
-fn expand_note_dir(value: &str) -> PathBuf {
+/// Expand a leading `~` / `~/` to `$HOME`.
+pub fn expand_tilde(value: &str) -> PathBuf {
     if value == "~"
         && let Some(home) = std::env::var_os("HOME")
     {

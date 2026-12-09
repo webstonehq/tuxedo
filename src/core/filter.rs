@@ -132,6 +132,11 @@ pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNee
     {
         return false;
     }
+    if let Some(d) = &filter.due
+        && t.due.as_deref() != Some(d.as_str())
+    {
+        return false;
+    }
     if let Some(needle) = needle {
         if let Some((from, to)) = &needle.due_range {
             match t.due.as_deref() {

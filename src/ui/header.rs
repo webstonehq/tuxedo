@@ -8,7 +8,7 @@ use crate::app::Filter;
 use crate::theme::Theme;
 
 /// Build the human-readable filter chip shown in the header. Project,
-/// context, and search combine as AND'd filters, so every active one must
+/// context, due date, and search combine as AND'd filters, so every active one must
 /// appear in the label. `None` when no filter is active.
 pub fn filter_label(filter: &Filter) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
@@ -17,6 +17,9 @@ pub fn filter_label(filter: &Filter) -> Option<String> {
     }
     if let Some(c) = &filter.context {
         parts.push(format!("@{c}"));
+    }
+    if let Some(d) = &filter.due {
+        parts.push(format!("due:{d}"));
     }
     if !filter.search.is_empty() {
         parts.push(format!("/{}", filter.search));
@@ -87,6 +90,7 @@ mod tests {
             project: project.map(String::from),
             context: context.map(String::from),
             search: search.to_string(),
+            ..Filter::default()
         }
     }
 
@@ -124,6 +128,16 @@ mod tests {
         assert_eq!(
             filter_label(&filter(Some("shop"), Some("home"), "milk")),
             Some("+shop @home /milk".to_string())
+        );
+    }
+
+    #[test]
+    fn due_filter_shows_between_tags_and_search() {
+        let mut f = filter(Some("shop"), None, "milk");
+        f.due = Some("2026-05-06".into());
+        assert_eq!(
+            filter_label(&f),
+            Some("+shop due:2026-05-06 /milk".to_string())
         );
     }
 }

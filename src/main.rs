@@ -486,7 +486,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::PromptRenameContext
         | Mode::PromptSaveFilter
         | Mode::PromptGithub => handle_prompt(app, key),
-        Mode::PickProject | Mode::PickContext | Mode::PickSavedFilter => handle_pick(app, key),
+        Mode::PickProject | Mode::PickContext | Mode::PickDueDate | Mode::PickSavedFilter => {
+            handle_pick(app, key)
+        }
         Mode::PickTheme => handle_pick_theme(app, key),
         Mode::PickGrouping => handle_pick_grouping(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
@@ -1037,6 +1039,8 @@ fn handle_pick(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('j') | KeyCode::Down => app.pick_step(true),
         KeyCode::Char('k') | KeyCode::Up => app.pick_step(false),
+        KeyCode::Char('J') if app.mode == Mode::PickDueDate => app.pick_due_jump(true),
+        KeyCode::Char('K') if app.mode == Mode::PickDueDate => app.pick_due_jump(false),
         KeyCode::Char('r') => match app.mode {
             Mode::PickProject => app.begin_rename_project(),
             Mode::PickContext => app.begin_rename_context(),
@@ -1224,6 +1228,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::BeginPromptContext
             | Action::PickProject
             | Action::PickContext
+            | Action::PickDueDate
             | Action::PickSavedFilter
             | Action::SaveCurrentFilter
             | Action::CycleSort
@@ -1383,6 +1388,7 @@ fn apply_action(app: &mut App, action: Action) {
         Action::ArmF => app.chord.arm('f'),
         Action::PickProject => app.enter_pick_project(),
         Action::PickContext => app.enter_pick_context(),
+        Action::PickDueDate => app.enter_pick_due(),
         Action::PickSavedFilter => app.enter_pick_saved(),
         Action::SaveCurrentFilter => {
             if app.filter().search.is_empty() {
@@ -2479,6 +2485,24 @@ mod tests {
             app.draft_insert_char(c);
         }
         assert_eq!(app.draft.text(), "+work @home Buy milk");
+    }
+
+    #[test]
+    fn begin_add_seeds_due_date_from_due_picker() {
+        let mut app = build_app_with_due();
+        apply_action(&mut app, Action::PickDueDate);
+        assert_eq!(app.mode, Mode::PickDueDate);
+        app.pick_accept();
+        apply_action(&mut app, Action::BeginAdd);
+        assert_eq!(app.draft.text(), "due:2026-06-30 ");
+    }
+
+    #[test]
+    fn fd_chord_routes_to_pick_due_date_not_delete() {
+        let mut app = build_app();
+        assert_eq!(resolve(&mut app, key('f')), Some(Action::ArmF));
+        apply_action(&mut app, Action::ArmF);
+        assert_eq!(resolve(&mut app, key('d')), Some(Action::PickDueDate));
     }
 
     #[test]

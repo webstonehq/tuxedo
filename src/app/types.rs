@@ -33,6 +33,7 @@ pub enum Mode {
     PromptRenameContext, // text input → rename all context occurrences on current context in context list
     PickProject,         // j/k cycles through projects to filter by
     PickContext,         // j/k cycles through contexts to filter by
+    PickDueDate,         // j/k steps the due-date filter by day, J/K by populated date
     PickSavedFilter,     // j/k cycles through saved searches to apply
     PromptSaveFilter,    // text input → name the current search and save it
     CommandPalette,
@@ -213,29 +214,36 @@ impl FromStr for Density {
 pub struct Filter {
     pub project: Option<String>,
     pub context: Option<String>,
+    /// Exact `due:YYYY-MM-DD` match, set by the `fd` picker.
+    pub due: Option<String>,
     pub search: String,
 }
 
 impl Filter {
-    /// True when at least one of project / context / search is non-empty.
+    /// True when at least one of project / context / due / search is non-empty.
     pub fn has_any(&self) -> bool {
-        self.project.is_some() || self.context.is_some() || !self.search.is_empty()
+        self.project.is_some()
+            || self.context.is_some()
+            || self.due.is_some()
+            || !self.search.is_empty()
     }
 
-    /// The active `+project` / `@context` tags as an add-prompt prefix, with
-    /// a trailing space; empty when neither is set. A task added under a
+    /// The active `+project` / `@context` tags and `due:` date as an add-prompt
+    /// prefix, with a trailing space; empty when none is set. A task added under a
     /// filter that doesn't carry its tags drops out of the view the moment it
     /// saves. `search` contributes nothing — it is a needle, not a tag.
     pub fn tag_seed(&self) -> String {
         let project = self.project.as_deref().map(|p| format!("+{p} "));
         let context = self.context.as_deref().map(|c| format!("@{c} "));
-        project.unwrap_or_default() + &context.unwrap_or_default()
+        let due = self.due.as_deref().map(|d| format!("due:{d} "));
+        project.unwrap_or_default() + &context.unwrap_or_default() + &due.unwrap_or_default()
     }
 
     /// Drop every filter component back to its empty state.
     pub fn clear(&mut self) {
         self.project = None;
         self.context = None;
+        self.due = None;
         self.search.clear();
     }
 }
@@ -267,7 +275,7 @@ mod tests {
         let filter = Filter {
             project: Some("work".to_string()),
             context: Some("home".to_string()),
-            search: String::new(),
+            ..Filter::default()
         };
         // Trailing space: the seed is a prefix the body gets typed after.
         assert_eq!(filter.tag_seed(), "+work @home ");
@@ -280,5 +288,15 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(filter.tag_seed(), "@home ");
+    }
+
+    #[test]
+    fn tag_seed_appends_due_date_after_tags() {
+        let filter = Filter {
+            project: Some("work".to_string()),
+            due: Some("2026-05-06".to_string()),
+            ..Filter::default()
+        };
+        assert_eq!(filter.tag_seed(), "+work due:2026-05-06 ");
     }
 }

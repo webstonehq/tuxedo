@@ -176,8 +176,8 @@ fn view(app: &App) -> Section {
         vec![
             (keys(app, &[BeginSearch]), "fuzzy search".into()),
             (
-                keys(app, &[PickProject, PickContext]),
-                "filter project/context".into(),
+                keys(app, &[PickProject, PickContext, PickDueDate]),
+                "filter proj/ctx/due".into(),
             ),
             (
                 keys(app, &[PickSavedFilter, SaveCurrentFilter]),

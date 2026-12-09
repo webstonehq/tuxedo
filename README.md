@@ -328,9 +328,10 @@ begin_prompt_project = "+"
 
 # Filtering, sort, view
 begin_search        = "/"
-arm_f               = "f"        # leader for the fp / fc / ff / fs / fg chords
+arm_f               = "f"        # leader for the fp / fc / fd / ff / fs / fg chords
 pick_project        = "fp"
 pick_context        = "fc"
+pick_due_date       = "fd"
 pick_saved_filter   = "ff"
 save_current_filter = "fs"
 cycle_sort          = "S"
@@ -464,6 +465,7 @@ The modal keys below apply in Normal mode:
 | `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
 | `fp` | filter by project (`j` / `k` cycles, `Esc` clears) |
 | `fc` | filter by context (`j` / `k` cycles, `Esc` clears) |
+| `fd` | filter by due date, starting at the cursor task's due date or today (`j` / `k` ±1 day, `J` / `K` next / previous date with tasks, `Esc` clears); `n` seeds `due:` in the new task |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
 | `S` | cycle sort: priority → due → file order |
@@ -515,8 +517,8 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | `Ctrl-O` | open the current task's link in your browser (see [Links](#links)) |
 | `q` | quit |
 
-Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`, `fg`,
-`za`) show a `g…` / `d…` / `y…` / `f…` / `z…` indicator in the status-bar mode
+Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `fd`, `ff`, `fs`,
+`fg`, `za`) show a `g…` / `d…` / `y…` / `f…` / `z…` indicator in the status-bar mode
 chip while the leader is armed; the window is 600 ms.
 
 Copy uses the OSC 52 terminal escape, so it works locally and over SSH on

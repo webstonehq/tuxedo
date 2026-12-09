@@ -35,6 +35,8 @@ pub enum Action {
     ArmF,
     PickProject,
     PickContext,
+    /// `fd` — open the due-date picker.
+    PickDueDate,
     /// `ff` — open the saved-search cycle picker.
     PickSavedFilter,
     /// `fs` — name the active `/`-search and persist it.
@@ -112,6 +114,7 @@ impl Action {
             "arm_f" => Some(Self::ArmF),
             "pick_project" => Some(Self::PickProject),
             "pick_context" => Some(Self::PickContext),
+            "pick_due_date" => Some(Self::PickDueDate),
             "pick_saved_filter" => Some(Self::PickSavedFilter),
             "save_current_filter" => Some(Self::SaveCurrentFilter),
             "cycle_sort" => Some(Self::CycleSort),

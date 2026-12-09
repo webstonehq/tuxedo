@@ -1,6 +1,8 @@
 use super::App;
-use super::types::Mode;
+use super::types::{Filter, Mode};
+use super::visibility::blocked_flags;
 use crate::core::filter::unique_values;
+use chrono::NaiveDate;
 
 impl App {
     /// Enter project-picker mode. Seeds the filter from the cursor task's
@@ -44,6 +46,65 @@ impl App {
         self.mode = Mode::PickContext;
         self.recompute_visible();
         self.flash_pick_context();
+    }
+
+    /// Enter due-date picker mode (`fd`). Seeds from the cursor task's due
+    /// date, else the active due filter, else today. Inside the picker `j`/`k`
+    /// step one calendar day and `J`/`K` jump to the nearest date that
+    /// would show tasks under the other active filters.
+    pub fn enter_pick_due(&mut self) {
+        let seed = self
+            .cur_abs()
+            .and_then(|i| self.store.tasks()[i].due.clone())
+            .filter(|d| parse_iso(d).is_some())
+            .or_else(|| self.filter.due.clone())
+            .unwrap_or_else(|| self.store.today().to_string());
+        self.set_due_filter(seed);
+        self.mode = Mode::PickDueDate;
+    }
+
+    /// `J`/`K` in the due picker: move to the next (or previous) date carrying
+    /// tasks that pass every other filter. Stays put, with a flash, when no
+    /// such date exists in that direction.
+    pub fn pick_due_jump(&mut self, forward: bool) {
+        let Some(cur) = self.filter.due.clone() else {
+            return;
+        };
+        let others = Filter {
+            due: None,
+            ..self.filter.clone()
+        };
+        let blocked = blocked_flags(self.store.tasks());
+        let tasks = self.store.tasks();
+        let target = self
+            .list_matches(&others, &blocked)
+            .into_iter()
+            .filter_map(|i| tasks[i].due.as_deref())
+            .filter(|d| parse_iso(d).is_some())
+            .filter(|d| {
+                if forward {
+                    *d > cur.as_str()
+                } else {
+                    *d < cur.as_str()
+                }
+            })
+            .reduce(|a, b| if (b < a) == forward { b } else { a })
+            .map(str::to_string);
+        match target {
+            Some(d) => self.set_due_filter(d),
+            None => self.flash(if forward {
+                "no later due dates"
+            } else {
+                "no earlier due dates"
+            }),
+        }
+    }
+
+    fn set_due_filter(&mut self, date: String) {
+        self.flash(format!("due:{date}"));
+        self.filter.due = Some(date);
+        self.cursor = 0;
+        self.recompute_visible();
     }
 
     pub fn begin_rename_context(&mut self) {
@@ -104,6 +165,7 @@ impl App {
         match self.mode {
             Mode::PickProject => self.filter.project = None,
             Mode::PickContext => self.filter.context = None,
+            Mode::PickDueDate => self.filter.due = None,
             Mode::PickSavedFilter => {
                 self.filter.search = self.saved_pick_restore.take().unwrap_or_default();
             }
@@ -136,6 +198,19 @@ impl App {
                 self.cursor = 0;
                 self.recompute_visible();
                 self.flash_pick_context();
+            }
+            Mode::PickDueDate => {
+                let Some(date) = self.filter.due.as_deref().and_then(parse_iso) else {
+                    return;
+                };
+                let next = if forward {
+                    date.succ_opt()
+                } else {
+                    date.pred_opt()
+                };
+                if let Some(next) = next {
+                    self.set_due_filter(next.format("%Y-%m-%d").to_string());
+                }
             }
             Mode::PickSavedFilter => {
                 let len = self.saved_filters.len();
@@ -192,6 +267,10 @@ fn step(all: &[String], current: Option<&str>, forward: bool) -> String {
         Some(i) => (i + len - 1) % len,
     };
     all[next].clone()
+}
+
+fn parse_iso(s: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
 fn position_of(all: &[String], needle: &str) -> usize {
@@ -358,5 +437,102 @@ mod tests {
         // Backward from finance → health
         app.pick_step(false);
         assert_eq!(app.filter.project.as_deref(), Some("health"));
+    }
+
+    const DUE_RAW: &str = "a +work due:2026-04-28\nb +home due:2026-04-30\nc +work due:2026-05-03\nd +work @phone due:2026-05-03\ne +work due:2026-05-20\nno date +work\n";
+
+    fn due_app() -> crate::app::App {
+        let mut app = build_app(DUE_RAW);
+        app.prefs.sort = crate::app::Sort::File;
+        app.recompute_visible();
+        app
+    }
+
+    fn visible_bodies(app: &crate::app::App) -> Vec<String> {
+        app.visible_indices()
+            .iter()
+            .map(|&i| app.tasks()[i].raw.clone())
+            .collect()
+    }
+
+    #[test]
+    fn pick_due_seeds_from_cursor_task_else_today() {
+        let mut app = due_app();
+        app.cursor = 1; // b, due 2026-04-30
+        app.enter_pick_due();
+        assert_eq!(app.mode, Mode::PickDueDate);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-04-30"));
+        assert_eq!(visible_bodies(&app), vec!["b +home due:2026-04-30"]);
+
+        let mut app = due_app();
+        app.cursor = 5; // "no date"
+        app.enter_pick_due();
+        assert_eq!(app.filter.due.as_deref(), Some("2026-05-06"));
+        assert!(app.visible_indices().is_empty());
+    }
+
+    #[test]
+    fn pick_due_step_crosses_month_boundaries() {
+        let mut app = due_app();
+        app.cursor = 1; // 2026-04-30
+        app.enter_pick_due();
+        app.pick_step(true);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-05-01"));
+        app.pick_step(false);
+        app.pick_step(false);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-04-29"));
+    }
+
+    #[test]
+    fn pick_due_jump_skips_days_without_visible_tasks() {
+        let mut app = due_app();
+        app.cursor = 1; // 2026-04-30
+        app.enter_pick_due();
+        app.pick_due_jump(true);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-05-03"));
+        assert_eq!(app.visible_indices().len(), 2);
+        app.pick_due_jump(true);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-05-20"));
+        // Nothing later: stays put.
+        app.pick_due_jump(true);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-05-20"));
+        app.pick_due_jump(false);
+        app.pick_due_jump(false);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-04-30"));
+    }
+
+    #[test]
+    fn pick_due_jump_honors_other_filters() {
+        let mut app = due_app();
+        app.filter.project = Some("work".into());
+        app.cursor = 0; // a, 2026-04-28 (first +work row)
+        app.enter_pick_due();
+        assert_eq!(app.filter.due.as_deref(), Some("2026-04-28"));
+        // 2026-04-30 only has a +home task, so the jump skips it.
+        app.pick_due_jump(true);
+        assert_eq!(app.filter.due.as_deref(), Some("2026-05-03"));
+        app.filter.context = Some("phone".into());
+        app.recompute_visible();
+        assert_eq!(
+            visible_bodies(&app),
+            vec!["d +work @phone due:2026-05-03"],
+            "due, project, and context filters combine"
+        );
+    }
+
+    #[test]
+    fn pick_due_cancel_clears_only_due_and_accept_keeps_it() {
+        let mut app = due_app();
+        app.filter.project = Some("work".into());
+        app.enter_pick_due();
+        app.pick_cancel();
+        assert!(app.filter.due.is_none());
+        assert_eq!(app.filter.project.as_deref(), Some("work"));
+        assert_eq!(app.mode, Mode::Normal);
+
+        app.enter_pick_due();
+        app.pick_accept();
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.filter.due.is_some());
     }
 }

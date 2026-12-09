@@ -422,7 +422,7 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
 pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let (sigil, label) = match app.mode {
-        Mode::PromptProject => ("+", " ADD PROJECT "),
+        Mode::PromptProject => ("+", " TOGGLE PROJECT "),
         Mode::PromptContext => ("@", " TOGGLE CONTEXT "),
         Mode::PromptSaveFilter => ("✦", " SAVE FILTER AS "),
         Mode::PromptRenameProject => ("✦", " RENAME PROJECT "),

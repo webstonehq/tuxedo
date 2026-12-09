@@ -258,16 +258,20 @@ impl App {
         }
     }
 
-    pub fn add_project_to_current(&mut self, name: &str) {
+    pub fn toggle_project_on_current(&mut self, name: &str) {
         let Some(abs) = self.cur_abs() else {
             return;
         };
-        match self.store.add_project(abs, name) {
+        match self.store.toggle_project(abs, name) {
             TagOutcome::Added { abs, name } => {
                 self.flash(format!("+{name}"));
                 self.after_mutation(abs);
             }
-            TagOutcome::Removed { .. } | TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
+            TagOutcome::Removed { abs, name } => {
+                self.flash(format!("removed +{name}"));
+                self.after_mutation(abs);
+            }
+            TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
             TagOutcome::InvalidName => self.flash("invalid project name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
@@ -554,20 +558,34 @@ mod tests {
     }
 
     #[test]
-    fn add_project_rejects_whitespace_in_name() {
+    fn toggle_project_rejects_whitespace_in_name() {
         let mut app = build_app("a +health\n");
-        app.add_project_to_current("two words");
+        app.toggle_project_on_current("two words");
         assert_eq!(app.tasks()[0].projects, vec!["health"]);
         assert_eq!(app.tasks()[0].raw, "a +health");
         assert_eq!(app.flash_active(), Some("invalid project name"));
     }
 
     #[test]
-    fn add_project_accepts_dashes_underscores_unicode() {
+    fn toggle_project_removes_existing_project() {
+        let mut app = build_app("a +health +work\n");
+        app.toggle_project_on_current("health");
+        assert_eq!(app.tasks()[0].projects, vec!["work"]);
+        assert_eq!(app.tasks()[0].raw, "a +work");
+        assert_eq!(app.flash_active(), Some("removed +health"));
+        let disk = std::fs::read_to_string(&app.file_path).expect("read todo file");
+        assert_eq!(disk, "a +work\n");
+        app.toggle_project_on_current("health");
+        assert_eq!(app.tasks()[0].projects, vec!["work", "health"]);
+        assert_eq!(app.flash_active(), Some("+health"));
+    }
+
+    #[test]
+    fn toggle_project_accepts_dashes_underscores_unicode() {
         let mut app = build_app("a\n");
-        app.add_project_to_current("life-admin_2026");
+        app.toggle_project_on_current("life-admin_2026");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026"]);
-        app.add_project_to_current("café");
+        app.toggle_project_on_current("café");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026", "café"]);
     }
 

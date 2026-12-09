@@ -1160,7 +1160,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
             app.draft_clear();
             app.mode = Mode::Normal;
             match prev_mode {
-                Mode::PromptProject => app.add_project_to_current(&value),
+                Mode::PromptProject => app.toggle_project_on_current(&value),
                 Mode::PromptContext => app.toggle_context_on_current(&value),
                 Mode::PromptSaveFilter => app.save_current_filter_as(&value),
                 Mode::PromptRenameProject => app.rename_current_project_as(&value),

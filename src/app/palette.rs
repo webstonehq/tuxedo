@@ -49,7 +49,7 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::MoveTaskUp,
     },
     PaletteEntry {
-        label: "add project to current task",
+        label: "add or remove project on current task",
         action: Action::BeginPromptProject,
     },
     PaletteEntry {

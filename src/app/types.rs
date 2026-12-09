@@ -33,6 +33,8 @@ pub enum Mode {
     PromptRenameContext, // text input → rename all context occurrences on current context in context list
     PickProject,         // j/k cycles through projects to filter by
     PickContext,         // j/k cycles through contexts to filter by
+    PickStatus,          // j/k cycles through statuses to filter by
+    PromptStatus,        // text input → set the `status:` tag on current task
     PickSavedFilter,     // j/k cycles through saved searches to apply
     PromptSaveFilter,    // text input → name the current search and save it
     CommandPalette,
@@ -83,6 +85,7 @@ pub enum FilterTarget {
 pub enum Sort {
     Priority,
     Due,
+    Status,
     File,
 }
 
@@ -91,6 +94,7 @@ impl Sort {
         match self {
             Sort::Priority => "priority",
             Sort::Due => "due",
+            Sort::Status => "status",
             Sort::File => "file",
         }
     }
@@ -108,6 +112,7 @@ impl FromStr for Sort {
         match s {
             "priority" => Ok(Sort::Priority),
             "due" => Ok(Sort::Due),
+            "status" => Ok(Sort::Status),
             "file" => Ok(Sort::File),
             _ => Err(()),
         }
@@ -125,16 +130,24 @@ pub enum GroupBy {
     None,
     Priority,
     Due,
+    Status,
 }
 
 impl GroupBy {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::None, Self::Priority, Self::Due];
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::None,
+        Self::Priority,
+        Self::Due,
+        Self::Status,
+    ];
 
     /// The grouping actually applied under `sort`.
     pub fn effective(self, sort: Sort) -> Self {
         match (self, sort) {
             (Self::Auto, Sort::Priority) => Self::Priority,
             (Self::Auto, Sort::Due) => Self::Due,
+            (Self::Auto, Sort::Status) => Self::Status,
             (Self::Auto, Sort::File) => Self::None,
             _ => self,
         }
@@ -146,6 +159,7 @@ impl GroupBy {
             Self::None => "none",
             Self::Priority => "priority",
             Self::Due => "due date",
+            Self::Status => "status",
         }
     }
 }
@@ -157,6 +171,7 @@ impl fmt::Display for GroupBy {
             Self::None => "none",
             Self::Priority => "priority",
             Self::Due => "due",
+            Self::Status => "status",
         })
     }
 }
@@ -169,6 +184,7 @@ impl FromStr for GroupBy {
             "none" => Ok(Self::None),
             "priority" => Ok(Self::Priority),
             "due" => Ok(Self::Due),
+            "status" => Ok(Self::Status),
             _ => Err(()),
         }
     }
@@ -213,29 +229,37 @@ impl FromStr for Density {
 pub struct Filter {
     pub project: Option<String>,
     pub context: Option<String>,
+    /// Exact `status:` tag value; untagged tasks never match.
+    pub status: Option<String>,
     pub search: String,
 }
 
 impl Filter {
-    /// True when at least one of project / context / search is non-empty.
+    /// True when at least one of project / context / status / search is
+    /// non-empty.
     pub fn has_any(&self) -> bool {
-        self.project.is_some() || self.context.is_some() || !self.search.is_empty()
+        self.project.is_some()
+            || self.context.is_some()
+            || self.status.is_some()
+            || !self.search.is_empty()
     }
 
-    /// The active `+project` / `@context` tags as an add-prompt prefix, with
-    /// a trailing space; empty when neither is set. A task added under a
+    /// The active `+project` / `@context` / `status:` tags as an add-prompt
+    /// prefix, with a trailing space; empty when none is set. A task added under a
     /// filter that doesn't carry its tags drops out of the view the moment it
     /// saves. `search` contributes nothing — it is a needle, not a tag.
     pub fn tag_seed(&self) -> String {
         let project = self.project.as_deref().map(|p| format!("+{p} "));
         let context = self.context.as_deref().map(|c| format!("@{c} "));
-        project.unwrap_or_default() + &context.unwrap_or_default()
+        let status = self.status.as_deref().map(|s| format!("status:{s} "));
+        project.unwrap_or_default() + &context.unwrap_or_default() + &status.unwrap_or_default()
     }
 
     /// Drop every filter component back to its empty state.
     pub fn clear(&mut self) {
         self.project = None;
         self.context = None;
+        self.status = None;
         self.search.clear();
     }
 }
@@ -267,10 +291,21 @@ mod tests {
         let filter = Filter {
             project: Some("work".to_string()),
             context: Some("home".to_string()),
+            status: None,
             search: String::new(),
         };
         // Trailing space: the seed is a prefix the body gets typed after.
         assert_eq!(filter.tag_seed(), "+work @home ");
+    }
+
+    #[test]
+    fn tag_seed_carries_the_status_filter() {
+        let filter = Filter {
+            project: Some("work".to_string()),
+            status: Some("in_review".to_string()),
+            ..Filter::default()
+        };
+        assert_eq!(filter.tag_seed(), "+work status:in_review ");
     }
 
     #[test]

@@ -18,6 +18,9 @@ pub fn filter_label(filter: &Filter) -> Option<String> {
     if let Some(c) = &filter.context {
         parts.push(format!("@{c}"));
     }
+    if let Some(s) = &filter.status {
+        parts.push(format!("status:{s}"));
+    }
     if !filter.search.is_empty() {
         parts.push(format!("/{}", filter.search));
     }
@@ -86,6 +89,7 @@ mod tests {
         Filter {
             project: project.map(String::from),
             context: context.map(String::from),
+            status: None,
             search: search.to_string(),
         }
     }

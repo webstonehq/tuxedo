@@ -11,7 +11,8 @@ impl App {
             return;
         }
         let indices: Vec<usize> = self.selection.iter().collect();
-        match self.store.complete_many(&indices) {
+        let done_status = self.prefs.done_status.as_deref();
+        match self.store.complete_many(&indices, done_status) {
             BulkCompleteOutcome::Done { completed, spawned } => {
                 self.selection.clear();
                 self.mode = Mode::Normal;

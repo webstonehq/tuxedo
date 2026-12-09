@@ -46,6 +46,14 @@ pub enum Action {
     ToggleGroup,
     BeginPromptProject,
     BeginPromptContext,
+    /// `>` — move the current task to the next board column.
+    StatusNext,
+    /// `<` — move the current task to the previous board column.
+    StatusPrev,
+    /// `m` — prompt for the current task's `status:` value.
+    BeginPromptStatus,
+    /// `fm` — filter by status (j/k cycle).
+    PickStatus,
     ToggleLeftPane,
     ToggleRightPane,
     CycleTheme,
@@ -112,6 +120,10 @@ impl Action {
             "arm_f" => Some(Self::ArmF),
             "pick_project" => Some(Self::PickProject),
             "pick_context" => Some(Self::PickContext),
+            "pick_status" => Some(Self::PickStatus),
+            "status_next" => Some(Self::StatusNext),
+            "status_prev" => Some(Self::StatusPrev),
+            "begin_prompt_status" | "prompt_status" => Some(Self::BeginPromptStatus),
             "pick_saved_filter" => Some(Self::PickSavedFilter),
             "save_current_filter" => Some(Self::SaveCurrentFilter),
             "cycle_sort" => Some(Self::CycleSort),

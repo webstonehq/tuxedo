@@ -15,6 +15,9 @@ pub enum GroupKey {
     /// `Some('A'..='Z')` for a graded priority, `None` for unprioritized.
     ListPriority(Option<char>),
     ListDue(ListDueBucket),
+    /// Board column (`status:` tag, else `default_status`); `None` is the
+    /// trailing NO STATUS group. Column order comes from `Prefs.statuses`.
+    ListStatus(Option<String>),
     /// Completed tasks (shown with `H`) in a grouped list, kept at the bottom.
     Done,
 }
@@ -28,6 +31,9 @@ impl GroupKey {
             GroupKey::ListPriority(Some(c)) => (0, u32::from(*c)),
             GroupKey::ListPriority(None) => (1, 0),
             GroupKey::ListDue(bucket) => (0, *bucket as u32),
+            // Columns order among themselves via `Statuses::rank_of`.
+            GroupKey::ListStatus(Some(_)) => (0, 0),
+            GroupKey::ListStatus(None) => (1, 0),
             GroupKey::Done => (2, 0),
             GroupKey::None | GroupKey::ArchiveDate(_) => (0, 0),
         }
@@ -106,7 +112,8 @@ impl App {
             })
             .collect();
 
-        filter::sort_by_prefs(&mut idxs, tasks, self.prefs.sort);
+        let statuses = &self.prefs.statuses;
+        filter::sort_by_prefs(&mut idxs, tasks, self.prefs.sort, statuses);
 
         let grouping = self.prefs.group_by.effective(self.prefs.sort);
         if grouping != self.collapsed_under {
@@ -119,12 +126,20 @@ impl App {
             _ if tasks[i].done => GroupKey::Done,
             GroupBy::Priority => GroupKey::ListPriority(tasks[i].priority),
             GroupBy::Due => GroupKey::ListDue(filter::due_bucket(&tasks[i], today, week_start)),
+            GroupBy::Status => GroupKey::ListStatus(statuses.of(&tasks[i]).map(String::from)),
         };
         let mut keyed: Vec<(usize, GroupKey)> = idxs.iter().map(|&i| (i, key(i))).collect();
         if grouping != GroupBy::None {
             // Stable: the sort's order (and its ties) survives inside each
             // group, which matters when grouping differs from the sort.
-            keyed.sort_by_key(|(_, g)| g.rank());
+            keyed.sort_by(|(_, a), (_, b)| {
+                a.rank().cmp(&b.rank()).then_with(|| match (a, b) {
+                    (GroupKey::ListStatus(x), GroupKey::ListStatus(y)) => statuses
+                        .rank_of(x.as_deref())
+                        .cmp(&statuses.rank_of(y.as_deref())),
+                    _ => std::cmp::Ordering::Equal,
+                })
+            });
         }
         let (idxs, groups): (Vec<usize>, Vec<GroupKey>) = keyed.into_iter().unzip();
 
@@ -436,6 +451,23 @@ mod tests {
         assert_eq!(groups[3], GroupKey::ListDue(ListDueBucket::NextWeek));
         assert_eq!(groups[4], GroupKey::ListDue(ListDueBucket::Later));
         assert_eq!(groups[5], GroupKey::ListDue(ListDueBucket::NoDue));
+    }
+
+    #[test]
+    fn list_groups_follow_board_columns_under_sort_status() {
+        let mut app = build_app("none\nq status:qa\nd status:done\nt status:todo\n");
+        app.prefs.sort = Sort::Status;
+        app.recompute_visible();
+        let col = |s: &str| GroupKey::ListStatus(Some(s.to_string()));
+        assert_eq!(
+            app.visible_groups(),
+            [
+                col("todo"),
+                col("done"),
+                col("qa"),
+                GroupKey::ListStatus(None)
+            ]
+        );
     }
 
     #[test]

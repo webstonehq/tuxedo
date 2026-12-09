@@ -428,6 +428,7 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptRenameProject => ("✦", " RENAME PROJECT "),
         Mode::PromptRenameContext => ("✦", " RENAME CONTEXT "),
         Mode::PromptGithub => ("#", " ADD GITHUB ISSUE "),
+        Mode::PromptStatus => ("status:", " SET STATUS "),
         _ => return,
     };
     let block = Block::default()
@@ -455,10 +456,10 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             sigil,
             Style::default()
-                .fg(if sigil == "+" {
-                    theme.project
-                } else {
-                    theme.context
+                .fg(match sigil {
+                    "+" => theme.project,
+                    "status:" => theme.accent,
+                    _ => theme.context,
                 })
                 .add_modifier(Modifier::BOLD),
         ),
@@ -511,14 +512,17 @@ pub fn render_autocomplete(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
         Some(t) => t.kind,
         None => return,
     };
-    let (sigil, sigil_color) = match kind {
-        TokenKind::Project => ('+', theme.project),
-        TokenKind::Context => ('@', theme.context),
+    let sigil = kind.sigil();
+    let sigil_color = match kind {
+        TokenKind::Project => theme.project,
+        TokenKind::Context => theme.context,
+        TokenKind::Status => theme.accent,
     };
 
     let longest = matches.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-    // +3 = leading space, sigil, trailing space.
-    let popup_w: u16 = (((longest as u16).saturating_add(3)).max(16)).min(dlg.width.max(16));
+    // Leading space, sigil, trailing space.
+    let chrome = 2 + sigil.chars().count() as u16;
+    let popup_w: u16 = (((longest as u16).saturating_add(chrome)).max(16)).min(dlg.width.max(16));
     let popup_h: u16 = matches.len() as u16;
 
     // Anchor below the dialog, aligned to the input prefix ("  › " = 4 cols).

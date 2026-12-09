@@ -176,8 +176,12 @@ fn view(app: &App) -> Section {
         vec![
             (keys(app, &[BeginSearch]), "fuzzy search".into()),
             (
-                keys(app, &[PickProject, PickContext]),
-                "filter project/context".into(),
+                keys(app, &[PickProject, PickContext, PickStatus]),
+                "filter proj/ctx/status".into(),
+            ),
+            (
+                keys(app, &[StatusNext, StatusPrev, BeginPromptStatus]),
+                "status next/prev/set".into(),
             ),
             (
                 keys(app, &[PickSavedFilter, SaveCurrentFilter]),

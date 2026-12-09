@@ -13,12 +13,12 @@ expression: buffer_to_text(&buf)
    +personal         1      5   (B) Draft hiring rubric for senior RAW                              
    +travel           1     (2)  PRIORITY C  ──────────────────────                                  
                             6   (C) Pay quarterly estimated taxes  (A) 2026-05-01 Finish Q2 board   
- CONTEXTS                   7   (C) Order new running shoes +healt deck +work @laptop               
-   @errands          4     (┌ tuxedo · group by ───────────────────────┐026-05-06                   
-   @home             4      │   follow sort  (current)                 │                            
-   @laptop           4      │ ▶ none                                   │                            
-   @phone            3     1│   priority                               │                            
-                           1│   due date                               │                            
+ CONTEXTS                   ┌ tuxedo · group by ───────────────────────┐+work @laptop               
+   @errands          4     (│   follow sort  (current)                 │026-05-06                   
+   @home             4      │ ▶ none                                   │                            
+   @laptop           4      │   priority                               │                            
+   @phone            3     1│   due date                               │                            
+                           1│   status                                 │                            
                            1│                                          │                            
                            1│  j/k choose · Enter apply · Esc cancel   │                            
                            1└──────────────────────────────────────────┘                            

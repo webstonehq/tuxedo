@@ -46,6 +46,38 @@ impl App {
         self.flash_pick_context();
     }
 
+    /// `fm`: filter by a literal `status:` value. Seeds from the cursor
+    /// task's tag, then the active status filter, then the first column.
+    pub fn enter_pick_status(&mut self) {
+        let all = self.status_values();
+        if all.is_empty() {
+            self.flash("no statuses");
+            return;
+        }
+        let seed = self
+            .cur_abs()
+            .and_then(|i| self.store.tasks()[i].status.clone())
+            .filter(|s| all.contains(s))
+            .or_else(|| self.filter.status.clone())
+            .filter(|s| all.contains(s))
+            .unwrap_or_else(|| all[0].clone());
+        self.filter.status = Some(seed);
+        self.cursor = 0;
+        self.mode = Mode::PickStatus;
+        self.recompute_visible();
+        self.flash_pick_status();
+    }
+
+    /// Status values the `fm` picker cycles through, in board order.
+    fn status_values(&self) -> Vec<String> {
+        self.prefs
+            .statuses
+            .counts(self.store.tasks())
+            .into_iter()
+            .map(|(s, _)| s.to_string())
+            .collect()
+    }
+
     pub fn begin_rename_context(&mut self) {
         let Some(name) = self.filter.context.clone() else {
             return;
@@ -104,6 +136,7 @@ impl App {
         match self.mode {
             Mode::PickProject => self.filter.project = None,
             Mode::PickContext => self.filter.context = None,
+            Mode::PickStatus => self.filter.status = None,
             Mode::PickSavedFilter => {
                 self.filter.search = self.saved_pick_restore.take().unwrap_or_default();
             }
@@ -137,6 +170,16 @@ impl App {
                 self.recompute_visible();
                 self.flash_pick_context();
             }
+            Mode::PickStatus => {
+                let all = self.status_values();
+                if all.is_empty() {
+                    return;
+                }
+                self.filter.status = Some(step(&all, self.filter.status.as_deref(), forward));
+                self.cursor = 0;
+                self.recompute_visible();
+                self.flash_pick_status();
+            }
             Mode::PickSavedFilter => {
                 let len = self.saved_filters.len();
                 if len == 0 {
@@ -169,6 +212,14 @@ impl App {
         if let Some(cur) = self.filter.context.clone() {
             let pos = position_of(&all, &cur);
             self.flash(format!("@{}  ({}/{})", cur, pos + 1, all.len()));
+        }
+    }
+
+    fn flash_pick_status(&mut self) {
+        let all = self.status_values();
+        if let Some(cur) = self.filter.status.clone() {
+            let pos = position_of(&all, &cur);
+            self.flash(format!("status:{}  ({}/{})", cur, pos + 1, all.len()));
         }
     }
 
@@ -226,6 +277,19 @@ mod tests {
         assert_eq!(step(&all, Some("finance"), false), "work".to_string());
         assert_eq!(step(&all, Some("work"), false), "health".to_string());
         assert_eq!(step(&all, Some("health"), false), "finance".to_string());
+    }
+
+    #[test]
+    fn pick_status_seeds_from_cursor_and_cycles_in_board_order() {
+        let mut app = build_app("(A) a status:in_review\nb status:todo\nc\n");
+        app.enter_pick_status();
+        assert_eq!(app.mode, Mode::PickStatus);
+        assert_eq!(app.filter.status.as_deref(), Some("in_review"));
+        assert_eq!(app.visible_indices(), [0]);
+        app.pick_step(true);
+        assert_eq!(app.filter.status.as_deref(), Some("todo"));
+        app.pick_cancel();
+        assert_eq!(app.filter.status, None);
     }
 
     #[test]

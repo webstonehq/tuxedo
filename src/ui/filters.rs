@@ -64,6 +64,26 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
+    // Board order, open tasks, literal tags only — the same values `fm`
+    // cycles. Hidden until some task carries a `status:` tag.
+    let statuses = app.prefs.statuses.counts(app.tasks());
+    if !statuses.is_empty() {
+        lines.push(line_pad(theme, vec![Span::raw(" ")]));
+        lines.push(line_pad(
+            theme,
+            vec![Span::styled(
+                " STATUSES",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )],
+        ));
+        for (name, count) in statuses {
+            let active = app.filter.status.as_deref() == Some(name);
+            lines.push(filter_row(theme, "", name, count, active, theme.accent));
+        }
+    }
+
     let saved = app.saved_filters();
     if !saved.is_empty() {
         lines.push(line_pad(theme, vec![Span::raw(" ")]));

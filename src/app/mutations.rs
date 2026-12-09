@@ -3,9 +3,10 @@
 //! returned outcome to a flash message and refreshes the visible cache/cursor.
 //! All task logic (recurrence, persistence, reconciliation) lives in the store.
 
-use super::App;
 use super::types::{AddOutcome, Mode, Sort, View};
+use super::{App, Prefs};
 use crate::core::AddOutcome as CoreAdd;
+use crate::core::filter::status_slug;
 use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
     PriorityOutcome, RenameOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
@@ -15,17 +16,20 @@ use crate::nl;
 use crate::note;
 use crate::todo::{self, Task};
 
-fn same_sort_key(sort: Sort, a: &Task, b: &Task) -> bool {
-    match sort {
+fn same_sort_key(prefs: &Prefs, a: &Task, b: &Task) -> bool {
+    match prefs.sort {
         Sort::Priority => a.priority == b.priority && a.due == b.due,
         Sort::Due => a.due == b.due && a.priority == b.priority,
+        Sort::Status => prefs.statuses.of(a) == prefs.statuses.of(b) && a.priority == b.priority,
         Sort::File => true,
     }
 }
 
 impl App {
     pub fn toggle_complete(&mut self, abs: usize) {
-        match self.store.toggle_complete(abs) {
+        let status = self.done_status_sync(abs);
+        let status = status.as_ref().map(Option::as_deref);
+        match self.store.toggle_complete_with_status(abs, status) {
             CompleteOutcome::Completed { abs } => {
                 self.flash("completed");
                 self.after_mutation(abs);
@@ -72,7 +76,7 @@ impl App {
         // Neighbours may trade places only within one sort tie of one group.
         let same_slot = |a: usize, b: usize| {
             self.visible_groups[a] == self.visible_groups[b]
-                && same_sort_key(self.prefs.sort, task(a), task(b))
+                && same_sort_key(&self.prefs, task(a), task(b))
         };
         let moving_selection = self.mode == Mode::Visual && !self.selection.is_empty();
         if moving_selection {
@@ -129,6 +133,7 @@ impl App {
                 self.flash(match self.prefs.sort {
                     Sort::Priority => "edge of priority/due group",
                     Sort::Due => "edge of due/priority group",
+                    Sort::Status => "edge of status/priority group",
                     Sort::File => "edge of list",
                 });
             }
@@ -255,6 +260,115 @@ impl App {
             },
             Ok(None) => self.flash("no changes"),
             Err(e) => self.flash(format!("{e:#}")),
+        }
+    }
+
+    /// The `status:` rewrite that keeps `done_status` in step with `x` on
+    /// task `abs`: completing sets the done column; reopening a task in the
+    /// done column moves it to the column before it (dropping the tag when
+    /// the done column is first). `None` leaves the tag alone, which is
+    /// always the case without a `done_status`.
+    fn done_status_sync(&self, abs: usize) -> Option<Option<String>> {
+        let done = self.prefs.done_status.as_deref()?;
+        let task = self.store.tasks().get(abs)?;
+        if !task.done {
+            return Some(Some(done.to_string()));
+        }
+        if task.status.as_deref() != Some(done) {
+            return None;
+        }
+        let columns = self.prefs.statuses.columns(self.store.tasks());
+        let pos = columns.iter().position(|c| *c == done)?;
+        Some(pos.checked_sub(1).map(|i| columns[i].to_string()))
+    }
+
+    /// `>` / `<`: move the cursor task to the next / previous board column,
+    /// in the order the status sort shows them. Ends don't wrap.
+    pub fn step_status(&mut self, forward: bool) {
+        let Some(abs) = self.cur_abs() else {
+            return;
+        };
+        let tasks = self.store.tasks();
+        let statuses = &self.prefs.statuses;
+        let columns = statuses.columns(tasks);
+        let current = statuses.of(&tasks[abs]);
+        let target = match current.and_then(|c| columns.iter().position(|x| *x == c)) {
+            None if forward => columns.first(),
+            None => {
+                self.flash("no status");
+                return;
+            }
+            Some(i) if forward => columns.get(i + 1),
+            Some(i) => i.checked_sub(1).and_then(|j| columns.get(j)),
+        };
+        let Some(target) = target.map(|s| s.to_string()) else {
+            self.flash("edge of statuses");
+            return;
+        };
+        self.apply_status(abs, Some(target));
+    }
+
+    /// `m` prompt submit: set the cursor task's status to `input` (slugged),
+    /// or remove the tag when `input` is blank. A value the board doesn't
+    /// know yet becomes its last column and is saved to the config.
+    pub fn set_status_on_current(&mut self, input: &str) {
+        let Some(abs) = self.cur_abs() else {
+            return;
+        };
+        let value = status_slug(input);
+        let value = (!value.is_empty()).then_some(value);
+        if let Some(v) = &value
+            && self.prefs.add_status(v)
+        {
+            self.save_prefs();
+        }
+        self.apply_status(abs, value);
+    }
+
+    /// Rewrite task `abs`'s `status:` tag. With a `done_status`, moving into
+    /// that column completes the task and moving a done task out reopens
+    /// it, in the same single-line edit.
+    fn apply_status(&mut self, abs: usize, value: Option<String>) {
+        let Some(task) = self.store.tasks().get(abs) else {
+            return;
+        };
+        let flash = match &value {
+            Some(v) => format!("status: {v}"),
+            None => "status cleared".to_string(),
+        };
+        let flips = self
+            .prefs
+            .done_status
+            .as_ref()
+            .is_some_and(|done| (value.as_ref() == Some(done)) != task.done);
+        if !flips {
+            match self.store.set_status_at(abs, value.as_deref()) {
+                EditOutcome::Saved { abs } => {
+                    self.flash(flash);
+                    self.after_mutation(abs);
+                }
+                EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+                EditOutcome::Error(e) => self.flash(format!("status failed: {e}")),
+                EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
+            }
+            return;
+        }
+        match self
+            .store
+            .toggle_complete_with_status(abs, Some(value.as_deref()))
+        {
+            CompleteOutcome::Completed { abs } | CompleteOutcome::Uncompleted { abs } => {
+                self.flash(flash);
+                self.after_mutation(abs);
+            }
+            CompleteOutcome::CompletedSpawned { abs, next } => {
+                self.selection.insert_index(next);
+                self.flash(flash);
+                self.after_mutation(abs);
+            }
+            CompleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            CompleteOutcome::OutOfRange => {}
+            CompleteOutcome::Error(e) => self.flash(format!("status failed: {e}")),
         }
     }
 
@@ -551,6 +665,104 @@ mod tests {
             "visible cache must be recomputed"
         );
         assert_eq!(app.cursor, 0, "cursor must reset for the new file");
+    }
+
+    fn board(statuses: &[&str], done: Option<&str>) -> Config {
+        Config {
+            statuses: statuses.iter().map(|s| s.to_string()).collect(),
+            done_status: done.map(String::from),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn x_sets_done_status_and_reopen_moves_to_previous_column() {
+        let mut app = build_app("fix it status:in_review\n");
+        app.toggle_complete(0);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 fix it status:done"
+        );
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[0].raw, "2026-05-06 fix it status:in_review");
+        assert!(!app.tasks()[0].done);
+    }
+
+    #[test]
+    fn x_reopen_keeps_a_status_other_than_done_status() {
+        let mut app = build_app("x 2026-05-01 2026-05-01 old status:todo\n");
+        app.prefs.show_done = true;
+        app.recompute_visible();
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[0].raw, "2026-05-01 old status:todo");
+    }
+
+    #[test]
+    fn without_done_status_x_and_moves_leave_each_other_alone() {
+        let mut app = build_app_with_config("a status:b\n", board(&["b", "done"], None));
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[0].raw, "x 2026-05-06 2026-05-06 a status:b");
+        let mut app = build_app_with_config("a status:b\n", board(&["b", "done"], None));
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:done");
+        assert!(!app.tasks()[0].done);
+    }
+
+    #[test]
+    fn moving_into_done_status_completes_and_out_reopens() {
+        let mut app =
+            build_app_with_config("a status:qa\n", board(&["qa", "shipped"], Some("shipped")));
+        app.prefs.show_done = true;
+        app.recompute_visible();
+        app.step_status(true);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 a status:shipped"
+        );
+        assert_eq!(app.flash_active(), Some("status: shipped"));
+        app.step_status(false);
+        assert_eq!(app.tasks()[0].raw, "2026-05-06 a status:qa");
+        // One undo step per move.
+        app.undo();
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 a status:shipped"
+        );
+    }
+
+    #[test]
+    fn step_status_walks_columns_without_wrapping() {
+        let mut app = build_app_with_config("a\n", board(&["one", "two"], None));
+        app.step_status(false);
+        assert_eq!(app.flash_active(), Some("no status"));
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:one");
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:two");
+        app.step_status(true);
+        assert_eq!(app.flash_active(), Some("edge of statuses"));
+        assert_eq!(app.tasks()[0].raw, "a status:two");
+    }
+
+    #[test]
+    fn step_status_reaches_file_only_values() {
+        let mut app =
+            build_app_with_config("a status:two\nb status:zz\n", board(&["one", "two"], None));
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:zz");
+    }
+
+    #[test]
+    fn status_prompt_slugs_input_and_appends_new_columns_to_config() {
+        let mut app = build_app_with_config("a\n", board(&["todo"], None));
+        app.set_status_on_current("  in   dev ");
+        assert_eq!(app.tasks()[0].raw, "a status:in_dev");
+        assert_eq!(app.prefs.statuses.order, ["todo", "in_dev"]);
+        let saved = Config::load_from(app.config_path.as_ref().expect("config path"));
+        assert_eq!(saved.statuses, ["todo", "in_dev"]);
+        app.set_status_on_current("");
+        assert_eq!(app.tasks()[0].raw, "a");
+        assert_eq!(app.flash_active(), Some("status cleared"));
     }
 
     #[test]

@@ -117,6 +117,17 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// Board column order for the `status:` tag. Comma-separated, each
+    /// entry slugged (`in progress` → `in_progress`), blanks dropped. Empty
+    /// means unset; `Prefs` falls back to the built-in five columns.
+    /// Serialized as `statuses = backlog, todo, done`.
+    pub statuses: Vec<String>,
+    /// Column untagged tasks display under. Serialized as
+    /// `default_status = backlog`.
+    pub default_status: Option<String>,
+    /// Column that means "done": `x` and moves into/out of it keep
+    /// completion and `status:` in sync. Serialized as `done_status = done`.
+    pub done_status: Option<String>,
 }
 
 impl Config {
@@ -247,6 +258,16 @@ fn parse(s: &str) -> Config {
             // not a single ASCII letter is dropped rather than failing the
             // whole file, matching this parser's forward-compatible habit.
             "priorities" => c.priorities = parse_priorities(v),
+            "statuses" => {
+                c.statuses = Vec::new();
+                for s in v.split(',').map(crate::core::filter::status_slug) {
+                    if !s.is_empty() && !c.statuses.contains(&s) {
+                        c.statuses.push(s);
+                    }
+                }
+            }
+            "default_status" => c.default_status = parse_status(v),
+            "done_status" => c.done_status = parse_status(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             "mouse" => c.mouse = parse_bool(v),
@@ -356,6 +377,15 @@ fn serialize(c: &Config) -> String {
         let joined: Vec<String> = c.priorities.iter().map(char::to_string).collect();
         let _ = writeln!(out, "priorities = {}", quote(&joined.join(", ")));
     }
+    if !c.statuses.is_empty() {
+        let _ = writeln!(out, "statuses = {}", quote(&c.statuses.join(", ")));
+    }
+    if let Some(v) = &c.default_status {
+        let _ = writeln!(out, "default_status = {}", quote(v));
+    }
+    if let Some(v) = &c.done_status {
+        let _ = writeln!(out, "done_status = {}", quote(v));
+    }
     if let Some(v) = c.week_start {
         let _ = writeln!(out, "week_start = {}", quote(&v.to_string()));
     }
@@ -390,6 +420,12 @@ fn quote(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// A single slugged status value; blank means unset.
+fn parse_status(v: &str) -> Option<String> {
+    let s = crate::core::filter::status_slug(v);
+    (!s.is_empty()).then_some(s)
 }
 
 /// Accepts `A, B, C` and the TOML-array form `["A", "B", "C"]`.
@@ -505,6 +541,9 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            statuses: vec!["todo".into(), "in_dev".into(), "shipped".into()],
+            default_status: Some("todo".into()),
+            done_status: Some("shipped".into()),
         };
 
         let s = serialize(&c);
@@ -797,12 +836,24 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            statuses: Vec::new(),
+            default_status: None,
+            done_status: None,
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());
         let loaded = Config::load_from(&path);
         assert_eq!(loaded, written);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn statuses_are_slugged_deduped_and_blanks_dropped() {
+        let c = parse("statuses = backlog, in progress, , in  progress, done\n");
+        assert_eq!(c.statuses, ["backlog", "in_progress", "done"]);
+        let c = parse("default_status = in review\ndone_status = \n");
+        assert_eq!(c.default_status.as_deref(), Some("in_review"));
+        assert_eq!(c.done_status, None);
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::path::Path;
 use super::types::{Density, GroupBy, Sort};
 use crate::app::WeekStart;
 use crate::config::{ArchiveAutocomplete, Config};
+use crate::core::filter::Statuses;
 use crate::theme::{self, Theme};
 
 #[derive(Debug, Clone)]
@@ -61,13 +62,31 @@ pub struct Prefs {
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
     pub priority_presets: Vec<char>,
+    /// Board columns for `status:`. `order` falls back to
+    /// [`DEFAULT_STATUSES`]; values set with the `m` prompt are appended and
+    /// saved.
+    pub statuses: Statuses,
+    /// Column that means "done", linking `x` to the board. Defaults to
+    /// `done` only when `statuses` comes from the built-in default.
+    pub done_status: Option<String>,
 }
+
+/// Board used when the config names no `statuses`.
+pub const DEFAULT_STATUSES: [&str; 5] = ["backlog", "todo", "in_progress", "in_review", "done"];
 
 /// Ring used when the config names no usable priority letters.
 pub const DEFAULT_PRIORITIES: [char; 3] = ['A', 'B', 'C'];
 
 impl Prefs {
     pub fn from_config(cfg: Config) -> Self {
+        let (order, done_status) = if cfg.statuses.is_empty() {
+            (
+                DEFAULT_STATUSES.map(String::from).to_vec(),
+                cfg.done_status.or_else(|| Some("done".to_string())),
+            )
+        } else {
+            (cfg.statuses, cfg.done_status)
+        };
         let theme_idx = cfg
             .theme
             .as_deref()
@@ -99,7 +118,22 @@ impl Prefs {
             } else {
                 cfg.priorities
             },
+            statuses: Statuses {
+                order,
+                default: cfg.default_status,
+            },
+            done_status,
         }
+    }
+
+    /// Append a status the board doesn't know yet as its last configured
+    /// column. Returns `false` when it was already configured.
+    pub fn add_status(&mut self, status: &str) -> bool {
+        if self.statuses.order.iter().any(|s| s == status) {
+            return false;
+        }
+        self.statuses.order.push(status.to_string());
+        true
     }
 
     pub fn theme(&self) -> &'static Theme {
@@ -139,7 +173,8 @@ impl Prefs {
     pub fn cycle_sort(&mut self) -> String {
         self.sort = match self.sort {
             Sort::Priority => Sort::Due,
-            Sort::Due => Sort::File,
+            Sort::Due => Sort::Status,
+            Sort::Status => Sort::File,
             Sort::File => Sort::Priority,
         };
         format!("sort: {}", self.sort)
@@ -195,6 +230,13 @@ impl Prefs {
         cfg.show_blocked = Some(self.show_blocked);
         cfg.hidden_keys = self.hidden_keys.clone();
         cfg.week_start = Some(self.week_start);
+        // The built-in board stays implicit until it changes. Once written,
+        // `done_status` goes with it: an explicit `statuses` line would
+        // otherwise drop the implied `done` default on the next load.
+        if !cfg.statuses.is_empty() || self.statuses.order != DEFAULT_STATUSES {
+            cfg.statuses = self.statuses.order.clone();
+            cfg.done_status = self.done_status.clone();
+        }
         cfg.save_to(path)
     }
 
@@ -209,6 +251,39 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statuses_default_to_the_builtin_board_with_done() {
+        let p = Prefs::from_config(Config::default());
+        assert_eq!(p.statuses.order, DEFAULT_STATUSES);
+        assert_eq!(p.done_status.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn custom_statuses_leave_done_status_unset_unless_given() {
+        let cfg = Config {
+            statuses: vec!["idea".into(), "shipped".into()],
+            ..Config::default()
+        };
+        assert_eq!(Prefs::from_config(cfg).done_status, None);
+    }
+
+    #[test]
+    fn added_status_persists_with_done_status() {
+        let dir = std::env::temp_dir().join(format!("tuxedo-prefs-status-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut p = Prefs::from_config(Config::default());
+        assert!(p.add_status("blocked"));
+        assert!(!p.add_status("blocked"));
+        p.save_to(&path).expect("save prefs");
+        let reloaded = Prefs::from_config(Config::load_from(&path));
+        assert_eq!(
+            reloaded.statuses.order.last().map(String::as_str),
+            Some("blocked")
+        );
+        assert_eq!(reloaded.done_status.as_deref(), Some("done"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn priority_presets_default_when_config_is_silent() {

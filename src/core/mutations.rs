@@ -10,6 +10,18 @@ use crate::todo::{self, TagError};
 
 impl Store {
     pub fn toggle_complete(&mut self, abs: usize) -> CompleteOutcome {
+        self.toggle_complete_with_status(abs, None)
+    }
+
+    /// [`Store::toggle_complete`] that also rewrites the `status:` tag in the
+    /// same edit (one undo step): `Some(Some(v))` sets `status:v`,
+    /// `Some(None)` removes it, `None` leaves it alone. Keeps a configured
+    /// `done_status` column and completion in sync.
+    pub fn toggle_complete_with_status(
+        &mut self,
+        abs: usize,
+        status: Option<Option<&str>>,
+    ) -> CompleteOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
             other => return CompleteOutcome::Aborted(other),
@@ -35,6 +47,14 @@ impl Store {
         } else {
             self.tasks[abs].mark_done(&self.today)
         };
+        let result = result.and_then(|()| match status {
+            Some(value) => {
+                let raw = todo::set_kv(&self.tasks[abs].raw, "status", value);
+                self.tasks[abs] = todo::parse_line(&raw)?;
+                Ok(())
+            }
+            None => Ok(()),
+        });
         match result {
             Ok(()) => {
                 let spawned = rec_spec.and_then(|spec| {
@@ -72,6 +92,19 @@ impl Store {
             }
             Err(e) => CompleteOutcome::Error(StoreError::Parse(e)),
         }
+    }
+
+    /// Set (`Some`) or remove (`None`) a task's `status:` tag in place.
+    pub fn set_status_at(&mut self, abs: usize, status: Option<&str>) -> EditOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return EditOutcome::Aborted(other),
+        }
+        if abs >= self.tasks.len() {
+            return EditOutcome::OutOfRange;
+        }
+        let new_raw = todo::set_kv(&self.tasks[abs].raw, "status", status);
+        self.rewrite_raw(abs, &new_raw)
     }
 
     /// Set or clear a task's priority outright (CLI `pri` / `depri`).
@@ -425,8 +458,13 @@ impl Store {
     }
 
     /// Bulk-complete the given task indices, spawning recurring successors.
-    /// Indices that are out of range or already done are skipped.
-    pub fn complete_many(&mut self, indices: &[usize]) -> BulkCompleteOutcome {
+    /// Indices that are out of range or already done are skipped. With a
+    /// `done_status`, each completed task also gets `status:<done_status>`.
+    pub fn complete_many(
+        &mut self,
+        indices: &[usize],
+        done_status: Option<&str>,
+    ) -> BulkCompleteOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
             other => return BulkCompleteOutcome::Aborted(other),
@@ -449,7 +487,10 @@ impl Store {
             let rec_spec = t.rec.as_deref().and_then(recurrence::parse_rec_spec);
             let created = t.created_date.clone().unwrap_or_else(|| self.today.clone());
             let body = todo::body_after_priority(&raw).to_string();
-            let new_raw = format!("x {} {} {}", self.today, created, body);
+            let mut new_raw = format!("x {} {} {}", self.today, created, body);
+            if let Some(status) = done_status {
+                new_raw = todo::set_kv(&new_raw, "status", Some(status));
+            }
             if let Ok(parsed) = todo::parse_line(&new_raw) {
                 self.tasks[abs] = parsed;
             }
@@ -589,7 +630,7 @@ mod tests {
         let report = store.run_pending_hook().expect("update report").report;
         assert_eq!(report.event, HookEvent::Update);
 
-        store.complete_many(&[0, 1]);
+        store.complete_many(&[0, 1], None);
         let report = store.run_pending_hook().expect("complete report").report;
         assert_eq!(report.event, HookEvent::Complete);
 
@@ -886,7 +927,7 @@ mod tests {
     fn complete_many_marks_and_spawns() {
         let mut store = build_store("a\nPay rent due:2026-04-15 rec:+1m\nb\nWater plants rec:1w\n");
         store.set_today("2026-05-09".to_string());
-        let out = store.complete_many(&[1, 3]);
+        let out = store.complete_many(&[1, 3], None);
         assert!(matches!(
             out,
             BulkCompleteOutcome::Done {
@@ -905,7 +946,7 @@ mod tests {
     #[test]
     fn complete_many_skips_already_done() {
         let mut store = build_store("a\nx 2026-05-05 2026-05-01 b\nc\n");
-        store.complete_many(&[0, 1, 2]);
+        store.complete_many(&[0, 1, 2], None);
         assert!(store.tasks()[0].done);
         assert_eq!(store.tasks()[1].done_date.as_deref(), Some("2026-05-05"));
         assert!(store.tasks()[2].done);

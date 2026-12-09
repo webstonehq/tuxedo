@@ -325,12 +325,16 @@ copy_line            = "yy"
 copy_body            = "yb"
 undo                 = "u"
 begin_prompt_project = "+"
+status_next          = ">"
+status_prev          = "<"
+begin_prompt_status  = "m"
 
 # Filtering, sort, view
 begin_search        = "/"
-arm_f               = "f"        # leader for the fp / fc / ff / fs / fg chords
+arm_f               = "f"        # leader for the fp / fc / fm / ff / fs / fg chords
 pick_project        = "fp"
 pick_context        = "fc"
+pick_status         = "fm"
 pick_saved_filter   = "ff"
 save_current_filter = "fs"
 cycle_sort          = "S"
@@ -422,12 +426,15 @@ chord here is ignored rather than bound to a key that could never fire.
 | `c` | add or remove a context |
 | `+` | add a project |
 | `#` | add a GitHub issue as `github:123` (type `123` or `#123`) |
+| `>` / `<` | move task to the next / previous [status column](#status-columns) |
+| `m` | set status: pick a column or type a new one; empty clears the tag |
 | `yy` | copy current line to clipboard |
 | `yb` | copy current body only (no priority, dates, projects, contexts, `key:value`) |
 | `u` | undo (50 levels) |
 
 Movement preserves the active sort: priority mode requires matching priority
-and due date, due mode requires matching due date and priority, and file mode
+and due date, due mode requires matching due date and priority, status mode
+requires matching status and priority, and file mode
 allows unrestricted movement. Visual selections move in one undoable operation and
 must be fully visible within one sort tie.
 
@@ -464,10 +471,11 @@ The modal keys below apply in Normal mode:
 | `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
 | `fp` | filter by project (`j` / `k` cycles, `Esc` clears) |
 | `fc` | filter by context (`j` / `k` cycles, `Esc` clears) |
+| `fm` | filter by status (`j` / `k` cycles, `Esc` clears) |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
-| `S` | cycle sort: priority → due → file order |
-| `fg` | pick the list grouping: follow sort (default), none, priority, due date |
+| `S` | cycle sort: priority → due → status → file order |
+| `fg` | pick the list grouping: follow sort (default), none, priority, due date, status |
 | `za` | collapse / expand the group the cursor is in |
 | `v` | enter visual / multi-select; `space` toggles a row |
 | `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
@@ -490,7 +498,7 @@ a vim fold; the cursor can rest on that row, and `za` there unfolds it. A
 fold drops its hidden tasks from a visual selection, and changing the grouping
 unfolds everything.
 
-While a `+project` or `@context` filter is active, `n` seeds the add prompt
+While a `+project`, `@context`, or status filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
 backspace to drop them. A `/`-search filter seeds nothing.
 
@@ -515,7 +523,7 @@ backspace to drop them. A `/`-search filter seeds nothing.
 | `Ctrl-O` | open the current task's link in your browser (see [Links](#links)) |
 | `q` | quit |
 
-Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `ff`, `fs`, `fg`,
+Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `fm`, `ff`, `fs`, `fg`,
 `za`) show a `g…` / `d…` / `y…` / `f…` / `z…` indicator in the status-bar mode
 chip while the leader is armed; the window is 600 ms.
 
@@ -697,7 +705,7 @@ inbox. Delete the key from `config.toml` to rotate it on the next `s`
 press.
 
 `group_by` sets the list grouping (also chosen with `fg`): `auto` follows the
-sort, or `none`, `priority`, `due`.
+sort, or `none`, `priority`, `due`, `status`.
 
 ```toml
 group_by = "priority"
@@ -776,6 +784,40 @@ to start the ring from the first preset.
 
 The setting is config-only (no in-app toggle) and hot-reloads like every
 other field.
+
+### Status columns
+
+A `status:<value>` tag puts a task in a board column (backlog, todo, in
+progress, …). It is an ordinary todo.txt tag, so other clients keep working.
+`S` cycles to the `status` sort (or set `sort = status`), which groups the
+list under one header per column; inside a column tasks sort by priority.
+
+```toml
+statuses = backlog, todo, in progress, in review, done
+default_status = backlog
+done_status = done
+hide_keys = status
+```
+
+| Key | Meaning |
+| --- | --- |
+| `statuses` | Column order. Defaults to `backlog, todo, in_progress, in_review, done`. Spaces become `_`, since a value is one token. |
+| `default_status` | Column untagged tasks show under. Display-only: nothing is written until you move the task. Unset puts them in a trailing `NO STATUS` group. |
+| `done_status` | The column that means done. Defaults to `done` with the built-in `statuses`, unset when you set your own. |
+
+With `done_status` set, completion and status stay in sync: `x` completes a
+task and moves it to `done_status`; `x` on a task there reopens it into the
+previous column; moving a task into that column completes it, and moving a
+done task out reopens it. Each is one line rewrite and one undo step.
+Without `done_status`, `x` and `status:` are independent.
+
+Values found in the file but missing from `statuses` show after the
+configured columns, alphabetically. A new value typed into the `m` prompt is
+appended to `statuses` in `config.toml`. `>` / `<` step through the columns
+in the order shown and stop at the ends; `fm` filters on the literal tag
+(untagged tasks never match, even with `default_status`), and the filter
+sidebar lists a **STATUSES** section with open-task counts. Typing `status:`
+in the add/edit dialog suggests columns in board order.
 
 ### Recurrence builder
 

@@ -485,8 +485,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::PromptRenameProject
         | Mode::PromptRenameContext
         | Mode::PromptSaveFilter
-        | Mode::PromptGithub => handle_prompt(app, key),
-        Mode::PickProject | Mode::PickContext | Mode::PickSavedFilter => handle_pick(app, key),
+        | Mode::PromptGithub
+        | Mode::PromptStatus => handle_prompt(app, key),
+        Mode::PickProject | Mode::PickContext | Mode::PickStatus | Mode::PickSavedFilter => {
+            handle_pick(app, key)
+        }
         Mode::PickTheme => handle_pick_theme(app, key),
         Mode::PickGrouping => handle_pick_grouping(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
@@ -1155,6 +1158,15 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
             app.draft_clear();
         }
         KeyCode::Enter => {
+            // The status prompt doubles as a picker: Enter takes the
+            // highlighted column, unless the draft is still empty and the
+            // highlight was never moved, which clears the tag instead.
+            if app.mode == Mode::PromptStatus
+                && app.autocomplete_visible()
+                && (!app.draft.text().is_empty() || app.draft.autocomplete_index() > 0)
+            {
+                app.autocomplete_accept();
+            }
             let prev_mode = app.mode;
             let value = app.draft.text().to_string();
             app.draft_clear();
@@ -1166,6 +1178,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
                 Mode::PromptRenameProject => app.rename_current_project_as(&value),
                 Mode::PromptRenameContext => app.rename_current_context_as(&value),
                 Mode::PromptGithub => app.add_github_issue_to_current(&value),
+                Mode::PromptStatus => app.set_status_on_current(&value),
                 _ => {}
             }
         }
@@ -1224,6 +1237,10 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::BeginPromptContext
             | Action::PickProject
             | Action::PickContext
+            | Action::PickStatus
+            | Action::StatusNext
+            | Action::StatusPrev
+            | Action::BeginPromptStatus
             | Action::PickSavedFilter
             | Action::SaveCurrentFilter
             | Action::CycleSort
@@ -1383,6 +1400,13 @@ fn apply_action(app: &mut App, action: Action) {
         Action::ArmF => app.chord.arm('f'),
         Action::PickProject => app.enter_pick_project(),
         Action::PickContext => app.enter_pick_context(),
+        Action::PickStatus => app.enter_pick_status(),
+        Action::StatusNext => app.step_status(true),
+        Action::StatusPrev => app.step_status(false),
+        Action::BeginPromptStatus => {
+            app.mode = Mode::PromptStatus;
+            app.draft_clear();
+        }
         Action::PickSavedFilter => app.enter_pick_saved(),
         Action::SaveCurrentFilter => {
             if app.filter().search.is_empty() {

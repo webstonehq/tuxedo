@@ -28,12 +28,20 @@ fn script(path: &Path, body: &str, executable: bool) {
 }
 
 fn run(dir: &Path, actions: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tuxedo"))
-        .args(args)
+    run_with(dir, Some(actions.as_os_str()), args)
+}
+
+/// `actions`: the `TODO_ACTIONS_DIR` value, or `None` to leave it unset.
+fn run_with(dir: &Path, actions: Option<&std::ffi::OsStr>, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
+    match actions {
+        Some(a) => cmd.env("TODO_ACTIONS_DIR", a),
+        None => cmd.env_remove("TODO_ACTIONS_DIR"),
+    };
+    cmd.args(args)
         .current_dir(dir.join("cwd"))
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("home/.config"))
-        .env("TODO_ACTIONS_DIR", actions)
         .env("TODO_DIR", dir.join("todo"))
         .env_remove("TODO_FILE")
         .env_remove("DONE_FILE")
@@ -61,12 +69,16 @@ fn listaddons_lists_flat_and_nested_executables_sorted() {
 }
 
 #[test]
-fn missing_actions_dir_lists_nothing_and_falls_through() {
+fn missing_actions_dir_fails_listaddons_but_builtins_work() {
     let dir = sandbox();
     let missing = dir.join("nope");
     let out = run(&dir, &missing, &["listaddons"]);
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(1));
     assert_eq!(stdout(&out), "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("TODO: '{}' does not exist.\n", missing.display())
+    );
     // Built-ins still work without any actions dir.
     let out = run(&dir, &missing, &["ls"]);
     assert_eq!(out.status.code(), Some(0));
@@ -75,12 +87,20 @@ fn missing_actions_dir_lists_nothing_and_falls_through() {
 }
 
 #[test]
-fn home_fallback_dir_is_used_when_env_dir_missing() {
+fn home_fallback_dir_is_used_only_when_env_unset() {
     let dir = sandbox();
-    script(&dir.join("home/.todo.actions.d/hello"), "echo hi", true);
-    let out = run(&dir, &dir.join("nope"), &["hello"]);
+    let fallback = dir.join("home/.todo.actions.d");
+    script(
+        &fallback.join("hello"),
+        "echo \"hi $TODO_ACTIONS_DIR\"",
+        true,
+    );
+    let out = run_with(&dir, None, &["hello"]);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(stdout(&out), "hi\n");
+    assert_eq!(stdout(&out), format!("hi {}\n", fallback.display()));
+    // A set-but-missing TODO_ACTIONS_DIR does not fall back.
+    let out = run(&dir, &dir.join("nope"), &["listaddons"]);
+    assert_eq!(out.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -156,5 +176,47 @@ fn existing_file_wins_over_non_builtin_addon() {
     let out = run(&dir, &actions, &["notes.txt"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(marker.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn colon_separated_dirs_any_subdir_and_lowercased_action() {
+    let dir = sandbox();
+    let first = dir.join("actions");
+    let second = dir.join("more");
+    script(&second.join("pack/greet"), "echo \"greet $1\"", true);
+    script(&second.join("other"), "echo other", true);
+    script(&first.join("other"), "echo first-other", true);
+    let value = std::env::join_paths([dir.join("nope"), first.clone(), second.clone()])
+        .expect("join paths");
+    let out = run_with(&dir, Some(&value), &["GREET"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {:?}", out.stderr);
+    assert_eq!(stdout(&out), "greet greet\n");
+    let out = run_with(&dir, Some(&value), &["other"]);
+    assert_eq!(stdout(&out), "first-other\n");
+    let out = run_with(&dir, Some(&value), &["listaddons"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stdout(&out), "greet\nother\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn broken_symlink_action_is_fatal() {
+    let dir = sandbox();
+    let actions = dir.join("actions");
+    std::os::unix::fs::symlink(dir.join("missing-target"), actions.join("dangling"))
+        .expect("symlink");
+    let out = run(&dir, &actions, &["dangling"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Broken link to custom action"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn builtin_actions_are_case_insensitive() {
+    let dir = sandbox();
+    let out = run(&dir, &dir.join("actions"), &["LS"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stdout(&out).contains("builtin task"));
     let _ = std::fs::remove_dir_all(&dir);
 }

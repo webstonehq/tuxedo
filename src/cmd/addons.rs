@@ -8,21 +8,35 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
-/// The add-on directory, todo.sh-style: `$TODO_ACTIONS_DIR`, then
+/// The `TODO_ACTIONS_DIR` value, todo.sh-style: the variable verbatim when
+/// set (a `:`-separated list of base directories); otherwise the first of
 /// `~/.todo/actions`, `~/.todo.actions.d`, and
-/// `${XDG_CONFIG_HOME:-~/.config}/todo/actions` — the first that is a directory.
-pub fn actions_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+/// `${XDG_CONFIG_HOME:-~/.config}/todo/actions` that exists, defaulting to
+/// `~/.todo/actions`.
+pub fn actions_dir_value() -> OsString {
+    if let Some(v) = std::env::var_os("TODO_ACTIONS_DIR") {
+        return v;
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|h| h.join(".config")));
-    let candidates = [
-        std::env::var_os("TODO_ACTIONS_DIR").map(PathBuf::from),
-        home.as_ref().map(|h| h.join(".todo/actions")),
-        home.as_ref().map(|h| h.join(".todo.actions.d")),
-        xdg.map(|x| x.join("todo/actions")),
-    ];
-    candidates.into_iter().flatten().find(|d| d.is_dir())
+        .unwrap_or_else(|| home.join(".config"));
+    let default = home.join(".todo/actions");
+    [home.join(".todo.actions.d"), xdg.join("todo/actions")]
+        .into_iter()
+        .find(|d| d.is_dir())
+        .filter(|_| !default.is_dir())
+        .unwrap_or(default)
+        .into_os_string()
+}
+
+/// The existing base directories listed in `value`, in order.
+fn base_dirs(value: &OsString) -> Vec<PathBuf> {
+    std::env::split_paths(value)
+        .filter(|d| d.is_dir())
+        .collect()
 }
 
 #[cfg(unix)]
@@ -36,46 +50,79 @@ fn is_executable_file(p: &Path) -> bool {
     p.is_file()
 }
 
-/// The executable for add-on `name` in `dir`: `<dir>/<name>/<name>` or
-/// `<dir>/<name>`, matching todo.sh's lookup order.
-fn addon_path(dir: &Path, name: &str) -> Option<PathBuf> {
+/// Sorted entries of `dir` (like a shell glob `dir/*`).
+fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// A symlink whose target is missing.
+fn is_broken_link(p: &Path) -> bool {
+    p.symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+        && !p.exists()
+}
+
+/// Find add-on `name` (already lowercased) like todo.sh: in each existing
+/// base dir, `<base>/*/<name>` first, then `<base>/<name>`. A broken symlink
+/// with the action's name is an error.
+pub fn find(name: &str) -> Result<Option<PathBuf>> {
     if name.is_empty() || name.contains(['/', '\\']) || name.starts_with(['.', '-']) {
+        return Ok(None);
+    }
+    for base in base_dirs(&actions_dir_value()) {
+        let nested = sorted_entries(&base)
+            .into_iter()
+            .filter(|d| d.is_dir())
+            .map(|d| d.join(name));
+        for candidate in nested.chain(std::iter::once(base.join(name))) {
+            if is_broken_link(&candidate) {
+                anyhow::bail!("Broken link to custom action: '{}'", candidate.display());
+            }
+            if is_executable_file(&candidate) {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Names of every installed add-on (`<base>/*/*` and `<base>/*` executables
+/// across all base dirs), sorted and de-duplicated. `None` when no base dir
+/// exists.
+pub fn list() -> Option<Vec<String>> {
+    let bases = base_dirs(&actions_dir_value());
+    if bases.is_empty() {
         return None;
     }
-    let nested = dir.join(name).join(name);
-    if is_executable_file(&nested) {
-        return Some(nested);
-    }
-    let flat = dir.join(name);
-    is_executable_file(&flat).then_some(flat)
-}
-
-/// Find add-on `name` in the actions directory, if one is installed.
-pub fn find(name: &str) -> Option<(PathBuf, PathBuf)> {
-    let dir = actions_dir()?;
-    let exe = addon_path(&dir, name)?;
-    Some((dir, exe))
-}
-
-/// Names of every installed add-on, sorted (`tuxedo listaddons`).
-pub fn list() -> Vec<String> {
-    let Some(dir) = actions_dir() else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| addon_path(&dir, n).is_some())
+    let mut names: Vec<String> = bases
+        .iter()
+        .flat_map(|b| sorted_entries(b))
+        .flat_map(|e| {
+            let mut v = if e.is_dir() {
+                sorted_entries(&e)
+            } else {
+                Vec::new()
+            };
+            v.push(e);
+            v
+        })
+        .filter(|p| is_executable_file(p))
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
         .collect();
     names.sort();
-    names
+    names.dedup();
+    Some(names)
 }
 
 /// Run add-on `exe` as `exe <action> [args...]` with the todo.sh environment,
-/// returning its exit code. `dir` is the actions directory it was found in.
-pub fn run(dir: &Path, exe: &Path, action: &str, args: &[String], force: bool) -> Result<i32> {
+/// returning its exit code.
+pub fn run(exe: &Path, action: &str, args: &[String], force: bool) -> Result<i32> {
     let todo = crate::cli::resolve_path(None).context("resolving todo file")?;
     let done = crate::cli::done_path(&todo);
     let todo_dir = std::env::var_os("TODO_DIR")
@@ -98,7 +145,7 @@ pub fn run(dir: &Path, exe: &Path, action: &str, args: &[String], force: bool) -
         .env("REPORT_FILE", todo_dir.join("report.txt"))
         .env("TODO_SH", &self_exe)
         .env("TODO_FULL_SH", &self_exe);
-    cmd.env("TODO_ACTIONS_DIR", dir);
+    cmd.env("TODO_ACTIONS_DIR", actions_dir_value());
     if force {
         cmd.env("TODOTXT_FORCE", "1");
     }

@@ -195,8 +195,10 @@ fn print_usage() {
     println!("  update                    print instructions for upgrading tuxedo");
     println!();
     println!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
-    println!("ACTION (or ACTION/ACTION) from $TODO_ACTIONS_DIR, ~/.todo/actions,");
-    println!("~/.todo.actions.d or ~/.config/todo/actions. Add-ons override built-ins;");
+    println!("*/ACTION or ACTION from the :-separated $TODO_ACTIONS_DIR (default: first of");
+    println!(
+        "~/.todo/actions, ~/.todo.actions.d, ~/.config/todo/actions). Add-ons override built-ins;"
+    );
     println!("a non-built-in ACTION that names an existing file opens that file instead.");
     println!();
     println!("Options:");

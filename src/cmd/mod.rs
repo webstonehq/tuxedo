@@ -57,7 +57,9 @@ fn find_subcommand(argv: &[String]) -> Option<usize> {
         if is_global_flag(a) {
             i += 1;
         } else {
-            return SUBCOMMANDS.contains(&a).then_some(i);
+            return SUBCOMMANDS
+                .contains(&a.to_lowercase().as_str())
+                .then_some(i);
         }
     }
     None
@@ -72,7 +74,9 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         return run_builtin(argv);
     };
     let token = argv[pos].as_str();
-    match token {
+    // todo.sh lowercases the action before lookup and dispatch.
+    let action = token.to_lowercase();
+    match action.as_str() {
         // todo.sh: `command ACTION` runs the built-in, bypassing add-ons.
         "command" => {
             let mut rest = argv.to_vec();
@@ -83,17 +87,28 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
             }
         }
         "listaddons" => {
-            for name in addons::list() {
+            let Some(names) = addons::list() else {
+                eprintln!(
+                    "TODO: '{}' does not exist.",
+                    addons::actions_dir_value().to_string_lossy()
+                );
+                return Ok(Some(1));
+            };
+            for name in names {
                 println!("{name}");
             }
             Ok(Some(0))
         }
-        _ if addon_candidate(token) => match addons::find(token) {
-            Some((dir, exe)) => {
+        a if addon_candidate(token, a) => match addons::find(a) {
+            Ok(Some(exe)) => {
                 let force = argv[..pos].iter().any(|a| a == "-f" || a == "--force");
-                addons::run(&dir, &exe, token, &argv[pos + 1..], force).map(Some)
+                addons::run(&exe, a, &argv[pos + 1..], force).map(Some)
             }
-            None => run_builtin(argv),
+            Ok(None) => run_builtin(argv),
+            Err(e) => {
+                eprintln!("TODO: {e}");
+                Ok(Some(1))
+            }
         },
         _ => run_builtin(argv),
     }
@@ -106,16 +121,17 @@ fn is_global_flag(a: &str) -> bool {
 /// Whether `token` may name an add-on. Add-ons override built-in commands
 /// (as in todo.sh); any other token is an add-on only when no file or
 /// directory of that name exists, so `tuxedo notes.txt` still opens the file.
-fn addon_candidate(token: &str) -> bool {
-    SUBCOMMANDS.contains(&token)
-        || (!matches!(token, "help" | "update") && !std::path::Path::new(token).exists())
+/// `action` is `token` lowercased.
+fn addon_candidate(token: &str, action: &str) -> bool {
+    SUBCOMMANDS.contains(&action)
+        || (!matches!(action, "help" | "update") && !std::path::Path::new(token).exists())
 }
 
 fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     let Some(cmd_pos) = find_subcommand(argv) else {
         return Ok(None);
     };
-    let cmd = argv[cmd_pos].clone();
+    let cmd = argv[cmd_pos].to_lowercase();
     // Everything except the subcommand token is options + the command's args.
     let mut rest: Vec<String> = Vec::with_capacity(argv.len().saturating_sub(1));
     rest.extend_from_slice(&argv[..cmd_pos]);

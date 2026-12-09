@@ -85,6 +85,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             "  relative dates",
             Some(format!("{}  (R to toggle)", on(app.prefs.relative_dates))),
         ),
+        (
+            "  status markers",
+            Some(app.prefs.status_markers.as_str().into()),
+        ),
         ("", Some("".into())),
         ("BEHAVIOR", None),
         (

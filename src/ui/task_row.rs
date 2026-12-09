@@ -1,6 +1,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::config::StatusMarkers;
 use crate::link;
 use crate::search::{SearchMode, match_ci};
 use crate::theme::{Ink, InkStyle, Theme};
@@ -27,6 +28,8 @@ pub struct RowOpts<'a> {
     pub hidden_keys: &'a [String],
     /// True when an undone task carries a `p:` pointing at this task's `id:`.
     pub blocked: bool,
+    /// How standalone bracket status markers (`[x]`, `[!]`, ...) are colored.
+    pub status_markers: StatusMarkers,
     /// Render `due:`/`t:` dates as relative labels (see `relative_date_label`).
     pub relative_dates: bool,
     /// Validated `date_format` for the `due:` token; `None` shows it as stored.
@@ -114,7 +117,16 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         if rest.is_empty() {
             break;
         }
-        let tok_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        // `[ ]` contains a space, so whitespace splitting would break it in
+        // two; claim it as one token when it stands alone.
+        let tok_end = if opts.status_markers != StatusMarkers::Off
+            && rest.starts_with("[ ]")
+            && rest[3..].chars().next().is_none_or(char::is_whitespace)
+        {
+            3
+        } else {
+            rest.find(char::is_whitespace).unwrap_or(rest.len())
+        };
         let token = &rest[..tok_end];
         if is_hidden_kv(token, opts.hidden_keys) {
             // Drop the separator we just emitted for this token...
@@ -181,6 +193,10 @@ fn push_token_spans<'a>(
     opts: RowOpts<'a>,
     theme: &Theme,
 ) {
+    if let Some(style) = status_marker_style(token, opts.status_markers, theme) {
+        spans.push(Span::styled(token, style));
+        return;
+    }
     if let Some(c) = sigil_token_color(token, task, theme) {
         spans.push(Span::styled(token, Style::default().ink(c)));
         return;
@@ -274,6 +290,35 @@ fn push_token_spans<'a>(
     if cursor < token.len() {
         spans.push(Span::styled(&token[cursor..], base_style));
     }
+}
+
+/// Color for a whole-token bracket status marker, or `None` when `token`
+/// is not one. Callers pass whitespace-delimited tokens, so a marker only
+/// matches when it stands alone (`[x]y` is not a marker).
+fn status_marker_color(token: &str, theme: &Theme) -> Option<Ink> {
+    Some(match token {
+        "[ ]" | "[_]" => theme.marker_open(),
+        "[x]" => theme.marker_done(),
+        "[-]" => theme.marker_cancelled(),
+        "[i]" => theme.marker_info(),
+        "[!]" | "[.]" | "[..]" | "[·]" => theme.marker_important(),
+        "[?]" => theme.marker_question(),
+        _ => return None,
+    })
+}
+
+fn status_marker_style(token: &str, mode: StatusMarkers, theme: &Theme) -> Option<Style> {
+    if mode == StatusMarkers::Off {
+        return None;
+    }
+    let c = status_marker_color(token, theme)?;
+    Some(match mode {
+        StatusMarkers::Bg => Style::default()
+            .fg(theme.bg.color)
+            .bg(c.color)
+            .add_modifier(c.mods | Modifier::BOLD),
+        _ => Style::default().ink(c).add_modifier(Modifier::BOLD),
+    })
 }
 
 /// True when `token` is a `key:value` pair whose key (case-insensitively)
@@ -502,6 +547,7 @@ mod tests {
             today: "2026-05-06",
             now: "12:00",
             hidden_keys: &[],
+            status_markers: StatusMarkers::Off,
             blocked: false,
             relative_dates: false,
             date_format: None,
@@ -528,6 +574,7 @@ mod tests {
             today: "2026-05-06",
             now: "12:00",
             hidden_keys: &[],
+            status_markers: StatusMarkers::Off,
             blocked: false,
             relative_dates: false,
             date_format: None,
@@ -561,6 +608,7 @@ mod tests {
             today: "2026-05-06",
             now: "12:00",
             hidden_keys: hidden,
+            status_markers: StatusMarkers::Off,
             blocked: false,
             relative_dates: false,
             date_format: None,
@@ -633,6 +681,7 @@ mod tests {
             today: "2026-05-06",
             now: "12:00",
             hidden_keys: &[],
+            status_markers: StatusMarkers::Off,
             blocked: false,
             relative_dates: false,
             date_format: None,
@@ -669,6 +718,7 @@ mod tests {
             today: "2026-05-06",
             now: "12:00",
             hidden_keys: &[],
+            status_markers: StatusMarkers::Off,
             blocked: false,
             relative_dates: false,
             date_format: None,
@@ -732,6 +782,7 @@ mod tests {
             today: "2026-05-06",
             now: "12:00",
             hidden_keys: &[],
+            status_markers: StatusMarkers::Off,
             blocked: true,
             relative_dates: false,
             date_format: None,
@@ -948,6 +999,7 @@ mod tests {
             today: "2026-05-06",
             now: "12:00",
             hidden_keys: &[],
+            status_markers: StatusMarkers::Off,
             blocked: false,
             relative_dates: false,
             date_format: None,
@@ -986,5 +1038,145 @@ mod tests {
                 span.content
             );
         }
+    }
+
+    fn marker_spans(raw: &str, mode: StatusMarkers) -> Vec<(String, Style)> {
+        let task = parse_line(raw).unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            status_markers: mode,
+            ..RowOpts::default()
+        };
+        build_line(&task, opts, &MUTED)
+            .spans
+            .into_iter()
+            .map(|s| (s.content.into_owned(), s.style))
+            .collect()
+    }
+
+    fn marker_style(raw: &str, marker: &str, mode: StatusMarkers) -> Option<Style> {
+        marker_spans(raw, mode)
+            .into_iter()
+            .find(|(t, _)| t == marker)
+            .map(|(_, s)| s)
+    }
+
+    #[test]
+    fn each_marker_takes_its_color() {
+        let t = &MUTED;
+        let cases = [
+            ("[ ]", t.marker_open()),
+            ("[_]", t.marker_open()),
+            ("[x]", t.marker_done()),
+            ("[-]", t.marker_cancelled()),
+            ("[i]", t.marker_info()),
+            ("[!]", t.marker_important()),
+            ("[?]", t.marker_question()),
+            ("[.]", t.marker_important()),
+            ("[..]", t.marker_important()),
+            ("[·]", t.marker_important()),
+        ];
+        for (marker, ink) in cases {
+            let raw = format!("write {marker} report");
+            let style = marker_style(&raw, marker, StatusMarkers::Fg)
+                .unwrap_or_else(|| panic!("{marker} not rendered as its own span"));
+            assert_eq!(style.fg, Some(ink.color), "{marker}");
+            assert_eq!(style.bg, None, "{marker}");
+        }
+    }
+
+    #[test]
+    fn marker_fallbacks_follow_base_palette() {
+        let t = &MUTED;
+        assert_eq!(t.marker_open(), t.overdue);
+        assert_eq!(t.marker_done(), t.project);
+        assert_eq!(t.marker_cancelled(), t.dim);
+        assert_eq!(t.marker_info(), t.pri_d);
+        assert_eq!(t.marker_important(), t.context);
+        assert_eq!(t.marker_question(), t.accent);
+    }
+
+    #[test]
+    fn marker_at_line_edges_counts() {
+        assert!(marker_style("[ ] start", "[ ]", StatusMarkers::Fg).is_some());
+        assert!(marker_style("end [ ]", "[ ]", StatusMarkers::Fg).is_some());
+        assert!(marker_style("end [x]", "[x]", StatusMarkers::Fg).is_some());
+    }
+
+    #[test]
+    fn marker_must_stand_alone() {
+        let marker_fgs = [
+            MUTED.marker_done().color,
+            MUTED.marker_open().color,
+            MUTED.marker_important().color,
+        ];
+        for raw in ["a [x]y b", "a y[x] b", "a [ ]y b", "a [..]. b"] {
+            let spans = marker_spans(raw, StatusMarkers::Fg);
+            assert!(
+                spans
+                    .iter()
+                    .all(|(_, s)| !s.fg.is_some_and(|c| marker_fgs.contains(&c))),
+                "{raw}: {spans:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn double_dot_marker_is_one_span() {
+        let spans = marker_spans("a [..] b", StatusMarkers::Fg);
+        assert!(spans.iter().any(|(t, _)| t == "[..]"));
+        assert!(!spans.iter().any(|(t, _)| t == "[.]"));
+        let spans = marker_spans("a [.] b", StatusMarkers::Fg);
+        assert!(spans.iter().any(|(t, _)| t == "[.]"));
+    }
+
+    #[test]
+    fn off_mode_renders_markers_plain() {
+        let plain = marker_style("a [x] b", "[x]", StatusMarkers::Off).unwrap();
+        let word = marker_style("a [x] b", "b", StatusMarkers::Off).unwrap();
+        assert_eq!(plain, word);
+        // `[ ]` keeps the plain whitespace split when off.
+        let spans = marker_spans("a [ ] b", StatusMarkers::Off);
+        assert!(!spans.iter().any(|(t, _)| t == "[ ]"));
+    }
+
+    #[test]
+    fn bg_mode_colors_background() {
+        let style = marker_style("a [!] b", "[!]", StatusMarkers::Bg).unwrap();
+        assert_eq!(style.bg, Some(MUTED.marker_important().color));
+        assert_eq!(style.fg, Some(MUTED.bg.color));
+    }
+
+    #[test]
+    fn markers_leave_other_tokens_untouched() {
+        let style = marker_style("[x] +proj", "+proj", StatusMarkers::Bg).unwrap();
+        assert_eq!(style.fg, Some(MUTED.project.color));
+        assert_eq!(style.bg, None);
+    }
+
+    #[test]
+    fn marker_override_key_applies() {
+        let mut theme = MUTED;
+        let ink = Ink {
+            color: Color::Rgb(1, 2, 3),
+            mods: Modifier::ITALIC,
+        };
+        theme.el.marker_done = Some(ink);
+        assert_eq!(theme.marker_done(), ink);
+        // The override's style words reach the rendered marker too.
+        let task = parse_line("a [x] b").unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            status_markers: StatusMarkers::Fg,
+            ..RowOpts::default()
+        };
+        let line = build_line(&task, opts, &theme);
+        let style = span_style(&line, "[x]");
+        assert_eq!(style.fg, Some(ink.color));
+        assert!(
+            style
+                .add_modifier
+                .contains(Modifier::ITALIC | Modifier::BOLD)
+        );
     }
 }

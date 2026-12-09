@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::types::{Density, FilterOrder, FilterSection, GroupBy, Sort};
 use crate::app::WeekStart;
-use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT};
+use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT, StatusMarkers};
 use crate::search::SearchMode;
 use crate::theme::{self, Theme};
 
@@ -64,6 +64,9 @@ pub struct Prefs {
     /// through, in order. Never empty. Config-only (no in-app toggle); see
     /// `Config::priorities`.
     pub priority_presets: Vec<char>,
+    /// Bracket status marker coloring. Config-only; see
+    /// `Config::status_markers`.
+    pub status_markers: StatusMarkers,
     /// Project/context order in the sidebar and pickers. Config-only; see
     /// `Config::filter_order`.
     pub filter_order: FilterOrder,
@@ -125,6 +128,7 @@ impl Prefs {
             } else {
                 cfg.priorities
             },
+            status_markers: cfg.status_markers.unwrap_or_default(),
             filter_order: cfg.filter_order.unwrap_or_default(),
             filter_sections: if cfg.filter_sections.is_empty() {
                 FilterSection::DEFAULT_ORDER.to_vec()

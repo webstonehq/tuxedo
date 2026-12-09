@@ -20,6 +20,7 @@ expression: buffer_to_text(&buf)
    show future in list         off  (F to toggle)                                                   
    show blocked in list        on  (B to toggle)                                                    
    relative dates              off  (R to toggle)                                                   
+   status markers              off                                                                  
                                                                                                     
  BEHAVIOR                                                                                           
    default sort                priority (S to cycle)                                                
@@ -28,7 +29,6 @@ expression: buffer_to_text(&buf)
                                                                                                     
  KEYBINDINGS                                                                                        
                                press ? for the full list                                            
-                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

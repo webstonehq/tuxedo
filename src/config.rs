@@ -131,6 +131,9 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// How bracket status markers (`[ ]`, `[x]`, `[!]`, ...) in task text are
+    /// colored. `None` means off. Serialized as `status_markers = "fg"`.
+    pub status_markers: Option<StatusMarkers>,
     /// Order of projects/contexts in the filters sidebar and the `fp`/`fc`
     /// pickers. `None` means `count`. Serialized as `filter_order = alpha`.
     pub filter_order: Option<FilterOrder>,
@@ -178,6 +181,40 @@ pub fn display_date<'a>(iso: &'a str, fmt: Option<&str>) -> Cow<'a, str> {
     match chrono::NaiveDate::parse_from_str(iso, DEFAULT_DATE_FORMAT) {
         Ok(d) => Cow::Owned(d.format(fmt).to_string()),
         Err(_) => Cow::Borrowed(iso),
+    }
+}
+
+/// Rendering mode for bracket status markers in task rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StatusMarkers {
+    /// Markers render as plain text.
+    #[default]
+    Off,
+    /// Marker characters take the marker color.
+    Fg,
+    /// Marker gets a colored background.
+    Bg,
+}
+
+impl StatusMarkers {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fg => "fg",
+            Self::Bg => "bg",
+        }
+    }
+}
+
+impl std::str::FromStr for StatusMarkers {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "off" => Ok(Self::Off),
+            "fg" => Ok(Self::Fg),
+            "bg" => Ok(Self::Bg),
+            _ => Err(()),
+        }
     }
 }
 
@@ -383,6 +420,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "search_mode" => c.search_mode = v.parse().ok(),
         "filter_order" => c.filter_order = v.parse().ok(),
         "filter_sections" => c.filter_sections = FilterSection::parse_list(v),
+        "status_markers" => c.status_markers = v.parse().ok(),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -521,6 +559,11 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         string(&joined.join(", "))
     });
     set(root, "filter_sections", sections);
+    set(
+        root,
+        "status_markers",
+        c.status_markers.map(|v| string(v.as_str())),
+    );
     let autocomplete = c.include_in_autocomplete.as_ref().map(|a| match a {
         ArchiveAutocomplete::All => Value::from(true),
         ArchiveAutocomplete::Tags(tags) => string(&tags.join(", ")),
@@ -781,6 +824,7 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Alpha),
             filter_sections: vec![
                 FilterSection::Saved,
@@ -1154,6 +1198,7 @@ mod tests {
             mouse: Some(false),
             search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            status_markers: Some(StatusMarkers::Bg),
             filter_order: Some(FilterOrder::Count),
             filter_sections: Vec::new(),
             date_format: Some("%a %b %e".into()),
@@ -1208,6 +1253,7 @@ relative_dates = true
 search_mode = "substring"
 filter_order = "alpha"
 filter_sections = ["saved", "projects"]
+status_markers = "bg"
 link = { github = "https://github.com/o/r/issues/{}" }
 future_option = { nested = [1, 2] }
 
@@ -1248,6 +1294,7 @@ weekly = "report" # trailing comment
                 FilterSection::Contexts
             ]
         );
+        assert_eq!(c.status_markers, Some(StatusMarkers::Bg));
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(
             c.link_templates,
@@ -1282,6 +1329,7 @@ weekly = "report" # trailing comment
             "search_mode = substring",
             "filter_order = alpha",
             "filter_sections = saved, projects",
+            "status_markers = fg",
         ] {
             assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
         }
@@ -1341,6 +1389,10 @@ weekly = "report" # trailing comment
                 FilterSection::Projects
             ]
         );
+        assert_eq!(
+            parse("status_markers = fg\n").status_markers,
+            Some(StatusMarkers::Fg)
+        );
         // One bare value sends the whole file through the legacy reader;
         // its valid lines still load.
         let c = parse("show_left = false\ntheme = Muted Slate\n");
@@ -1371,6 +1423,7 @@ relative_dates = on
 search_mode = substring
 filter_order = alpha
 filter_sections = contexts, saved
+status_markers = fg
 ";
         fs::write(&path, legacy).expect("write legacy");
         let loaded = Config::load_from(&path);
@@ -1390,6 +1443,7 @@ filter_sections = contexts, saved
                 FilterSection::Projects
             ]
         );
+        assert_eq!(loaded.status_markers, Some(StatusMarkers::Fg));
         assert_eq!(
             loaded.hooks.before_mutation,
             Some(PathBuf::from("/opt/tuxedo/guard"))
@@ -1412,6 +1466,7 @@ filter_sections = contexts, saved
             body.contains("filter_sections = \"contexts, saved, projects\"\n"),
             "{body}"
         );
+        assert!(body.contains("status_markers = \"fg\"\n"), "{body}");
         assert!(
             body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
             "{body}"

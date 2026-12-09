@@ -147,6 +147,8 @@ element you leave out keeps falling back to the base field shown.
 | `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
 | `header.sort` | `sort:` label | `accent` |
 | `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+| `marker.open` `marker.done` `marker.cancelled` | `[ ]`/`[_]`, `[x]`, `[-]` status markers | `overdue`, `project`, `dim` |
+| `marker.info` `marker.important` `marker.question` | `[i]`, `[!]` (and the `[.]` `[..]` `[·]` WIP dots), `[?]` status markers | `pri_d`, `context`, `accent` |
 | `list.overdue_text` | body text of open, overdue tasks | default body color |
 | `list.cursor_fg` | all text on the cursor row (when set, it replaces token colors there; the Terminal theme uses black on white) | `fg` |
 
@@ -1037,6 +1039,31 @@ include_in_autocomplete = "+garden, @errands"
 
 The setting is config-only and hot-reloads.
 
+### Status markers
+
+Bracket status markers in task text can be color-coded. It is off by
+default; turn it on with:
+
+```toml
+status_markers = "fg"   # color the marker characters
+# status_markers = "bg" # or color the marker background
+```
+
+| Marker | Meaning | Theme key |
+| --- | --- | --- |
+| `[ ]` `[_]` | open | `marker.open` |
+| `[x]` | done | `marker.done` |
+| `[-]` | cancelled | `marker.cancelled` |
+| `[i]` | info | `marker.info` |
+| `[!]` | important | `marker.important` |
+| `[.]` `[..]` `[·]` | in progress | `marker.important` |
+| `[?]` | question | `marker.question` |
+
+A marker counts only when it stands alone, separated by whitespace or the
+line edge (`[x]y` stays plain). Only the marker itself is colored, in the
+list and archive views. Recolor markers with the per-element theme keys
+above (see [Custom themes](#custom-themes)). The setting is config-only and
+hot-reloads.
 ### Date format
 
 Dates show as ISO `YYYY-MM-DD` by default. Set `date_format` to any

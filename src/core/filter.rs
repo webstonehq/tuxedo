@@ -117,19 +117,16 @@ pub fn resolve_needle(needle: &str, today: &str) -> ResolvedNeedle {
 }
 
 /// Project / context / search predicate, shared by every view that honors
-/// user filters. `needle` matches as a case-insensitive subsequence of the
-/// task body — chars must appear in order, gaps allowed. When it carries a
-/// resolved `due:` range, that's matched against `t.due` instead; see
-/// [`resolve_needle`].
+/// user filters. A task must carry ANY selected project and ANY selected
+/// context (each check skipped when nothing is selected). `needle` matches
+/// as a case-insensitive subsequence of the task body — chars must appear in
+/// order, gaps allowed. When it carries a resolved `due:` range, that's
+/// matched against `t.due` instead; see [`resolve_needle`].
 pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNeedle>) -> bool {
-    if let Some(p) = &filter.project
-        && !t.projects.iter().any(|x| x == p)
-    {
+    if !filter.projects.is_empty() && !t.projects.iter().any(|x| filter.projects.contains(x)) {
         return false;
     }
-    if let Some(c) = &filter.context
-        && !t.contexts.iter().any(|x| x == c)
-    {
+    if !filter.contexts.is_empty() && !t.contexts.iter().any(|x| filter.contexts.contains(x)) {
         return false;
     }
     if let Some(needle) = needle {

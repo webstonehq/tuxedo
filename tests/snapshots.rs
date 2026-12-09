@@ -452,6 +452,7 @@ fn insert_calendar_for_due() {
             target: CalendarTarget::Due,
             focused: chrono::NaiveDate::from_ymd_opt(2026, 5, 7).expect("static date"),
             anchor: None,
+            bulk: false,
         })));
     snapshot_app("insert_calendar_for_due", &app);
 }

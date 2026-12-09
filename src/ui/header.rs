@@ -9,14 +9,22 @@ use crate::theme::{InkStyle, Theme};
 
 /// Build the human-readable filter chip shown in the header. Project,
 /// context, and search combine as AND'd filters, so every active one must
-/// appear in the label. `None` when no filter is active.
+/// appear in the label; several projects (or contexts) are alternatives and
+/// join with `|`. `None` when no filter is active.
 pub fn filter_label(filter: &Filter) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(p) = &filter.project {
-        parts.push(format!("+{p}"));
+    let any_of = |sigil: char, names: &[String]| {
+        names
+            .iter()
+            .map(|n| format!("{sigil}{n}"))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    if !filter.projects.is_empty() {
+        parts.push(any_of('+', &filter.projects));
     }
-    if let Some(c) = &filter.context {
-        parts.push(format!("@{c}"));
+    if !filter.contexts.is_empty() {
+        parts.push(any_of('@', &filter.contexts));
     }
     if !filter.search.is_empty() {
         parts.push(format!("/{}", filter.search));
@@ -84,8 +92,8 @@ mod tests {
 
     fn filter(project: Option<&str>, context: Option<&str>, search: &str) -> Filter {
         Filter {
-            project: project.map(String::from),
-            context: context.map(String::from),
+            projects: project.into_iter().map(String::from).collect(),
+            contexts: context.into_iter().map(String::from).collect(),
             search: search.to_string(),
         }
     }
@@ -125,5 +133,15 @@ mod tests {
             filter_label(&filter(Some("shop"), Some("home"), "milk")),
             Some("+shop @home /milk".to_string())
         );
+    }
+
+    #[test]
+    fn several_projects_and_contexts_all_show() {
+        let f = Filter {
+            projects: vec!["shop".into(), "work".into()],
+            contexts: vec!["home".into(), "pc".into()],
+            search: String::new(),
+        };
+        assert_eq!(filter_label(&f), Some("+shop|+work @home|@pc".to_string()));
     }
 }

@@ -1,7 +1,7 @@
 use super::Store;
 use super::outcome::{
-    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, CompleteOutcome, DeleteOutcome,
-    EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
+    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, BulkUpdateOutcome, CompleteOutcome,
+    DeleteOutcome, EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
 };
 use crate::core::outcome::RenameOutcome;
 use crate::hooks::HookEvent;
@@ -487,6 +487,42 @@ impl Store {
         match self.persist_with_hook(HookEvent::Delete) {
             Ok(()) => BulkDeleteOutcome::Done { deleted },
             Err(e) => BulkDeleteOutcome::Error(e),
+        }
+    }
+
+    /// Apply `edit` to each task in `indices` as one undo step (Visual-mode
+    /// `+`, `c`, `p`, `r`, `#`). Edits run on copies: if any is rejected,
+    /// nothing is written. Tasks whose line comes out unchanged don't count;
+    /// when none change, no history entry is recorded.
+    pub fn update_many<F>(&mut self, indices: &[usize], mut edit: F) -> BulkUpdateOutcome
+    where
+        F: FnMut(&mut todo::Task) -> Result<(), TagError>,
+    {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return BulkUpdateOutcome::Aborted(other),
+        }
+        let mut updated = Vec::new();
+        for &abs in indices.iter().filter(|&&i| i < self.tasks.len()) {
+            let mut task = self.tasks[abs].clone();
+            match edit(&mut task) {
+                Ok(()) if task.raw != self.tasks[abs].raw => updated.push((abs, task)),
+                Ok(()) => {}
+                Err(TagError::Invalid) => return BulkUpdateOutcome::InvalidName,
+                Err(TagError::Parse(e)) => return BulkUpdateOutcome::Error(StoreError::Parse(e)),
+            }
+        }
+        if updated.is_empty() {
+            return BulkUpdateOutcome::Unchanged;
+        }
+        self.push_history();
+        let changed = updated.len();
+        for (abs, task) in updated {
+            self.tasks[abs] = task;
+        }
+        match self.persist_with_hook(HookEvent::Update) {
+            Ok(()) => BulkUpdateOutcome::Done { changed },
+            Err(e) => BulkUpdateOutcome::Error(e),
         }
     }
 }
@@ -1082,5 +1118,34 @@ mod tests {
         assert_eq!(store.tasks().len(), 2);
         assert_eq!(store.tasks()[0].raw, "a");
         assert_eq!(store.tasks()[1].raw, "c");
+    }
+
+    #[test]
+    fn update_many_is_one_undo_step_and_skips_unchanged() {
+        let mut store = build_store("a +work\nb\nc\n");
+        let out = store.update_many(&[0, 1], |t| t.add_project("work").map(|_| ()));
+        assert!(matches!(out, BulkUpdateOutcome::Done { changed: 1 }));
+        assert_eq!(store.tasks()[1].raw, "b +work");
+        assert!(matches!(
+            store.update_many(&[0, 1], |t| t.add_project("work").map(|_| ())),
+            BulkUpdateOutcome::Unchanged
+        ));
+        store.update_many(&[0, 1, 2], |t| t.add_context("home").map(|_| ()));
+        assert!(store.tasks().iter().all(|t| t.contexts == ["home"]));
+        store.undo();
+        assert_eq!(store.tasks()[0].raw, "a +work");
+        assert_eq!(store.tasks()[1].raw, "b +work");
+        assert_eq!(store.tasks()[2].raw, "c");
+    }
+
+    #[test]
+    fn update_many_rejects_invalid_without_writing() {
+        let mut store = build_store("a\nb\n");
+        assert!(matches!(
+            store.update_many(&[0, 1], |t| t.add_project("two words").map(|_| ())),
+            BulkUpdateOutcome::InvalidName
+        ));
+        assert_eq!(store.tasks()[0].raw, "a");
+        assert!(matches!(store.undo(), crate::core::UndoOutcome::Nothing));
     }
 }

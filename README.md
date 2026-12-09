@@ -457,6 +457,14 @@ The modal keys below apply in Normal mode:
 | `Esc` (in Normal) | cancel and close |
 | `Enter` (in Insert and Normal) | save |
 
+### Date picker
+
+Typing `due:` or `t:` in the dialog (or picking `/due` / `/t` from the slash
+menu) opens a calendar. `h`/`j`/`k`/`l` (or the arrows) move the focused day,
+`w` / `W` jump one week forward / back and `m` / `M` one month forward / back
+from the focused date, `t` and `T` jump to today and tomorrow, `x` clears the
+date, `Enter` writes it and `Esc` cancels.
+
 ### Filtering, sort, view
 
 | Key | Action |

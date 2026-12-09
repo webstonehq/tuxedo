@@ -68,6 +68,9 @@ pub struct Task {
     /// Values of every `p:` tag, in order. Each names the `id:` of a task
     /// that waits on this one.
     pub parents: Vec<String>,
+    /// Value of the first `status:` tag, if present: the task's board
+    /// column. Later duplicates are ignored, like `due:`.
+    pub status: Option<String>,
 }
 
 pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
@@ -114,6 +117,7 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
     let notes = find_quoted_kv(rest, "note");
     let id = find_kv(rest, "id");
     let parents = find_kv_all(rest, "p");
+    let status = find_kv(rest, "status");
     let clean_raw = body_after_quoted_kv(line);
 
     Ok(Task {
@@ -132,6 +136,7 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
         notes,
         id,
         parents,
+        status,
     })
 }
 
@@ -266,6 +271,33 @@ fn is_valid_key(k: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Set the single-valued `key:value` tag on `raw`. Replaces the first
+/// `key:` token in place, drops later duplicates, and appends the token when
+/// none exists; `None` removes every one. Quoted values (`note:"..."`) are
+/// not `key:value` tokens and stay untouched. Whitespace between tokens is
+/// normalized to single spaces.
+pub fn set_kv(raw: &str, key: &str, value: Option<&str>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut placed = false;
+    for tok in raw.split_whitespace() {
+        let is_key = tok
+            .split_once(':')
+            .is_some_and(|(k, v)| k == key && !v.is_empty() && !v.starts_with('"'));
+        if !is_key {
+            out.push(tok.to_string());
+        } else if !placed {
+            placed = true;
+            if let Some(v) = value {
+                out.push(format!("{key}:{v}"));
+            }
+        }
+    }
+    if !placed && let Some(v) = value {
+        out.push(format!("{key}:{v}"));
+    }
+    out.join(" ")
 }
 
 pub fn parse_file(s: &str) -> Vec<Task> {
@@ -604,6 +636,46 @@ fn is_meta_token(tok: &str) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn status_is_the_first_status_tag() {
+        let t = super::parse_line("fix it status:in_review status:done").unwrap();
+        assert_eq!(t.status.as_deref(), Some("in_review"));
+        let t = super::parse_line("no column").unwrap();
+        assert_eq!(t.status, None);
+    }
+
+    #[test]
+    fn set_kv_replaces_in_place_and_drops_duplicates() {
+        assert_eq!(
+            super::set_kv("a status:todo b status:done", "status", Some("doing")),
+            "a status:doing b"
+        );
+    }
+
+    #[test]
+    fn set_kv_appends_when_absent() {
+        assert_eq!(
+            super::set_kv("(A) task +x", "status", Some("todo")),
+            "(A) task +x status:todo"
+        );
+    }
+
+    #[test]
+    fn set_kv_none_removes_every_token() {
+        assert_eq!(
+            super::set_kv("a status:todo b status:done", "status", None),
+            "a b"
+        );
+    }
+
+    #[test]
+    fn set_kv_leaves_quoted_values_and_other_keys_alone() {
+        assert_eq!(
+            super::set_kv(r#"a note:"x" mystatus:1"#, "note", Some("y")),
+            r#"a note:"x" mystatus:1 note:y"#
+        );
+    }
+
     use super::*;
 
     #[cfg(unix)]

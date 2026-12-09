@@ -11,6 +11,18 @@ use crate::todo::{self, TagError};
 
 impl Store {
     pub fn toggle_complete(&mut self, abs: usize) -> CompleteOutcome {
+        self.toggle_complete_with_status(abs, None)
+    }
+
+    /// [`Store::toggle_complete`] that also rewrites the `status:` tag in the
+    /// same edit (one undo step): `Some(Some(v))` sets `status:v`,
+    /// `Some(None)` removes it, `None` leaves it alone. Keeps a configured
+    /// `done_status` column and completion in sync.
+    pub fn toggle_complete_with_status(
+        &mut self,
+        abs: usize,
+        status: Option<Option<&str>>,
+    ) -> CompleteOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
             other => return CompleteOutcome::Aborted(other),
@@ -77,6 +89,14 @@ impl Store {
         } else {
             self.tasks[abs].mark_done(&self.today)
         };
+        let result = result.and_then(|()| match status {
+            Some(value) => {
+                let raw = todo::set_kv(&self.tasks[abs].raw, "status", value);
+                self.tasks[abs] = todo::parse_line(&raw)?;
+                Ok(())
+            }
+            None => Ok(()),
+        });
         match result {
             Ok(()) => {
                 self.mark_rewritten(abs);
@@ -85,8 +105,13 @@ impl Store {
                     abs + 1
                 });
                 let shift = usize::from(spawned.is_some());
-                let parents = self
-                    .complete_parents(parents.iter().map(|&p| p + shift * usize::from(p > abs)));
+                // Parents completed by the cascade land in the same column
+                // the completed task was moved to (the `done_status`).
+                let parent_status = if was_done { None } else { status.flatten() };
+                let parents = self.complete_parents(
+                    parents.iter().map(|&p| p + shift * usize::from(p > abs)),
+                    parent_status,
+                );
                 if let Err(e) = self.persist_with_hook(event) {
                     return CompleteOutcome::Error(e);
                 }
@@ -98,6 +123,19 @@ impl Store {
             }
             Err(e) => CompleteOutcome::Error(StoreError::Parse(e)),
         }
+    }
+
+    /// Set (`Some`) or remove (`None`) a task's `status:` tag in place.
+    pub fn set_status_at(&mut self, abs: usize, status: Option<&str>) -> EditOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return EditOutcome::Aborted(other),
+        }
+        if abs >= self.tasks.len() {
+            return EditOutcome::OutOfRange;
+        }
+        let new_raw = todo::set_kv(&self.tasks[abs].raw, "status", status);
+        self.rewrite_raw(abs, &new_raw)
     }
 
     /// Set or clear a task's priority outright (CLI `pri` / `depri`).
@@ -480,8 +518,13 @@ impl Store {
     }
 
     /// Bulk-complete the given task indices, spawning recurring successors.
-    /// Indices that are out of range or already done are skipped.
-    pub fn complete_many(&mut self, indices: &[usize]) -> BulkCompleteOutcome {
+    /// Indices that are out of range or already done are skipped. With a
+    /// `done_status`, each completed task also gets `status:<done_status>`.
+    pub fn complete_many(
+        &mut self,
+        indices: &[usize],
+        done_status: Option<&str>,
+    ) -> BulkCompleteOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
             other => return BulkCompleteOutcome::Aborted(other),
@@ -525,6 +568,7 @@ impl Store {
             // `mark_done` only fails if the rewritten line won't parse; the
             // task is then left as-is, like before.
             if self.tasks[abs].mark_done(&self.today).is_ok() {
+                set_done_status(&mut self.tasks[abs], done_status);
                 self.mark_rewritten(abs);
             }
         }
@@ -543,7 +587,7 @@ impl Store {
             self.tasks.insert(abs + 1, parsed);
         }
         let completed = to_complete.len();
-        let parents = self.complete_parents(shifted);
+        let parents = self.complete_parents(shifted, done_status);
         match self.persist_with_hook(HookEvent::Complete) {
             Ok(()) => BulkCompleteOutcome::Done {
                 completed,
@@ -594,13 +638,18 @@ impl Store {
     }
 
     /// Mark done the parents `cascading_parents` picked (already shifted past
-    /// any inserted successors), inside the caller's undo step. Auto-completed
-    /// parents don't spawn a recurring successor. Returns how many it
-    /// completed.
-    fn complete_parents(&mut self, parents: impl IntoIterator<Item = usize>) -> usize {
+    /// any inserted successors), inside the caller's undo step, moving each
+    /// to `done_status` when one is given. Auto-completed parents don't spawn
+    /// a recurring successor. Returns how many it completed.
+    fn complete_parents(
+        &mut self,
+        parents: impl IntoIterator<Item = usize>,
+        done_status: Option<&str>,
+    ) -> usize {
         let mut count = 0;
         for abs in parents {
             if self.tasks[abs].mark_done(&self.today).is_ok() {
+                set_done_status(&mut self.tasks[abs], done_status);
                 self.mark_rewritten(abs);
                 count += 1;
             }
@@ -792,14 +841,26 @@ fn stamp_updated(raw: &str, today: &str) -> String {
     out
 }
 
+/// Set `status:<done_status>` on a just-completed task; no-op without one.
+fn set_done_status(task: &mut todo::Task, done_status: Option<&str>) {
+    if let Some(status) = done_status
+        && let Ok(parsed) = todo::parse_line(&todo::set_kv(&task.raw, "status", Some(status)))
+    {
+        *task = parsed;
+    }
+}
+
 /// Identity of a recurring task for duplicate-spawn detection: the body with
-/// the `due:` and `t:` tokens removed and whitespace normalized. Two
-/// occurrences of the same recurrence share this identity regardless of their
-/// due and threshold dates.
+/// the `due:`, `t:` and `status:` tokens removed and whitespace normalized.
+/// Two occurrences of the same recurrence share this identity regardless of
+/// their due and threshold dates or the board column the live one sits in
+/// (successors are spawned without `status:`).
 fn recurrence_identity(raw: &str) -> String {
     todo::body_after_priority(raw)
         .split_whitespace()
-        .filter(|tok| !tok.starts_with("due:") && !tok.starts_with("t:"))
+        .filter(|tok| {
+            !tok.starts_with("due:") && !tok.starts_with("t:") && !tok.starts_with("status:")
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -851,11 +912,19 @@ fn build_next_instance(
 
     // Substitute the first `due:` with the new value, drop later `due:` dups,
     // and replace the threshold token when it moved. The successor is a new
-    // task, so it doesn't inherit `updated:`.
+    // task, so it doesn't inherit `updated:`. The `status:` tag is dropped
+    // too: the next instance starts like a new task (default column), never
+    // in the column the finished one left from.
     let mut out_tokens: Vec<String> = Vec::new();
     let mut due_seen = false;
     let mut threshold_seen = false;
     for tok in body.split_whitespace() {
+        if tok
+            .strip_prefix("status:")
+            .is_some_and(|v| !v.is_empty() && !v.starts_with('"'))
+        {
+            continue;
+        }
         if let Some(rest) = tok.strip_prefix("due:")
             && !rest.is_empty()
         {
@@ -915,7 +984,7 @@ mod tests {
         let report = store.run_pending_hook().expect("update report").report;
         assert_eq!(report.event, HookEvent::Update);
 
-        store.complete_many(&[0, 1]);
+        store.complete_many(&[0, 1], None);
         let report = store.run_pending_hook().expect("complete report").report;
         assert_eq!(report.event, HookEvent::Complete);
 
@@ -983,7 +1052,7 @@ mod tests {
         // Non-strict recurrence re-anchors on today but keeps the time too.
         let mut store = build_store("Review due:2026-05-01T16:00 rec:1w\n");
         store.set_today("2026-05-09".to_string());
-        store.complete_many(&[0]);
+        store.complete_many(&[0], None);
         assert!(store.tasks()[1].raw.contains("due:2026-05-16T16:00"));
     }
 
@@ -1117,7 +1186,7 @@ mod tests {
     #[test]
     fn complete_many_shifts_absolute_threshold() {
         let mut store = build_store("test due:2026-09-02 t:2026-09-01 rec:+1y\n");
-        store.complete_many(&[0]);
+        store.complete_many(&[0], None);
         assert_eq!(store.tasks()[1].threshold.as_deref(), Some("2027-09-01"));
     }
 
@@ -1222,7 +1291,7 @@ mod tests {
     #[test]
     fn complete_many_stashes_priority_and_spawn_keeps_it() {
         let mut store = build_store("(C) 2026-05-01 water rec:1w\n");
-        store.complete_many(&[0]);
+        store.complete_many(&[0], None);
         assert!(store.tasks()[0].raw.ends_with(" pri:C"));
         assert_eq!(store.tasks()[1].priority, Some('C'));
         assert!(!store.tasks()[1].raw.contains("pri:"));
@@ -1370,7 +1439,7 @@ mod tests {
     fn complete_many_marks_and_spawns() {
         let mut store = build_store("a\nPay rent due:2026-04-15 rec:+1m\nb\nWater plants rec:1w\n");
         store.set_today("2026-05-09".to_string());
-        let out = store.complete_many(&[1, 3]);
+        let out = store.complete_many(&[1, 3], None);
         assert!(matches!(
             out,
             BulkCompleteOutcome::Done {
@@ -1390,7 +1459,7 @@ mod tests {
     #[test]
     fn complete_many_skips_already_done() {
         let mut store = build_store("a\nx 2026-05-05 2026-05-01 b\nc\n");
-        store.complete_many(&[0, 1, 2]);
+        store.complete_many(&[0, 1, 2], None);
         assert!(store.tasks()[0].done);
         assert_eq!(store.tasks()[1].done_date.as_deref(), Some("2026-05-05"));
         assert!(store.tasks()[2].done);
@@ -1481,7 +1550,7 @@ mod tests {
     fn bulk_complete_cascades_after_spawn_shift() {
         let mut store = build_store("water rec:1w\nship id:1\ndocs p:1\ntag p:1\n");
         store.set_complete_parent_with_subtasks(true);
-        let out = store.complete_many(&[0, 2, 3]);
+        let out = store.complete_many(&[0, 2, 3], None);
         assert!(matches!(
             out,
             BulkCompleteOutcome::Done {
@@ -1546,7 +1615,7 @@ mod tests {
 
         let mut store = tracking_store("water rec:1w\nroot id:1\nleaf p:1\n");
         store.set_complete_parent_with_subtasks(true);
-        store.complete_many(&[0, 2]);
+        store.complete_many(&[0, 2], None);
         let raws: Vec<&str> = store.tasks().iter().map(|t| t.raw.as_str()).collect();
         assert_eq!(
             raws,
@@ -1592,7 +1661,7 @@ mod tests {
         assert_eq!(store.tasks()[1].raw, "b +q updated:2026-05-06");
 
         let mut store = tracking_store("a\nb\n");
-        store.complete_many(&[0, 1]);
+        store.complete_many(&[0, 1], None);
         assert!(
             store
                 .tasks()

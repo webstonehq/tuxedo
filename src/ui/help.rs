@@ -186,6 +186,13 @@ fn view(app: &App) -> Section {
                 "filter proj/ctx/due".into(),
             ),
             (
+                keys(
+                    app,
+                    &[PickStatus, StatusNext, StatusPrev, BeginPromptStatus],
+                ),
+                "status filter/move/set".into(),
+            ),
+            (
                 keys(app, &[PickSavedFilter, SaveCurrentFilter]),
                 "saved filter pick/save".into(),
             ),
@@ -201,8 +208,11 @@ fn view(app: &App) -> Section {
                 "archive / calendar".into(),
             ),
             (keys(app, &[ArchiveCompleted]), "archive completed".into()),
-            (keys(app, &[ToggleShowDone]), "show done in list".into()),
-            (keys(app, &[ToggleShowFuture]), "show future in list".into()),
+            // One row for two toggles keeps the overlay within its height.
+            (
+                keys(app, &[ToggleShowDone, ToggleShowFuture]),
+                "show done / future".into(),
+            ),
             (
                 keys(app, &[ToggleShowBlocked]),
                 "show blocked in list".into(),

@@ -456,7 +456,7 @@ mod hook_tests {
         assert!(matches!(&store.add_subtask(0, "pack"), SubtaskOutcome::Error(e) if vetoed(e)));
         assert!(matches!(&store.toggle_complete(2), CompleteOutcome::Error(e) if vetoed(e)));
         assert!(matches!(
-            &store.complete_many(&[2]),
+            &store.complete_many(&[2], None),
             BulkCompleteOutcome::Error(e) if vetoed(e)
         ));
         assert_eq!(raws(&store), ["ship", "root id:1", "leaf p:1"]);
@@ -478,7 +478,7 @@ mod hook_tests {
 
         std::fs::remove_file(dir.join("deny")).unwrap();
         assert!(matches!(
-            store.complete_many(&[2]),
+            store.complete_many(&[2], None),
             BulkCompleteOutcome::Done {
                 completed: 1,
                 spawned: 0,
@@ -488,6 +488,41 @@ mod hook_tests {
         assert!(store.tasks()[1].done && store.tasks()[2].done);
         assert!(matches!(store.undo(), UndoOutcome::Undone));
         assert_eq!(raws(&store), ["ship", "root id:1", "leaf p:1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_rewrites_pass_the_guard_stamp_updated_and_redo() {
+        let (mut store, dir) = store_with_guard(
+            "a status:todo\n",
+            "echo \"$TUXEDO_HOOK_EVENT\" >> \"$TUXEDO_ROOT/events\"\nif [ -e \"$TUXEDO_ROOT/deny\" ]; then echo 'frozen' >&2; exit 1; fi",
+        );
+        store.set_track_updated(true);
+        std::fs::write(dir.join("deny"), "").unwrap();
+        assert!(matches!(
+            store.set_status_at(0, Some("doing")),
+            EditOutcome::Error(StoreError::Vetoed(_))
+        ));
+        assert!(matches!(
+            store.toggle_complete_with_status(0, Some(Some("done"))),
+            CompleteOutcome::Error(StoreError::Vetoed(_))
+        ));
+        assert_eq!(raws(&store), ["a status:todo"]);
+
+        std::fs::remove_file(dir.join("deny")).unwrap();
+        assert!(matches!(
+            store.set_status_at(0, Some("doing")),
+            EditOutcome::Saved { abs: 0 }
+        ));
+        assert_eq!(raws(&store), ["a status:doing updated:2026-05-06"]);
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a status:todo"]);
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a status:doing updated:2026-05-06"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events")).unwrap(),
+            "update\ncomplete\nupdate\nundo\nredo\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

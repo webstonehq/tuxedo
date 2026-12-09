@@ -295,6 +295,10 @@ fn push_token_spans<'a>(
         ));
         return;
     }
+    if let Some(style) = status_token_style(token, task.done, theme) {
+        spans.push(Span::styled(token, style));
+        return;
+    }
     // URLs are picked off before the generic key:value branch — `http:` would
     // otherwise classify as a lowercase key and steal the underline + accent
     // styling that doubles as the OSC 8 hyperlink marker (see `ui::hyperlinks`).
@@ -403,6 +407,15 @@ fn is_hidden_kv(token: &str, hidden_keys: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+/// Accent for a `status:<value>` token, the done color on completed tasks.
+pub(crate) fn status_token_style(token: &str, task_done: bool, theme: &Theme) -> Option<Style> {
+    let value = token.strip_prefix("status:")?;
+    if value.is_empty() || value.starts_with('"') {
+        return None;
+    }
+    Some(Style::default().ink(if task_done { theme.done } else { theme.accent }))
 }
 
 pub(crate) fn url_token_style(task_done: bool, theme: &Theme) -> Style {

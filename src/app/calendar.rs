@@ -142,7 +142,7 @@ impl App {
             }
         }
         for idxs in days.values_mut() {
-            filter::sort_by_prefs(idxs, tasks, Sort::Due);
+            filter::sort_by_prefs(idxs, tasks, Sort::Due, &self.prefs.statuses);
         }
         days
     }

@@ -76,6 +76,28 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     }
                 }
             }
+            FilterSection::Statuses => {
+                // Board order, literal tags only — the same values `fm`
+                // cycles. Hidden until some task carries a `status:` tag.
+                let statuses = app.view_status_counts();
+                if statuses.is_empty() {
+                    continue;
+                }
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(theme, " STATUSES", theme.accent));
+                for (name, count) in statuses {
+                    let active = app.filter.statuses.iter().any(|s| s == name);
+                    row_index.push((lines.len(), FilterTarget::Status(name.to_string())));
+                    lines.push(filter_row(
+                        theme,
+                        "",
+                        name,
+                        count,
+                        active,
+                        theme.accent.color,
+                    ));
+                }
+            }
             FilterSection::Saved => {
                 // Saved filters can't be picked in the archive, so hide them there.
                 let saved = app.saved_filters();

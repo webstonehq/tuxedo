@@ -579,6 +579,19 @@ impl App {
         }
     }
 
+    /// Literal `status:` values of the active view with counts, in board
+    /// order: open tasks in List (and Calendar) view, every done.txt task in
+    /// Archive view. Feeds the STATUSES sidebar and the `fm` picker.
+    pub fn view_status_counts(&self) -> Vec<(&str, usize)> {
+        let statuses = &self.prefs.statuses;
+        match self.view {
+            View::Archive => statuses.counts(self.store.archive().tasks()),
+            View::List | View::Calendar => {
+                statuses.counts(self.store.tasks().iter().filter(|t| !t.done))
+            }
+        }
+    }
+
     /// Read-only view of the archived (`done.txt`) tasks.
     pub fn archive(&self) -> &Archive {
         self.store.archive()
@@ -770,13 +783,15 @@ impl App {
         self.detail_rect.get()
     }
 
-    /// Add `target` to the active project/context filter, or remove it when
-    /// it's already selected. The toggle behind both sidebar and detail-pane
-    /// filter clicks; several projects (or contexts) can be active at once.
+    /// Add `target` to the active project/context/status filter, or remove
+    /// it when it's already selected. The toggle behind both sidebar and
+    /// detail-pane filter clicks; several projects (or contexts, or statuses)
+    /// can be active at once.
     pub fn toggle_filter_target(&mut self, target: FilterTarget) {
         let (selected, name) = match target {
             FilterTarget::Project(name) => (&mut self.filter.projects, name),
             FilterTarget::Context(name) => (&mut self.filter.contexts, name),
+            FilterTarget::Status(name) => (&mut self.filter.statuses, name),
         };
         match selected.iter().position(|n| *n == name) {
             Some(i) => {

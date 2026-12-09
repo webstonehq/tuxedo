@@ -119,7 +119,10 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         "replace" => cmd_text_op(&mut store, pos, json, TextOp::Replace),
         "pri" | "p" => cmd_pri(&mut store, pos, json),
         "depri" | "dp" => cmd_depri(&mut store, pos, json),
-        "done" | "do" | "complete" => cmd_done(&mut store, pos, json),
+        "done" | "do" | "complete" => {
+            let done_status = Config::load().effective_done_status();
+            cmd_done(&mut store, pos, json, done_status.as_deref())
+        }
         "del" | "rm" => cmd_del(&mut store, pos, json, force),
         "archive" => cmd_archive(&mut store, json),
         "list" | "ls" => cmd_list(&store, pos, json),
@@ -422,7 +425,9 @@ fn cmd_depri(store: &mut Store, pos: &[String], json: bool) -> i32 {
     code
 }
 
-fn cmd_done(store: &mut Store, pos: &[String], json: bool) -> i32 {
+/// `done_status` (when configured) is set on each completed task, as `x`
+/// does in the TUI.
+fn cmd_done(store: &mut Store, pos: &[String], json: bool, done_status: Option<&str>) -> i32 {
     if pos.is_empty() {
         return usage("done N...");
     }
@@ -450,7 +455,7 @@ fn cmd_done(store: &mut Store, pos: &[String], json: bool) -> i32 {
             code = err(format!("task {} already done", abs + 1));
             continue;
         }
-        match store.toggle_complete(abs) {
+        match store.toggle_complete_with_status(abs, done_status.map(Some)) {
             CompleteOutcome::Completed { abs, .. } => {
                 completed.push((abs + 1, store.tasks()[abs].clone(), None));
             }
@@ -828,6 +833,30 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn done_applies_done_status_and_spawn_drops_status() {
+        let raw = "a status:todo\nb rec:1d due:2026-05-06 status:doing\nc status:todo\n";
+        let mut store = crate::core::test_support::build_store(raw);
+        let pos = argv(&["1", "2"]);
+        assert_eq!(cmd_done(&mut store, &pos, true, Some("done")), 0);
+        let raws: Vec<&str> = store.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "x 2026-05-06 2026-05-06 a status:done",
+                "x 2026-05-06 2026-05-06 b rec:1d due:2026-05-06 status:done",
+                "2026-05-06 b rec:1d due:2026-05-07",
+                "c status:todo",
+            ]
+        );
+        let mut store = crate::core::test_support::build_store("a status:todo\n");
+        assert_eq!(cmd_done(&mut store, &argv(&["1"]), true, None), 0);
+        assert_eq!(
+            store.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 a status:todo"
+        );
     }
 
     #[test]

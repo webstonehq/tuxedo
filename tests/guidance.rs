@@ -145,7 +145,7 @@ fn status_lists_chord_continuations_while_a_prefix_is_pending() {
     assert!(status.contains("NORMAL f…"), "{status}");
     assert!(
         status.contains(
-            "p filter by project · c filter by context · d filter by due date · \
+            "p filter by project · c filter by context · m filter by status · d filter by due date · \
              f pick saved filter · s save search as filter · g pick task grouping"
         ),
         "{status}"

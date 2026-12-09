@@ -268,6 +268,15 @@ impl KeyBindings {
                     Action::BeginPromptContext
                 }
             }
+            KeyCode::Char('m') => {
+                if chord.consume('f') {
+                    Action::PickStatus
+                } else {
+                    Action::BeginPromptStatus
+                }
+            }
+            KeyCode::Char('>') => Action::StatusNext,
+            KeyCode::Char('<') => Action::StatusPrev,
             KeyCode::Char('/') => Action::BeginSearch,
             KeyCode::Char('?') => Action::OpenHelp,
             KeyCode::Char(',') => Action::OpenSettings,
@@ -498,6 +507,7 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("f", Action::ArmF),
     ("fp", Action::PickProject),
     ("fc", Action::PickContext),
+    ("fm", Action::PickStatus),
     ("fd", Action::PickDueDate),
     ("ff", Action::PickSavedFilter),
     ("fs", Action::SaveCurrentFilter),
@@ -506,6 +516,9 @@ const NORMAL_DEFAULTS: &[(&str, Action)] = &[
     ("za", Action::ToggleGroup),
     ("+", Action::BeginPromptProject),
     ("c", Action::BeginPromptContext),
+    ("m", Action::BeginPromptStatus),
+    (">", Action::StatusNext),
+    ("<", Action::StatusPrev),
     ("[", Action::ToggleLeftPane),
     ("]", Action::ToggleRightPane),
     ("T", Action::OpenThemePicker),
@@ -1247,6 +1260,7 @@ mod tests {
             owned(&[
                 ("p", Action::PickProject),
                 ("c", Action::PickContext),
+                ("m", Action::PickStatus),
                 ("d", Action::PickDueDate),
                 ("f", Action::PickSavedFilter),
                 ("s", Action::SaveCurrentFilter),
@@ -1328,6 +1342,7 @@ mod tests {
         assert_eq!(
             bindings.chord_continuations('f'),
             owned(&[
+                ("m", Action::PickStatus),
                 ("d", Action::PickDueDate),
                 ("s", Action::SaveCurrentFilter),
                 ("g", Action::PickGrouping),

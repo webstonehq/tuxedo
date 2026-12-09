@@ -8,13 +8,13 @@ use crate::app::Filter;
 use crate::theme::{InkStyle, Theme};
 
 /// Build the human-readable filter chip shown in the header. Project,
-/// context, due date, and search combine as AND'd filters, so every active
-/// one must appear in the label; several projects (or contexts) are
-/// alternatives and join with `|`. `show_day` renders the due date the way
+/// context, status, due date, and search combine as AND'd filters, so every
+/// active one must appear in the label; several projects (or contexts, or
+/// statuses) are alternatives and join with `|`. `show_day` renders the due date the way
 /// task rows do. `None` when no filter is active.
 pub fn filter_label(filter: &Filter, show_day: impl Fn(&str) -> String) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    let any_of = |sigil: char, names: &[String]| {
+    let any_of = |sigil: &str, names: &[String]| {
         names
             .iter()
             .map(|n| format!("{sigil}{n}"))
@@ -22,10 +22,13 @@ pub fn filter_label(filter: &Filter, show_day: impl Fn(&str) -> String) -> Optio
             .join("|")
     };
     if !filter.projects.is_empty() {
-        parts.push(any_of('+', &filter.projects));
+        parts.push(any_of("+", &filter.projects));
     }
     if !filter.contexts.is_empty() {
-        parts.push(any_of('@', &filter.contexts));
+        parts.push(any_of("@", &filter.contexts));
+    }
+    if !filter.statuses.is_empty() {
+        parts.push(any_of("status:", &filter.statuses));
     }
     if let Some(d) = &filter.due {
         parts.push(format!("due:{}", show_day(d)));
@@ -163,6 +166,17 @@ mod tests {
             filter_label(&f, |d| crate::config::display_date(d, Some("%d.%m.%Y"))
                 .into_owned()),
             Some("+shop due:06.05.2026 /milk".to_string())
+        );
+    }
+
+    #[test]
+    fn statuses_show_as_alternatives_before_the_due_date() {
+        let mut f = filter(Some("shop"), None, "");
+        f.statuses = vec!["todo".into(), "in_review".into()];
+        f.due = Some("2026-05-06".into());
+        assert_eq!(
+            label(&f),
+            Some("+shop status:todo|status:in_review due:2026-05-06".to_string())
         );
     }
 }

@@ -77,10 +77,91 @@ pub fn due_bucket(task: &Task, today: &str, week_start: &WeekStart) -> ListDueBu
     }
 }
 
-pub fn sort_by_prefs(idxs: &mut [usize], tasks: &[Task], sort: Sort) {
+/// Board columns for the `status:` tag: the configured column order plus
+/// the column untagged tasks display under. Values found in the file but
+/// missing from `order` are still columns; they follow the configured ones
+/// alphabetically.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Statuses {
+    /// Configured column order.
+    pub order: Vec<String>,
+    /// Column for tasks with no `status:` tag. Display-only.
+    pub default: Option<String>,
+}
+
+impl Statuses {
+    /// The column `task` displays under: its tag, else the default column.
+    pub fn of<'a>(&'a self, task: &'a Task) -> Option<&'a str> {
+        task.status.as_deref().or(self.default.as_deref())
+    }
+
+    /// Sort key agreeing with [`Statuses::columns`]: configured columns in
+    /// order, then unknown values alphabetically, then no status at all.
+    pub fn rank<'a>(&'a self, task: &'a Task) -> (usize, Option<&'a str>) {
+        self.rank_of(self.of(task))
+    }
+
+    pub fn rank_of<'a>(&self, status: Option<&'a str>) -> (usize, Option<&'a str>) {
+        match status {
+            Some(s) => match self.order.iter().position(|o| o == s) {
+                Some(i) => (i, None),
+                None => (self.order.len(), Some(s)),
+            },
+            None => (self.order.len() + 1, None),
+        }
+    }
+
+    /// Every column in display order: the configured ones, then values
+    /// found in `tasks` (tag or default) but missing from the config,
+    /// alphabetically.
+    pub fn columns<'a>(&'a self, tasks: &'a [Task]) -> Vec<&'a str> {
+        let mut extra: Vec<&str> = tasks
+            .iter()
+            .filter_map(|t| self.of(t))
+            .filter(|s| !self.order.iter().any(|o| o == s))
+            .collect();
+        extra.sort_unstable();
+        extra.dedup();
+        self.order.iter().map(String::as_str).chain(extra).collect()
+    }
+
+    /// Literal `status:` values on `tasks` with their counts, in board
+    /// order. Feeds the `fm` picker and the STATUSES sidebar, which match
+    /// the raw tag only (never `default`); callers pick the tasks (open ones
+    /// in the list, done.txt in the archive).
+    pub fn counts<'a>(&self, tasks: impl IntoIterator<Item = &'a Task>) -> Vec<(&'a str, usize)> {
+        let mut out: Vec<(&str, usize)> = Vec::new();
+        for s in tasks.into_iter().filter_map(|t| t.status.as_deref()) {
+            match out.iter_mut().find(|(n, _)| *n == s) {
+                Some((_, c)) => *c += 1,
+                None => out.push((s, 1)),
+            }
+        }
+        out.sort_by_key(|(s, _)| self.rank_of(Some(s)));
+        out
+    }
+}
+
+/// Turn user input into a single todo.txt token: trimmed, with inner
+/// whitespace runs collapsed to `_` (`in dev` → `in_dev`).
+pub fn status_slug(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join("_")
+}
+
+/// Group-header label for a status value: uppercased, `_`/`-` as spaces.
+pub fn status_label(s: &str) -> String {
+    s.replace(['_', '-'], " ").to_uppercase()
+}
+
+pub fn sort_by_prefs(idxs: &mut [usize], tasks: &[Task], sort: Sort, statuses: &Statuses) {
     match sort {
         Sort::Priority => idxs.sort_by(cmp_priority(tasks)),
         Sort::Due => idxs.sort_by(cmp_due(tasks)),
+        Sort::Status => {
+            // Stable: priority inside a column, file order on ties.
+            idxs.sort_by_key(|&i| tasks[i].priority.unwrap_or('Z'));
+            idxs.sort_by_key(|&i| statuses.rank(&tasks[i]));
+        }
         Sort::File => { /* preserve order */ }
     }
 }
@@ -119,12 +200,13 @@ pub fn resolve_needle(needle: &str, today: &str, mode: SearchMode) -> ResolvedNe
     }
 }
 
-/// Project / context / search predicate, shared by every view that honors
-/// user filters. A task must carry ANY selected project and ANY selected
-/// context (each check skipped when nothing is selected). `needle` matches
-/// the task body case-insensitively, as a subsequence or contiguous substring
-/// per its [`SearchMode`]. When it carries a resolved `due:` range, that's
-/// matched against `t.due` instead; see [`resolve_needle`].
+/// Project / context / status / due / search predicate, shared by every
+/// view that honors user filters. A task must carry ANY selected project,
+/// ANY selected context and ANY selected `status:` value (each check skipped
+/// when nothing is selected). `needle` matches the task body
+/// case-insensitively, as a subsequence or contiguous substring per its
+/// [`SearchMode`]. When it carries a resolved `due:` range, that's matched
+/// against `t.due` instead; see [`resolve_needle`].
 pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNeedle>) -> bool {
     if !filter.projects.is_empty() && !t.projects.iter().any(|x| filter.projects.contains(x)) {
         return false;
@@ -134,6 +216,14 @@ pub fn passes_user_filter(t: &Task, filter: &Filter, needle: Option<&ResolvedNee
     }
     if let Some(d) = &filter.due
         && t.due.as_deref() != Some(d.as_str())
+    {
+        return false;
+    }
+    if !filter.statuses.is_empty()
+        && !t
+            .status
+            .as_ref()
+            .is_some_and(|s| filter.statuses.contains(s))
     {
         return false;
     }
@@ -564,8 +654,80 @@ big rocks due:2026-08-01
             "(A) later due:2026-06-20\n(B) middle\n(A) same first due:2026-06-01\n(A) sooner due:2026-05-01\n(A) same second due:2026-06-01\nnone\n",
         );
         let mut indices = vec![0, 1, 2, 3, 4, 5];
-        sort_by_prefs(&mut indices, &tasks, Sort::Priority);
+        sort_by_prefs(&mut indices, &tasks, Sort::Priority, &Statuses::default());
         assert_eq!(indices, [3, 2, 4, 0, 1, 5]);
+    }
+
+    fn board() -> Statuses {
+        Statuses {
+            order: vec!["todo".into(), "doing".into(), "done".into()],
+            default: None,
+        }
+    }
+
+    #[test]
+    fn status_sort_orders_configured_then_unknown_then_none() {
+        let tasks = crate::todo::parse_file(
+            "none\n(B) b status:doing\nz status:zzz\n(A) a status:doing\nt status:todo\nq status:qa\n",
+        );
+        let mut indices: Vec<usize> = (0..tasks.len()).collect();
+        sort_by_prefs(&mut indices, &tasks, Sort::Status, &board());
+        assert_eq!(indices, [4, 3, 1, 5, 2, 0]);
+    }
+
+    #[test]
+    fn status_columns_follow_config_then_file_values_alphabetically() {
+        let tasks = crate::todo::parse_file("a status:zzz\nb status:qa\nc status:todo\nd\n");
+        assert_eq!(
+            board().columns(&tasks),
+            ["todo", "doing", "done", "qa", "zzz"]
+        );
+    }
+
+    #[test]
+    fn status_counts_cover_literal_tags_in_board_order() {
+        let statuses = Statuses {
+            default: Some("todo".into()),
+            ..board()
+        };
+        let tasks = crate::todo::parse_file(
+            "a status:qa\nb status:doing\nc\nx 2026-01-01 d status:todo\ne status:doing\n",
+        );
+        let open = tasks.iter().filter(|t| !t.done);
+        assert_eq!(statuses.counts(open), [("doing", 2), ("qa", 1)]);
+    }
+
+    #[test]
+    fn default_status_places_untagged_tasks() {
+        let statuses = Statuses {
+            default: Some("doing".into()),
+            ..board()
+        };
+        let tasks = crate::todo::parse_file("untagged\nt status:todo\n");
+        let mut indices = vec![0, 1];
+        sort_by_prefs(&mut indices, &tasks, Sort::Status, &statuses);
+        assert_eq!(indices, [1, 0]);
+        assert_eq!(statuses.of(&tasks[0]), Some("doing"));
+    }
+
+    #[test]
+    fn status_filter_matches_the_literal_tag_only() {
+        let tasks = crate::todo::parse_file("a status:todo\nb status:todo_later\nc\n");
+        let filter = Filter {
+            statuses: vec!["todo".into()],
+            ..Filter::default()
+        };
+        let hits: Vec<bool> = tasks
+            .iter()
+            .map(|t| passes_user_filter(t, &filter, None))
+            .collect();
+        assert_eq!(hits, [true, false, false]);
+    }
+
+    #[test]
+    fn status_slug_and_label() {
+        assert_eq!(status_slug("  in   dev "), "in_dev");
+        assert_eq!(status_label("in_dev-ops"), "IN DEV OPS");
     }
 
     #[test]

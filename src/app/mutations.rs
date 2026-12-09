@@ -3,10 +3,11 @@
 //! returned outcome to a flash message and refreshes the visible cache/cursor.
 //! All task logic (recurrence, persistence, reconciliation) lives in the store.
 
-use super::App;
-use super::repeat::{Repeatable, TaskEdit};
+use super::repeat::{Repeatable, StatusMove, TaskEdit};
 use super::types::{AddOutcome, Mode, Sort, View};
+use super::{App, Prefs};
 use crate::core::AddOutcome as CoreAdd;
+use crate::core::filter::status_slug;
 use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
     PriorityOutcome, RenameOutcome, SubtaskOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
@@ -16,10 +17,11 @@ use crate::nl;
 use crate::note;
 use crate::todo::{self, Task};
 
-fn same_sort_key(sort: Sort, a: &Task, b: &Task) -> bool {
-    match sort {
+fn same_sort_key(prefs: &Prefs, a: &Task, b: &Task) -> bool {
+    match prefs.sort {
         Sort::Priority => a.priority == b.priority && a.due == b.due && a.due_time == b.due_time,
         Sort::Due => a.due == b.due && a.due_time == b.due_time && a.priority == b.priority,
+        Sort::Status => prefs.statuses.of(a) == prefs.statuses.of(b) && a.priority == b.priority,
         Sort::File => true,
     }
 }
@@ -42,7 +44,9 @@ fn rename_in(selected: &mut [String], from: &str, to: &str) {
 
 impl App {
     pub fn toggle_complete(&mut self, abs: usize) {
-        match self.store.toggle_complete(abs) {
+        let status = self.done_status_sync(abs);
+        let status = status.as_ref().map(Option::as_deref);
+        match self.store.toggle_complete_with_status(abs, status) {
             CompleteOutcome::Completed { abs, parents } => {
                 self.record_change(Repeatable::ToggleComplete);
                 self.flash(format!("completed{}", parents_note(parents)));
@@ -96,7 +100,7 @@ impl App {
         // Neighbours may trade places only within one sort tie of one group.
         let same_slot = |a: usize, b: usize| {
             self.visible_groups[a] == self.visible_groups[b]
-                && same_sort_key(self.prefs.sort, task(a), task(b))
+                && same_sort_key(&self.prefs, task(a), task(b))
         };
         let tree_parent = |pos: usize| self.visible_tree[pos].parent;
         let moving_selection = self.mode == Mode::Visual && !self.selection.is_empty();
@@ -172,6 +176,7 @@ impl App {
                 self.flash(match self.prefs.sort {
                     Sort::Priority => "edge of priority/due group",
                     Sort::Due => "edge of due/priority group",
+                    Sort::Status => "edge of status/priority group",
                     Sort::File => "edge of list",
                 });
             }
@@ -328,6 +333,159 @@ impl App {
             },
             Ok(None) => self.flash("no changes"),
             Err(e) => self.flash(format!("{e:#}")),
+        }
+    }
+
+    /// The `status:` rewrite that keeps `done_status` in step with `x` on
+    /// task `abs`: completing sets the done column; reopening a task in the
+    /// done column moves it to the column before it (dropping the tag when
+    /// the done column is first). `None` leaves the tag alone, which is
+    /// always the case without a `done_status`.
+    fn done_status_sync(&self, abs: usize) -> Option<Option<String>> {
+        let done = self.prefs.done_status.as_deref()?;
+        let task = self.store.tasks().get(abs)?;
+        if !task.done {
+            return Some(Some(done.to_string()));
+        }
+        if task.status.as_deref() != Some(done) {
+            return None;
+        }
+        let columns = self.prefs.statuses.columns(self.store.tasks());
+        let pos = columns.iter().position(|c| *c == done)?;
+        Some(pos.checked_sub(1).map(|i| columns[i].to_string()))
+    }
+
+    /// `>` / `<`: move the cursor task (or, in Visual mode, every selected
+    /// task) to the next / previous board column, in the order the status
+    /// sort shows them. Ends don't wrap.
+    pub fn step_status(&mut self, forward: bool) {
+        self.status_move(if forward {
+            StatusMove::Next
+        } else {
+            StatusMove::Prev
+        });
+    }
+
+    /// `m` prompt submit: set the status to `input` (slugged), or remove the
+    /// tag when `input` is blank, on the cursor task or the Visual
+    /// selection. A value the board doesn't know yet becomes its last
+    /// column and is saved to the config.
+    pub fn set_status_from_prompt(&mut self, input: &str) {
+        let value = status_slug(input);
+        let value = (!value.is_empty()).then_some(value);
+        if let Some(v) = &value
+            && self.prefs.add_status(v)
+        {
+            self.save_prefs();
+        }
+        self.status_move(StatusMove::Set(value));
+    }
+
+    fn status_move(&mut self, mv: StatusMove) {
+        if self.bulk_active() {
+            self.move_status_selected(mv);
+            return;
+        }
+        let Some(abs) = self.cur_abs() else {
+            return;
+        };
+        self.move_status(abs, mv);
+    }
+
+    /// Apply `mv` to task `abs` and record it for `.`.
+    pub(super) fn move_status(&mut self, abs: usize, mv: StatusMove) {
+        let Some(task) = self.store.tasks().get(abs) else {
+            return;
+        };
+        let columns = self.status_columns();
+        match mv.target(&self.prefs.statuses, &columns, task) {
+            Ok(value) => {
+                if self.apply_status(abs, value) {
+                    self.record_change(Repeatable::Status(mv));
+                }
+            }
+            Err(msg) => self.flash(msg),
+        }
+    }
+
+    /// Every board column in display order (see
+    /// [`Statuses::columns`](crate::core::filter::Statuses::columns)).
+    pub(super) fn status_columns(&self) -> Vec<String> {
+        self.prefs
+            .statuses
+            .columns(self.store.tasks())
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// True when moving `task` to `value` completes or reopens it: with a
+    /// `done_status`, the done column and completion stay in sync.
+    pub(super) fn status_flips_completion(&self, task: &Task, value: Option<&str>) -> bool {
+        self.prefs
+            .done_status
+            .as_deref()
+            .is_some_and(|done| (value == Some(done)) != task.done)
+    }
+
+    /// Rewrite task `abs`'s `status:` tag. With a `done_status`, moving into
+    /// that column completes the task and moving a done task out reopens
+    /// it, in the same single-line edit. True when the line was written.
+    fn apply_status(&mut self, abs: usize, value: Option<String>) -> bool {
+        let Some(task) = self.store.tasks().get(abs) else {
+            return false;
+        };
+        let flash = match &value {
+            Some(v) => format!("status: {v}"),
+            None => "status cleared".to_string(),
+        };
+        if !self.status_flips_completion(task, value.as_deref()) {
+            return match self.store.set_status_at(abs, value.as_deref()) {
+                EditOutcome::Saved { abs } => {
+                    self.flash(flash);
+                    self.after_mutation(abs);
+                    true
+                }
+                EditOutcome::Aborted(r) => {
+                    self.handle_reconcile_abort(r);
+                    false
+                }
+                EditOutcome::Error(e) => {
+                    self.flash_store_error("status failed", e);
+                    false
+                }
+                EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => false,
+            };
+        }
+        match self
+            .store
+            .toggle_complete_with_status(abs, Some(value.as_deref()))
+        {
+            CompleteOutcome::Completed { abs, parents } => {
+                self.flash(format!("{flash}{}", parents_note(parents)));
+                self.after_mutation(abs);
+                true
+            }
+            CompleteOutcome::Uncompleted { abs } => {
+                self.flash(flash);
+                self.after_mutation(abs);
+                true
+            }
+            CompleteOutcome::CompletedSpawned { abs, next, parents } => {
+                self.selection.insert_index(next);
+                self.flash(format!("{flash}{}", parents_note(parents)));
+                self.after_mutation(abs);
+                true
+            }
+            CompleteOutcome::Aborted(r) => {
+                self.handle_reconcile_abort(r);
+                false
+            }
+            CompleteOutcome::OutOfRange => false,
+            CompleteOutcome::Error(e) => {
+                self.flash_store_error("status failed", e);
+                false
+            }
         }
     }
 
@@ -641,6 +799,213 @@ mod tests {
             "visible cache must be recomputed"
         );
         assert_eq!(app.cursor, 0, "cursor must reset for the new file");
+    }
+
+    fn board(statuses: &[&str], done: Option<&str>) -> Config {
+        Config {
+            statuses: statuses.iter().map(|s| s.to_string()).collect(),
+            done_status: done.map(String::from),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn x_sets_done_status_and_reopen_moves_to_previous_column() {
+        let mut app = build_app("fix it status:in_review\n");
+        app.toggle_complete(0);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 fix it status:done"
+        );
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[0].raw, "2026-05-06 fix it status:in_review");
+        assert!(!app.tasks()[0].done);
+    }
+
+    #[test]
+    fn recurring_spawn_drops_status_on_x_and_on_move_into_done() {
+        let mut app = build_app("a rec:1d due:2026-05-06 status:in_review\n");
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[1].raw, "2026-05-06 a rec:1d due:2026-05-07");
+        let mut app = build_app("a rec:1d due:2026-05-06 status:in_review\n");
+        app.step_status(true);
+        assert!(app.tasks()[0].done);
+        assert_eq!(app.tasks()[1].raw, "2026-05-06 a rec:1d due:2026-05-07");
+    }
+
+    #[test]
+    fn bulk_complete_sets_done_status_and_spawn_drops_status() {
+        let mut app = build_app("a rec:1d due:2026-05-06 status:todo\nb status:todo\n");
+        app.selection.toggle(0);
+        app.selection.toggle(1);
+        app.complete_selected();
+        let raws: Vec<&str> = app.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "x 2026-05-06 2026-05-06 a rec:1d due:2026-05-06 status:done",
+                "2026-05-06 a rec:1d due:2026-05-07",
+                "x 2026-05-06 2026-05-06 b status:done",
+            ]
+        );
+    }
+
+    #[test]
+    fn x_reopen_keeps_a_status_other_than_done_status() {
+        let mut app = build_app("x 2026-05-01 2026-05-01 old status:todo\n");
+        app.prefs.show_done = true;
+        app.recompute_visible();
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[0].raw, "2026-05-01 old status:todo");
+    }
+
+    #[test]
+    fn without_done_status_x_and_moves_leave_each_other_alone() {
+        let mut app = build_app_with_config("a status:b\n", board(&["b", "done"], None));
+        app.toggle_complete(0);
+        assert_eq!(app.tasks()[0].raw, "x 2026-05-06 2026-05-06 a status:b");
+        let mut app = build_app_with_config("a status:b\n", board(&["b", "done"], None));
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:done");
+        assert!(!app.tasks()[0].done);
+    }
+
+    #[test]
+    fn moving_into_done_status_completes_and_out_reopens() {
+        let mut app =
+            build_app_with_config("a status:qa\n", board(&["qa", "shipped"], Some("shipped")));
+        app.prefs.show_done = true;
+        app.recompute_visible();
+        app.step_status(true);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 a status:shipped"
+        );
+        assert_eq!(app.flash_active(), Some("status: shipped"));
+        app.step_status(false);
+        assert_eq!(app.tasks()[0].raw, "2026-05-06 a status:qa");
+        // One undo step per move.
+        app.undo();
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 a status:shipped"
+        );
+    }
+
+    #[test]
+    fn step_status_walks_columns_without_wrapping() {
+        let mut app = build_app_with_config("a\n", board(&["one", "two"], None));
+        app.step_status(false);
+        assert_eq!(app.flash_active(), Some("no status"));
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:one");
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:two");
+        app.step_status(true);
+        assert_eq!(app.flash_active(), Some("edge of statuses"));
+        assert_eq!(app.tasks()[0].raw, "a status:two");
+    }
+
+    #[test]
+    fn step_status_reaches_file_only_values() {
+        let mut app =
+            build_app_with_config("a status:two\nb status:zz\n", board(&["one", "two"], None));
+        app.step_status(true);
+        assert_eq!(app.tasks()[0].raw, "a status:zz");
+    }
+
+    #[test]
+    fn status_prompt_slugs_input_and_appends_new_columns_to_config() {
+        let mut app = build_app_with_config("a\n", board(&["todo"], None));
+        app.set_status_from_prompt("  in   dev ");
+        assert_eq!(app.tasks()[0].raw, "a status:in_dev");
+        assert_eq!(app.prefs.statuses.order, ["todo", "in_dev"]);
+        let saved = Config::load_from(app.config_path.as_ref().expect("config path"));
+        assert_eq!(saved.statuses, ["todo", "in_dev"]);
+        app.set_status_from_prompt("");
+        assert_eq!(app.tasks()[0].raw, "a");
+        assert_eq!(app.flash_active(), Some("status cleared"));
+    }
+
+    #[test]
+    fn parent_completed_by_cascade_lands_in_done_status() {
+        let cfg = Config {
+            complete_parent_with_subtasks: Some(true),
+            ..Config::default()
+        };
+        let raw = "root id:1 status:in_progress\nleaf p:1 status:in_review\n";
+        let mut app = build_app_with_config(raw, cfg.clone());
+        app.toggle_complete(1);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 root id:1 status:done"
+        );
+        assert_eq!(app.flash_active(), Some("completed (+parent)"));
+        // Moving the last subtask into the done column cascades the same way.
+        let mut app = build_app_with_config(raw, cfg.clone());
+        app.cursor = app
+            .visible_indices()
+            .iter()
+            .position(|&i| i == 1)
+            .expect("leaf visible");
+        app.step_status(true);
+        assert!(app.tasks()[1].done);
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 root id:1 status:done"
+        );
+        // Bulk completion too.
+        let mut app = build_app_with_config(raw, cfg);
+        app.selection.toggle(1);
+        app.complete_selected();
+        assert_eq!(
+            app.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 root id:1 status:done"
+        );
+    }
+
+    #[test]
+    fn visual_status_moves_are_one_undo_step_and_repeat_with_dot() {
+        use crate::app::Mode;
+        let mut app = build_app("a status:todo\nb\nc status:in_review\nd\n");
+        app.mode = Mode::Visual;
+        app.selection.toggle(0);
+        app.selection.toggle(1);
+        app.step_status(true);
+        let raws: Vec<&str> = app.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "a status:in_progress",
+                "b status:backlog",
+                "c status:in_review",
+                "d"
+            ]
+        );
+        assert_eq!(app.flash_active(), Some("next status  (2 tasks)"));
+        // `.` on the selection steps each task again.
+        app.repeat_last();
+        assert_eq!(app.tasks()[0].raw, "a status:in_review");
+        assert_eq!(app.tasks()[1].raw, "b status:todo");
+        // Into the done column would complete tasks: refused for a selection.
+        app.set_status_from_prompt("done");
+        assert_eq!(app.tasks()[0].raw, "a status:in_review");
+        assert_eq!(
+            app.flash_active(),
+            Some("selection would complete or reopen tasks: use x")
+        );
+        app.undo();
+        assert_eq!(app.tasks()[0].raw, "a status:in_progress");
+        // `.` outside Visual replays the recorded step on the cursor task.
+        app.selection.clear();
+        app.mode = Mode::Normal;
+        app.cursor = app
+            .visible_indices()
+            .iter()
+            .position(|&i| i == 3)
+            .expect("d visible");
+        app.repeat_last();
+        assert_eq!(app.tasks()[3].raw, "d status:backlog");
     }
 
     #[test]

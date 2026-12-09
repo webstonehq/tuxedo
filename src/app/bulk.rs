@@ -1,5 +1,5 @@
 use super::App;
-use super::repeat::{Repeatable, TaskEdit};
+use super::repeat::{Repeatable, StatusMove, TaskEdit};
 use super::types::Mode;
 use crate::core::{BulkCompleteOutcome, BulkDeleteOutcome, BulkUpdateOutcome};
 use crate::link;
@@ -134,6 +134,39 @@ impl App {
         self.edit_selected(TaskEdit::Github(n.to_string()));
     }
 
+    /// Visual `>` / `<` / `m`: move every selected task one board column
+    /// (each from its own column; tasks at an edge stay put) or into one
+    /// column, as one undo step. With a `done_status`, a move that would
+    /// complete or reopen a selected task is refused: `x` completes a
+    /// selection with its recurrence and parent cascade.
+    pub(super) fn move_status_selected(&mut self, mv: StatusMove) {
+        let columns = self.status_columns();
+        let statuses = self.prefs.statuses.clone();
+        let flips = self
+            .selection
+            .iter()
+            .filter_map(|i| self.store.tasks().get(i))
+            .any(|t| {
+                mv.target(&statuses, &columns, t)
+                    .is_ok_and(|v| self.status_flips_completion(t, v.as_deref()))
+            });
+        if flips {
+            self.flash("selection would complete or reopen tasks: use x");
+            return;
+        }
+        let edited = self.update_selected(&mv.label(), |t| {
+            let Ok(value) = mv.target(&statuses, &columns, t) else {
+                return Ok(());
+            };
+            let raw = todo::set_kv(&t.raw, "status", value.as_deref());
+            *t = todo::parse_line(&raw).map_err(TagError::Parse)?;
+            Ok(())
+        });
+        if edited {
+            self.record_change(Repeatable::Status(mv));
+        }
+    }
+
     /// Bulk-complete every task in the selection that isn't already done.
     /// Clears the selection and exits Visual mode on success. Recurring tasks
     /// also spawn their next instance (handled by the store).
@@ -142,7 +175,8 @@ impl App {
             return;
         }
         let indices: Vec<usize> = self.selection.iter().collect();
-        match self.store.complete_many(&indices) {
+        let done_status = self.prefs.done_status.as_deref();
+        match self.store.complete_many(&indices, done_status) {
             BulkCompleteOutcome::Done {
                 completed,
                 spawned,

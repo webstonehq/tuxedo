@@ -26,6 +26,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptContext => "CONTEXT".into(),
         Mode::PickProject => "PICK +PROJECT".into(),
         Mode::PickContext => "PICK @CONTEXT".into(),
+        Mode::PickStatus => "PICK STATUS".into(),
+        Mode::PromptStatus => "STATUS".into(),
         Mode::PickDueDate => "PICK DUE".into(),
         Mode::PromptRenameProject => "RENAME +PROJECT".into(),
         Mode::PromptRenameContext => "RENAME @CONTEXT".into(),
@@ -115,6 +117,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PickContext => {
             "j/k or ↑↓ cycle contexts · space add more · r rename · Enter keep · Esc clear"
         }
+        Mode::PickStatus => "j/k or ↑↓ cycle statuses · space add more · Enter keep · Esc clear",
+        Mode::PromptStatus => "↑↓ pick or type a status · Enter set (empty clears) · Esc cancel",
         Mode::PickDueDate => "j/k ±1 day · J/K next/prev date with tasks · Enter keep · Esc clear",
         Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
         Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",

@@ -3,11 +3,12 @@ use super::types::{Filter, Mode};
 use crate::todo::Task;
 use chrono::NaiveDate;
 
-/// Which tag list a project/context picker walks and filters on.
+/// Which tag a project/context/status picker walks and filters on.
 #[derive(Clone, Copy)]
 enum PickDim {
     Project,
     Context,
+    Status,
 }
 
 impl PickDim {
@@ -15,21 +16,25 @@ impl PickDim {
         match mode {
             Mode::PickProject => Some(Self::Project),
             Mode::PickContext => Some(Self::Context),
+            Mode::PickStatus => Some(Self::Status),
             _ => None,
         }
     }
 
-    fn sigil(self) -> char {
+    fn sigil(self) -> &'static str {
         match self {
-            Self::Project => '+',
-            Self::Context => '@',
+            Self::Project => "+",
+            Self::Context => "@",
+            Self::Status => "status:",
         }
     }
 
-    fn tags(self) -> fn(&Task) -> &Vec<String> {
+    /// The value the picker seeds from when nothing is selected yet.
+    fn first_of(self, task: &Task) -> Option<&String> {
         match self {
-            Self::Project => |t| &t.projects,
-            Self::Context => |t| &t.contexts,
+            Self::Project => task.projects.first(),
+            Self::Context => task.contexts.first(),
+            Self::Status => task.status.as_ref(),
         }
     }
 }
@@ -49,12 +54,19 @@ impl App {
         self.enter_pick(PickDim::Context, Mode::PickContext);
     }
 
+    /// `fm`: status counterpart of [`App::enter_pick_project`]. Filters by
+    /// the literal `status:` tag; values step in board order.
+    pub fn enter_pick_status(&mut self) {
+        self.enter_pick(PickDim::Status, Mode::PickStatus);
+    }
+
     fn enter_pick(&mut self, dim: PickDim, mode: Mode) {
-        let all = self.view_tag_values(dim.tags());
+        let all = self.pick_values(dim);
         if all.is_empty() {
             self.flash(match dim {
                 PickDim::Project => "no projects",
                 PickDim::Context => "no contexts",
+                PickDim::Status => "no statuses",
             });
             return;
         }
@@ -62,8 +74,8 @@ impl App {
         let current = if let Some(first) = selected.first() {
             first.clone()
         } else {
-            self.cur_abs()
-                .and_then(|i| dim.tags()(&self.view_tasks()[i]).first().cloned())
+            self.cur_task()
+                .and_then(|t| dim.first_of(t).cloned())
                 .filter(|p| all.contains(p))
                 .unwrap_or_else(|| all[0].clone())
         };
@@ -73,11 +85,25 @@ impl App {
         self.sync_pick_filter(dim);
     }
 
+    /// The values a picker dimension steps through, in sidebar order.
+    fn pick_values(&self, dim: PickDim) -> Vec<String> {
+        match dim {
+            PickDim::Project => self.view_tag_values(|t| &t.projects),
+            PickDim::Context => self.view_tag_values(|t| &t.contexts),
+            PickDim::Status => self
+                .view_status_counts()
+                .into_iter()
+                .map(|(s, _)| s.to_string())
+                .collect(),
+        }
+    }
+
     /// The filter list a picker dimension edits.
     fn pick_selected(&mut self, dim: PickDim) -> &mut Vec<String> {
         match dim {
             PickDim::Project => &mut self.filter.projects,
             PickDim::Context => &mut self.filter.contexts,
+            PickDim::Status => &mut self.filter.statuses,
         }
     }
 
@@ -96,7 +122,7 @@ impl App {
         self.flash_pick(dim);
     }
 
-    /// `space` in the project/context picker: pin the previewed value so it
+    /// `space` in the project/context/status picker: pin the previewed value so it
     /// stays selected after j/k moves on, or unpin it if already pinned. A
     /// task passes when it carries any selected value.
     pub fn pick_toggle(&mut self) {
@@ -242,6 +268,7 @@ impl App {
         match self.mode {
             Mode::PickProject => self.filter.projects.clear(),
             Mode::PickContext => self.filter.contexts.clear(),
+            Mode::PickStatus => self.filter.statuses.clear(),
             Mode::PickDueDate => self.filter.due = None,
             Mode::PickSavedFilter => {
                 self.filter.search = self.saved_pick_restore.take().unwrap_or_default();
@@ -258,7 +285,7 @@ impl App {
     /// Step through projects/contexts within picker mode.
     pub fn pick_step(&mut self, forward: bool) {
         if let Some(dim) = PickDim::of(self.mode) {
-            let all = self.view_tag_values(dim.tags());
+            let all = self.pick_values(dim);
             if all.is_empty() {
                 return;
             }
@@ -300,7 +327,7 @@ impl App {
     /// `+work  (1/7)` for the previewed value, plus `· N selected` once
     /// more than one value filters the list.
     fn flash_pick(&mut self, dim: PickDim) {
-        let all = self.view_tag_values(dim.tags());
+        let all = self.pick_values(dim);
         let Some(cur) = self.pick_current.clone() else {
             return;
         };
@@ -379,6 +406,63 @@ mod tests {
         assert_eq!(step(&all, Some("finance"), false), "work".to_string());
         assert_eq!(step(&all, Some("work"), false), "health".to_string());
         assert_eq!(step(&all, Some("health"), false), "finance".to_string());
+    }
+
+    #[test]
+    fn pick_status_seeds_from_cursor_and_cycles_in_board_order() {
+        let mut app = build_app("(A) a status:in_review\nb status:todo\nc\n");
+        app.enter_pick_status();
+        assert_eq!(app.mode, Mode::PickStatus);
+        assert_eq!(app.filter.statuses, ["in_review"]);
+        assert_eq!(app.visible_indices(), [0]);
+        assert_eq!(app.flash_active(), Some("status:in_review  (2/2)"));
+        app.pick_step(true);
+        assert_eq!(app.filter.statuses, ["todo"]);
+        app.pick_cancel();
+        assert!(app.filter.statuses.is_empty());
+    }
+
+    #[test]
+    fn pick_status_space_pins_several_statuses() {
+        let mut app = build_app("a status:in_review\nb status:todo\nc status:done\nd\n");
+        app.enter_pick_status();
+        // Board order: todo, in_review, done.
+        assert_eq!(app.filter.statuses, ["in_review"]);
+        app.pick_toggle();
+        app.pick_step(false);
+        assert_eq!(app.filter.statuses, ["in_review", "todo"]);
+        let mut shown = app.visible_indices().to_vec();
+        shown.sort_unstable();
+        assert_eq!(shown, [0, 1]);
+        app.pick_accept();
+        assert_eq!(app.filter.statuses, ["in_review", "todo"]);
+        assert_eq!(app.filter.tag_seed(), "status:in_review ");
+    }
+
+    #[test]
+    fn clicking_a_sidebar_status_row_toggles_the_status_filter() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = build_app("a status:todo\nb status:doing\n");
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
+        terminal.draw(|f| crate::ui::draw(f, &app)).expect("draw");
+        let buf = terminal.backend().buffer().clone();
+        let row = (0..buf.area.height)
+            .find(|&y| {
+                (0..20)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .contains("doing")
+            })
+            .expect("doing row in sidebar");
+        let target = app
+            .filter_target_at(4, row)
+            .expect("status row is clickable");
+        assert_eq!(target, crate::app::FilterTarget::Status("doing".into()));
+        app.toggle_filter_target(target.clone());
+        assert_eq!(app.filter.statuses, ["doing"]);
+        assert_eq!(app.visible_indices(), [1]);
+        app.toggle_filter_target(target);
+        assert!(app.filter.statuses.is_empty());
     }
 
     #[test]

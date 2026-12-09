@@ -1,10 +1,12 @@
 //! `.` — vim's dot-repeat. The mutation wrappers record the last repeatable
 //! change made from Normal/Visual mode; [`App::repeat_last`] replays it on
 //! the cursor task, or, in Visual mode, runs the matching bulk operation on
-//! the selection (with the same toggle rules as Visual `+`/`c`/`p`/`#`/`r`).
+//! the selection (with the same toggle rules as Visual `+`/`c`/`p`/`#`/`r`/
+//! `>`/`<`/`m`).
 
 use super::App;
 use crate::core::BulkUpdateOutcome;
+use crate::core::filter::Statuses;
 use crate::link;
 use crate::todo::{self, TagError, Task};
 
@@ -18,6 +20,51 @@ pub enum Repeatable {
     ToggleComplete,
     /// `dd`
     Delete,
+    /// `>` / `<` / `m`: a board-column move.
+    Status(StatusMove),
+}
+
+/// A `status:` change: `>` / `<` step one board column from wherever each
+/// task is, `m` sets one column (`None` clears the tag).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusMove {
+    Next,
+    Prev,
+    Set(Option<String>),
+}
+
+impl StatusMove {
+    /// The column `task` lands in, given the board's `columns` in display
+    /// order, or the flash explaining why it stays put.
+    pub(super) fn target(
+        &self,
+        statuses: &Statuses,
+        columns: &[String],
+        task: &Task,
+    ) -> Result<Option<String>, &'static str> {
+        let forward = match self {
+            Self::Set(value) => return Ok(value.clone()),
+            Self::Next => true,
+            Self::Prev => false,
+        };
+        let current = statuses.of(task);
+        let target = match current.and_then(|c| columns.iter().position(|x| x == c)) {
+            None if forward => columns.first(),
+            None => return Err("no status"),
+            Some(i) if forward => columns.get(i + 1),
+            Some(i) => i.checked_sub(1).and_then(|j| columns.get(j)),
+        };
+        target.map(|s| Some(s.clone())).ok_or("edge of statuses")
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Next => "next status".into(),
+            Self::Prev => "previous status".into(),
+            Self::Set(Some(v)) => format!("status: {v}"),
+            Self::Set(None) => "status cleared".into(),
+        }
+    }
 }
 
 /// A line edit applied in place, shared by the Visual bulk operations and
@@ -112,6 +159,7 @@ impl App {
                 Repeatable::CyclePriority => self.cycle_priority_selected(),
                 Repeatable::ToggleComplete => self.complete_selected(),
                 Repeatable::Delete => self.delete_selected(),
+                Repeatable::Status(mv) => self.move_status_selected(mv),
             }
             return;
         }
@@ -123,6 +171,7 @@ impl App {
             Repeatable::CyclePriority => self.cycle_priority(abs),
             Repeatable::ToggleComplete => self.toggle_complete(abs),
             Repeatable::Delete => self.delete(abs),
+            Repeatable::Status(mv) => self.move_status(abs, mv),
         }
     }
 

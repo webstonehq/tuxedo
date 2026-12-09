@@ -518,10 +518,13 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::PromptRenameProject
         | Mode::PromptRenameContext
         | Mode::PromptSaveFilter
-        | Mode::PromptGithub => handle_prompt(app, key),
-        Mode::PickProject | Mode::PickContext | Mode::PickDueDate | Mode::PickSavedFilter => {
-            handle_pick(app, key)
-        }
+        | Mode::PromptGithub
+        | Mode::PromptStatus => handle_prompt(app, key),
+        Mode::PickProject
+        | Mode::PickContext
+        | Mode::PickStatus
+        | Mode::PickDueDate
+        | Mode::PickSavedFilter => handle_pick(app, key),
         Mode::PickTheme => handle_pick_theme(app, key),
         Mode::PickGrouping => handle_pick_grouping(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
@@ -1224,6 +1227,15 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => app.close_prompt(),
         KeyCode::Enter => {
+            // The status prompt doubles as a picker: Enter takes the
+            // highlighted column, unless the draft is still empty and the
+            // highlight was never moved, which clears the tag instead.
+            if app.mode == Mode::PromptStatus
+                && app.autocomplete_visible()
+                && (!app.draft.text().is_empty() || app.draft.autocomplete_index() > 0)
+            {
+                app.autocomplete_accept();
+            }
             let prev_mode = app.mode;
             let value = app.draft.text().to_string();
             // Back to the mode the prompt came from first, so a prompt
@@ -1240,6 +1252,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
                 Mode::PromptRenameContext => app.rename_current_context_as(&value),
                 Mode::PromptGithub if bulk => app.add_github_issue_to_selected(&value),
                 Mode::PromptGithub => app.add_github_issue_to_current(&value),
+                Mode::PromptStatus => app.set_status_from_prompt(&value),
                 _ => {}
             }
         }
@@ -1268,7 +1281,7 @@ fn apply_action(app: &mut App, action: Action) {
     // Archive view is read-only with two exceptions: `x` un-archives the
     // row at the cursor, `dd` permanently removes it from done.txt. Other
     // mutating actions flash a hint and abort. Navigation, view-switch,
-    // `/` search, `fp`/`fc`/`fd` pickers (over done.txt's own tasks),
+    // `/` search, `fp`/`fc`/`fm`/`fd` pickers (over done.txt's own tasks),
     // theme/density/layout toggles, and overlays (help/settings) fall
     // through to the normal handler below.
     if app.view() == View::Archive {
@@ -1297,6 +1310,9 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::ToggleSelected
             | Action::BeginPromptProject
             | Action::BeginPromptContext
+            | Action::StatusNext
+            | Action::StatusPrev
+            | Action::BeginPromptStatus
             | Action::PickSavedFilter
             | Action::SaveCurrentFilter
             | Action::CycleSort
@@ -1347,6 +1363,9 @@ fn apply_action(app: &mut App, action: Action) {
                 | Action::OpenLink
                 | Action::RepeatLast
                 | Action::PickDueDate
+                | Action::StatusNext
+                | Action::StatusPrev
+                | Action::BeginPromptStatus
         )
     {
         app.flash("not in calendar · Enter lists the day");
@@ -1509,6 +1528,10 @@ fn apply_action(app: &mut App, action: Action) {
         Action::ArmF => app.chord.arm('f'),
         Action::PickProject => app.enter_pick_project(),
         Action::PickContext => app.enter_pick_context(),
+        Action::PickStatus => app.enter_pick_status(),
+        Action::StatusNext => app.step_status(true),
+        Action::StatusPrev => app.step_status(false),
+        Action::BeginPromptStatus => app.open_prompt(Mode::PromptStatus),
         Action::PickDueDate => app.enter_pick_due(),
         Action::PickSavedFilter => app.enter_pick_saved(),
         Action::SaveCurrentFilter => {
@@ -2340,6 +2363,21 @@ mod tests {
         press(&mut app, "C");
         press(&mut app, "C");
         assert_eq!(app.view(), View::List, "C toggles back");
+    }
+
+    #[test]
+    fn angle_brackets_move_status_in_list_and_months_in_calendar() {
+        let mut app = build_app_with_raw("a status:todo due:2026-05-07\n");
+        press(&mut app, ">");
+        assert_eq!(task_lines(&app), ["a status:in_progress due:2026-05-07"]);
+        press(&mut app, "<");
+        assert_eq!(task_lines(&app), ["a status:todo due:2026-05-07"]);
+        press(&mut app, "C>");
+        assert_eq!(
+            app.calendar_day(),
+            NaiveDate::from_ymd_opt(2026, 6, 7).expect("valid date")
+        );
+        assert_eq!(task_lines(&app), ["a status:todo due:2026-05-07"]);
     }
 
     #[test]

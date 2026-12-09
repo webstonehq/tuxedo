@@ -22,7 +22,7 @@ use ratatui::style::{Color, Modifier};
 
 use tuxedo::app::{
     App, BuilderField, CalendarState, CalendarTarget, Density, DraftOverlay, FilterOrder,
-    FilterSection, Mode, PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
+    FilterSection, Mode, PriorityChooserState, RecurrenceBuilderState, SlashMenuState, Sort, View,
 };
 use tuxedo::config::Config;
 use tuxedo::recurrence::RecUnit;
@@ -275,6 +275,28 @@ fn list_grouped_by_due() {
     // exercise the Due grouping path which has different bucket logic.
     app.cycle_sort();
     snapshot_app("list_grouped_by_due", &app);
+}
+
+#[test]
+fn list_grouped_by_status() {
+    let body = "(A) 2026-05-01 Fix login redirect @alex +web status:in_progress\n\
+                (B) 2026-05-01 Add CSV export @sam +reports status:in_progress\n\
+                (C) 2026-05-01 Rate-limit public API +api status:in_review\n\
+                2026-05-01 Cache dashboard queries +api status:todo\n\
+                2026-05-01 Spike: edge caching +api status:research\n\
+                2026-05-01 Audit unused dependencies +api\n";
+    std::fs::write(FIXTURE_PATH, body).expect("seed fixture file");
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        body.to_string(),
+        "2026-05-06".to_string(),
+        Config::default(),
+    );
+    app.config_path = Some(scratch_config_path());
+    app.prefs.density = Density::Compact;
+    app.prefs.sort = Sort::Status;
+    app.recompute_visible();
+    snapshot_app("list_grouped_by_status", &app);
 }
 
 #[test]

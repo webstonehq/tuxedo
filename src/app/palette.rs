@@ -61,6 +61,18 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::BeginPromptContext,
     },
     PaletteEntry {
+        label: "next status",
+        action: Action::StatusNext,
+    },
+    PaletteEntry {
+        label: "previous status",
+        action: Action::StatusPrev,
+    },
+    PaletteEntry {
+        label: "set status",
+        action: Action::BeginPromptStatus,
+    },
+    PaletteEntry {
         label: "copy line to clipboard",
         action: Action::CopyLine,
     },
@@ -119,6 +131,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
     PaletteEntry {
         label: "filter by context",
         action: Action::PickContext,
+    },
+    PaletteEntry {
+        label: "filter by status",
+        action: Action::PickStatus,
     },
     PaletteEntry {
         label: "filter by due date",
@@ -548,6 +564,10 @@ mod tests {
             Action::ArchiveCompleted,
             Action::PickProject,
             Action::PickContext,
+            Action::PickStatus,
+            Action::StatusNext,
+            Action::StatusPrev,
+            Action::BeginPromptStatus,
             Action::PickDueDate,
             Action::CycleSort,
             Action::PickGrouping,

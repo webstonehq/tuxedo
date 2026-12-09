@@ -78,10 +78,11 @@ curl -o ~/.config/tuxedo/themes/gruvbox-dark-soft.toml \
 <details>
 <summary>Theme file format and field reference</summary>
 
-A theme file is one `key = value` per line. `name` is the label shown in the
-picker; every other field is a color value. All fields are required: a file
-missing one, carrying an unparseable color, or whose `name` collides with
-another theme is skipped with a warning at startup.
+A theme file is standard TOML, one `key = "value"` per line. `name` is the
+label shown in the picker; every other field is a color value. All fields are
+required: a file missing one, carrying an unparseable color, or whose `name`
+collides with another theme is skipped with a warning at startup. Older theme
+files with unquoted values (`bg = #002b36`) still load.
 
 **Color values** accept two forms:
 
@@ -288,7 +289,8 @@ config-file flag; configure paths with the environment variables above.
 ## Keybindings
 
 Custom normal-mode keybindings can be added in
-`${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/keybinds.toml`:
+`${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/keybinds.toml`, a standard TOML
+file (older files with unquoted keys, e.g. `open_help = F1`, still load):
 
 The block below lists every rebindable action with the key it ships with —
 copy it, then change the keys you care about and delete the rest (anything you
@@ -682,8 +684,11 @@ if a producer must be serialized with the TUI drain.
 
 Persisted to `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`. Cycling
 theme, density, or sort, and toggling sidebars / line-numbers / done-visibility
-all update the file. Unknown keys are ignored, so older binaries don't break
-on newer files.
+all update the file. It is standard TOML, and tuxedo's writes update it in
+place: your comments, key order, and keys tuxedo doesn't know are kept. Unknown
+keys are ignored, so older binaries don't break on newer files. A config from
+an older tuxedo that isn't valid TOML (e.g. `theme = Muted Slate` without
+quotes) still loads, and is rewritten as TOML the next time tuxedo saves it.
 
 **Hot-reload.** Edits to `config.toml` are picked up while the TUI is running —
 change the theme, density, sort, layout, saved filters, or any other field and
@@ -739,7 +744,7 @@ changed on disk" reload, and undo history is kept: undo reverts your change
 together with the hook's rewrite of it.
 
 Saved searches (created with `fs`) are written one per line as
-`filter.<name> = <query>`, where `<query>` is the `/`-search needle. They
+`filter.<name> = "<query>"`, where `<query>` is the `/`-search needle. They
 round-trip as plain text, so you can add, rename, or delete them by editing
 `config.toml` directly; a repeated `filter.<name>` keeps the last value, and
 `<name>` may not contain `=`.
@@ -760,7 +765,7 @@ notes_dir = "~/notes"
 `A → B → C → none`; set `priorities` to pick your own letters and order:
 
 ```toml
-priorities = A, C, E
+priorities = "A, C, E"
 ```
 
 Entries are single A-Z letters, case-insensitive and comma-separated; the
@@ -824,7 +829,7 @@ include_in_autocomplete = true
 or list just the archived tags you still use, comma-separated:
 
 ```toml
-include_in_autocomplete = +garden, @errands
+include_in_autocomplete = "+garden, @errands"
 ```
 
 The setting is config-only and hot-reloads.

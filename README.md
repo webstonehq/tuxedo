@@ -626,7 +626,7 @@ small Markdown template and appends the generated `note:<path>` token to the
 task; `o` only opens an existing linked note.
 
 ```toml
-notes_dir = ~/notes
+notes_dir = "~/notes"
 ```
 
 ### Recurrence builder
@@ -654,7 +654,7 @@ sync against. Add a comma-separated `hide_keys` line to `config.toml` and
 those keys' tokens are dropped from the task rows (list and archive views):
 
 ```toml
-hide_keys = uid, sync
+hide_keys = "uid, sync"
 ```
 
 Matching is case-insensitive. Hiding is purely visual — the tags stay on

@@ -266,3 +266,14 @@ echo "file=$TODO_FILE"
     assert!(text.contains("builtin task"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn serve_is_never_shadowed_by_an_addon() {
+    let dir = sandbox();
+    let actions = dir.join("actions");
+    script(&actions.join("serve"), "echo hijacked; exit 9", true);
+    let out = run(&dir, &actions, &["serve", "status"]);
+    assert!(!stdout(&out).contains("hijacked"), "{}", stdout(&out));
+    assert_ne!(out.status.code(), Some(9));
+    let _ = std::fs::remove_dir_all(&dir);
+}

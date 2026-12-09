@@ -1,14 +1,15 @@
-//! In-TUI capture server: a tiny HTTP endpoint exposing a mobile-friendly
-//! PWA on the local network. Bound lazily — the first time the user
-//! presses the share key the TUI calls [`start`], which binds a
-//! listener, spawns a background thread for the accept loop, and
-//! returns a [`ShareInfo`] for the QR overlay to render.
+//! Capture server: a tiny HTTP endpoint exposing a mobile-friendly PWA on
+//! the local network. The TUI binds it lazily — the first time the user
+//! presses the share key it calls [`start_with_config`], which binds a
+//! listener, spawns a background thread for the accept loop, and returns
+//! a [`ShareInfo`] for the QR overlay to render. `tuxedo serve` runs the
+//! same server headless (see [`daemon`]).
 //!
 //! Architecture: the server never touches `todo.txt` directly. Every
-//! captured task is appended to a sibling `inbox.txt`, where the
-//! running TUI drains it through the same natural-language pipeline
-//! used by the `n` add prompt. This keeps the server isolated — no
-//! shared in-process state between the HTTP threads and the TUI — and
+//! captured task is appended to a sibling `inbox.txt`, which the running
+//! TUI (or the headless server's drain loop) merges through the same
+//! natural-language pipeline used by the `n` add prompt. This keeps the
+//! HTTP threads isolated — no shared in-process state with the TUI — and
 //! every entry point (TUI, file drop, HTTP) lands on the exact same
 //! merge code.
 //!
@@ -23,9 +24,11 @@ use std::thread;
 use anyhow::{Context, Result, anyhow};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
+use crate::config::Config;
 use crate::inbox;
 
 pub mod assets;
+pub mod daemon;
 pub mod net;
 pub mod qr;
 
@@ -83,6 +86,33 @@ pub fn start(todo_path: PathBuf, token: String, port: u16) -> Result<ShareInfo> 
     })
 }
 
+/// Bind the capture server the way every entry point does: reuse the
+/// persisted `share_token` / `share_port` from config (generating a token
+/// on first use), and fall back to an OS-assigned port when the configured
+/// one is taken (another tuxedo instance on the same machine, say). Pair
+/// with [`persist`] so the next session reuses what was bound.
+pub fn start_with_config(todo_path: PathBuf) -> Result<ShareInfo> {
+    let cfg = Config::load();
+    let token = match cfg.share_token {
+        Some(t) => t,
+        None => net::generate_token().context("token")?,
+    };
+    let requested_port = cfg.share_port.unwrap_or(0);
+    match start(todo_path.clone(), token.clone(), requested_port) {
+        Err(_) if requested_port != 0 => start(todo_path, token, 0),
+        bound => bound,
+    }
+}
+
+/// Write the bound token + port back to config so phone bookmarks survive.
+/// Loads fresh first so prefs toggled since startup aren't clobbered.
+pub fn persist(info: &ShareInfo) -> std::io::Result<()> {
+    let mut cfg = Config::load();
+    cfg.share_token = Some(info.token.clone());
+    cfg.share_port = Some(info.port);
+    cfg.save()
+}
+
 fn handle(req: Request, todo_path: &Path, token: &str) -> Result<()> {
     // The icon is public: home-screen installers and favicon fetches may
     // request it outside the token context. Everything else, including the
@@ -123,6 +153,14 @@ fn handle(req: Request, todo_path: &Path, token: &str) -> Result<()> {
             respond(req, 200, "text/plain; charset=utf-8", body.into_bytes())
         }
         (Method::Post, "/add") => handle_add(req, todo_path),
+        // Identity probe for `tuxedo serve stop|status` and the TUI: a
+        // pidfile is trusted only when its port answers with its pid.
+        (Method::Get, "/pid") => respond(
+            req,
+            200,
+            "text/plain; charset=utf-8",
+            std::process::id().to_string().into_bytes(),
+        ),
         _ => respond(req, 404, "text/plain; charset=utf-8", b"not found".to_vec()),
     }
 }

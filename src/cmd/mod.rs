@@ -62,7 +62,7 @@ pub fn search_parent_dirs(cfg: &Config) -> bool {
 /// tuxedo's own commands, dispatched outside [`SUBCOMMANDS`]. Unlike todo.sh's
 /// commands, an add-on can't override these: `tuxedo ACTION` always runs the
 /// built-in. Every tuxedo-specific command belongs here.
-pub const PROTECTED_COMMANDS: &[&str] = &["help", "update", "listaddons", "command"];
+pub const PROTECTED_COMMANDS: &[&str] = &["help", "update", "listaddons", "command", "serve"];
 
 /// Every recognized todo.sh-compatible subcommand and alias. An add-on of
 /// the same name overrides one, as in todo.sh (`tuxedo command ACTION` runs

@@ -811,6 +811,32 @@ mod tests {
     }
 
     #[test]
+    fn completing_prioritized_recurrence_stashes_pri_shifts_threshold_once() {
+        let line = "(B) 2026-09-01 test due:2026-09-02 t:2026-09-01 rec:1y";
+        let mut store = build_store(&format!("{line}\n"));
+        store.set_today("2026-09-05".to_string());
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::CompletedSpawned { .. }
+        ));
+        assert!(store.tasks()[0].raw.ends_with(" pri:B"));
+        assert_eq!(
+            store.tasks()[1].raw,
+            "(B) 2026-09-05 test due:2027-09-05 t:2027-09-04 rec:1y"
+        );
+        // Reopen and complete again: the live successor (different `t:` and
+        // `due:` from what this pass would build) blocks a second spawn.
+        store.toggle_complete(0);
+        assert_eq!(store.tasks()[0].raw, line);
+        store.set_today("2026-09-10".to_string());
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::Completed { .. }
+        ));
+        assert_eq!(store.tasks().len(), 2);
+    }
+
+    #[test]
     fn add_line_runs_natural_language() {
         let mut store = build_store("");
         assert!(matches!(

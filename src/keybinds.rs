@@ -4,7 +4,9 @@
 //!
 //! Format: a `[normal]` table whose keys are `Action` names in snake_case and
 //! whose values are a string or array of strings, for example:
-//! `open_help = "F1"` or `begin_add = ["N", "Ctrl-n"]`.
+//! `open_help = "F1"` or `begin_add = ["N", "Ctrl-n"]`. The file is standard
+//! TOML; one that isn't (e.g. an unquoted `open_help = F1`) is read by the
+//! older line-based parser instead.
 //!
 //! A `[recurrence]` table binds motions inside the `↻ REPEAT` overlay to
 //! [`RecAction`] names, e.g. `focus_next = ["j", "Tab"]`. Overlay keys are a
@@ -16,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use toml_edit::{Document, Value};
 
 use crate::action::{Action, RecAction};
 use crate::app::{Chord, Count};
@@ -54,7 +57,36 @@ impl KeyBindings {
         }
     }
 
+    /// Standard TOML first; a file that isn't valid TOML falls back to the
+    /// legacy line-based reader.
     pub fn parse(s: &str) -> Self {
+        let Ok(doc) = Document::parse(s) else {
+            return Self::parse_legacy(s);
+        };
+        let mut bindings = Self::default();
+        for (name, item) in doc.as_table().iter() {
+            match item.as_table_like() {
+                Some(table) => {
+                    let section = name.to_ascii_lowercase();
+                    for (name, item) in table.iter() {
+                        let keys = item.as_value().map(toml_keys).unwrap_or_default();
+                        bindings.bind(&section, name, keys);
+                    }
+                }
+                // A top-level key means `[normal]`, preserving the original
+                // header-less format.
+                None => {
+                    let keys = item.as_value().map(toml_keys).unwrap_or_default();
+                    bindings.bind("normal", name, keys);
+                }
+            }
+        }
+        bindings
+    }
+
+    /// The pre-TOML reader: `[table]` headers and `name = value` lines,
+    /// where a value is a bare or `"`-quoted key or an array of quoted keys.
+    fn parse_legacy(s: &str) -> Self {
         let mut bindings = Self::default();
         let mut section: Option<String> = None;
         for raw_line in s.lines() {
@@ -72,36 +104,43 @@ impl KeyBindings {
             let Some((name, value)) = line.split_once('=') else {
                 continue;
             };
-            match table {
-                "normal" => {
-                    let Some(action) = Action::from_keybind_name(name) else {
-                        continue;
-                    };
-                    for key_text in parse_value_strings(value) {
-                        if let Some(binding) = Binding::parse(action, &key_text) {
-                            bindings.push_normal(binding);
-                        }
-                    }
-                }
-                "recurrence" => {
-                    let Some(action) = RecAction::from_keybind_name(name) else {
-                        continue;
-                    };
-                    for key_text in parse_value_strings(value) {
-                        // Overlay keys are single presses — a chord here would
-                        // have no leader state to arm, so drop it rather than
-                        // bind something that could never fire.
-                        if let Some(binding) = Binding::parse(action, &key_text)
-                            && binding.second.is_none()
-                        {
-                            bindings.push_recurrence(binding);
-                        }
-                    }
-                }
-                _ => continue,
-            }
+            let keys = parse_value_strings(value);
+            bindings.bind(table, name, keys.iter().map(String::as_str));
         }
         bindings
+    }
+
+    /// Bind each of `keys` to action `name` in `table` (`normal` or
+    /// `recurrence`); unknown tables, actions and keys are ignored.
+    fn bind<'k>(&mut self, table: &str, name: &str, keys: impl IntoIterator<Item = &'k str>) {
+        match table {
+            "normal" => {
+                let Some(action) = Action::from_keybind_name(name) else {
+                    return;
+                };
+                for key_text in keys {
+                    if let Some(binding) = Binding::parse(action, key_text) {
+                        self.push_normal(binding);
+                    }
+                }
+            }
+            "recurrence" => {
+                let Some(action) = RecAction::from_keybind_name(name) else {
+                    return;
+                };
+                for key_text in keys {
+                    // Overlay keys are single presses — a chord here would
+                    // have no leader state to arm, so drop it rather than
+                    // bind something that could never fire.
+                    if let Some(binding) = Binding::parse(action, key_text)
+                        && binding.second.is_none()
+                    {
+                        self.push_recurrence(binding);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Resolve a custom normal-mode binding. Custom bindings are checked
@@ -707,6 +746,15 @@ fn table_name(line: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The key strings of a TOML binding value: one string or an array of
+/// them. Anything else binds nothing.
+fn toml_keys(value: &Value) -> Vec<&str> {
+    match value {
+        Value::Array(keys) => keys.iter().filter_map(Value::as_str).collect(),
+        other => other.as_str().into_iter().collect(),
+    }
+}
+
 fn parse_value_strings(value: &str) -> Vec<String> {
     let value = value.trim();
     if let Some(inner) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
@@ -1141,6 +1189,49 @@ mod tests {
         assert_eq!(
             bindings.resolve_recurrence(key('n')),
             Some(RecAction::FocusNext)
+        );
+    }
+
+    #[test]
+    fn toml_file_decodes_escapes_and_comments() {
+        let bindings = KeyBindings::parse(
+            "quit = 'Q' # header-less keys mean [normal]\n\
+             [normal]\n\
+             open_help = [\"\\\\\", \"F1\"] # backslash or F1\n",
+        );
+        let mut chord = Chord::default();
+        assert_eq!(
+            bindings.resolve_normal(key('Q'), &mut chord),
+            Some(ResolvedKey::Action(Action::Quit))
+        );
+        assert_eq!(
+            bindings.resolve_normal(key('\\'), &mut chord),
+            Some(ResolvedKey::Action(Action::OpenHelp))
+        );
+        assert_eq!(
+            bindings.resolve_normal(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE), &mut chord),
+            Some(ResolvedKey::Action(Action::OpenHelp))
+        );
+    }
+
+    #[test]
+    fn non_toml_file_falls_back_to_legacy_reader() {
+        let text = "[normal]\nopen_help = F1\nquit = \"x\"\nquit = \"y\"\n";
+        assert!(Document::parse(text).is_err());
+        let bindings = KeyBindings::parse(text);
+        let mut chord = Chord::default();
+        assert_eq!(
+            bindings.resolve_normal(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE), &mut chord),
+            Some(ResolvedKey::Action(Action::OpenHelp))
+        );
+        // Duplicate keys (invalid TOML) still bind every line.
+        assert_eq!(
+            bindings.resolve_normal(key('x'), &mut chord),
+            Some(ResolvedKey::Action(Action::Quit))
+        );
+        assert_eq!(
+            bindings.resolve_normal(key('y'), &mut chord),
+            Some(ResolvedKey::Action(Action::Quit))
         );
     }
 }

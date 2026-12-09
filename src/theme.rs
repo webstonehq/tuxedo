@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use ratatui::style::Color;
+use toml_edit::{Document, Value};
+
+use crate::config::toml_text;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
@@ -548,47 +551,73 @@ pub fn load_user_themes(dir: &Path) -> (Vec<Theme>, Vec<String>) {
 /// leaked into a `&'static str` so the resulting `Theme` matches built-ins
 /// structurally. All 26 color fields are required; missing or unparseable
 /// fields produce a one-line error that names the offending field.
+///
+/// The body is read as standard TOML, where element keys may be dotted
+/// (`mode.insert_bg = …`) or grouped under a `[mode]` table. A body that
+/// isn't valid TOML — an older theme with bare values like `bg = #002b36` —
+/// is read line by line instead.
 fn parse_theme(s: &str) -> Result<Theme, String> {
     let mut name: Option<String> = None;
     let mut colors: std::collections::BTreeMap<&'static str, Color> =
         std::collections::BTreeMap::new();
     let mut el = Elements::NONE;
 
-    for (lineno, raw) in s.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let k = k.trim();
-        let v = unquote(v.trim());
+    let mut apply = |lineno: usize, k: &str, v: &str| -> Result<(), String> {
         if k == "name" {
             if v.is_empty() {
-                return Err(format!("line {}: empty name", lineno + 1));
+                return Err(format!("line {lineno}: empty name"));
             }
             name = Some(v.to_string());
-            continue;
-        }
-        if let Some(field) = match_color_field(k) {
+        } else if let Some(field) = match_color_field(k) {
             let color = parse_color(v).ok_or_else(|| {
                 format!(
-                    "line {}: field '{field}' has invalid color '{v}' (expected #rrggbb or reset/transparent)",
-                    lineno + 1
+                    "line {lineno}: field '{field}' has invalid color '{v}' (expected #rrggbb or reset/transparent)"
                 )
             })?;
             colors.insert(field, color);
         } else if let Some(slot) = el.slot(k) {
             let color = parse_color(v).ok_or_else(|| {
                 format!(
-                    "line {}: element '{k}' has invalid color '{v}' (expected #rrggbb or reset/transparent)",
-                    lineno + 1
+                    "line {lineno}: element '{k}' has invalid color '{v}' (expected #rrggbb or reset/transparent)"
                 )
             })?;
             *slot = Some(color);
         }
         // unknown keys are ignored for forward compatibility
+        Ok(())
+    };
+
+    match Document::parse(s) {
+        Ok(doc) => {
+            let line = |v: &Value| {
+                v.span()
+                    .map_or(0, |r| s[..r.start].matches('\n').count() + 1)
+            };
+            for (k, item) in doc.as_table().iter() {
+                if let Some(table) = item.as_table_like() {
+                    for (sub, item) in table.iter() {
+                        if let Some(v) = item.as_value() {
+                            let text = toml_text(v).unwrap_or_default();
+                            apply(line(v), &format!("{k}.{sub}"), &text)?;
+                        }
+                    }
+                } else if let Some(v) = item.as_value() {
+                    apply(line(v), k, &toml_text(v).unwrap_or_default())?;
+                }
+            }
+        }
+        Err(_) => {
+            for (lineno, raw) in s.lines().enumerate() {
+                let line = raw.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
+                apply(lineno + 1, k.trim(), unquote(v.trim()))?;
+            }
+        }
     }
 
     let name = name.ok_or_else(|| "missing field 'name'".to_string())?;
@@ -888,6 +917,55 @@ matched = #b58900
         let body = format!("{FULL_THEME}\ndialog.title = nope\n");
         let err = parse_theme(&body).expect_err("bad element color must fail");
         assert!(err.contains("element 'dialog.title'"), "{err}");
+    }
+
+    /// `FULL_THEME` with every value quoted, i.e. standard TOML.
+    fn full_theme_toml() -> String {
+        FULL_THEME
+            .lines()
+            .map(|line| {
+                let (k, v) = line.split_once(" = ").expect("key = value");
+                format!("{k} = \"{v}\"\n")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parse_theme_reads_standard_toml() {
+        assert!(Document::parse(FULL_THEME).is_err(), "legacy fixture");
+        let body = format!(
+            "# comment\n{}autocomplete.sel_fg = \"#111111\" # inline comment\n\n[mode]\ninsert_bg = \"#333333\"\n\n[list]\ncursor_fg = \"#000000\"\n",
+            full_theme_toml()
+        );
+        let t = parse_theme(&body).expect("parse should succeed");
+        assert_eq!(t.name, "Solarized Dark");
+        assert_eq!(t.bg, Color::Rgb(0x00, 0x2b, 0x36));
+        assert_eq!(t.autocomplete_sel_fg(), rgb(0x11, 0x11, 0x11));
+        assert_eq!(t.mode_insert_bg(), rgb(0x33, 0x33, 0x33));
+        assert_eq!(t.list_cursor_fg(), rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn parse_theme_toml_errors_name_field_and_line() {
+        let body = full_theme_toml().replace("\"#b58900\"\npri_a", "\"nope\"\npri_a");
+        let err = parse_theme(&body).expect_err("bad color must fail");
+        assert!(
+            err.starts_with("line 13: field 'mode_bg' has invalid color 'nope'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn bundled_themes_are_standard_toml() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/themes");
+        for entry in fs::read_dir(&dir).expect("docs/themes") {
+            let path = entry.expect("dir entry").path();
+            let body = fs::read_to_string(&path).expect("read theme");
+            assert!(Document::parse(body.as_str()).is_ok(), "{}", path.display());
+        }
+        let (themes, warnings) = load_user_themes(&dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!themes.is_empty());
     }
 
     #[test]

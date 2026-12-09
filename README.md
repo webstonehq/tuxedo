@@ -12,6 +12,7 @@ brew install tuxedo
 [![Release](https://img.shields.io/github/v/release/webstonehq/tuxedo?logo=github)](https://github.com/webstonehq/tuxedo/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-2024-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![tuxedo on The Terminal Index](https://cli.masoko.net/badge/tuxedo.svg)](https://cli.masoko.net/tools/tuxedo/)
 
 ![tuxedo demo](docs/demo.gif)
 

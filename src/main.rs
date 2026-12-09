@@ -86,14 +86,15 @@ fn main() -> Result<()> {
     let cfg = Config::load();
     // Load user-supplied themes before constructing App, so the theme named
     // in cfg can resolve to a custom theme on the first `Prefs::from_config`.
+    let use_256 = cfg.color_mode.unwrap_or_default().use_256_from_env();
     let theme_warnings = match theme::themes_dir() {
         Some(dir) => {
             let (user_themes, warnings) = theme::load_user_themes(&dir);
-            theme::init(user_themes);
+            theme::init(user_themes, use_256);
             warnings
         }
         None => {
-            theme::init(Vec::new());
+            theme::init(Vec::new(), use_256);
             Vec::new()
         }
     };

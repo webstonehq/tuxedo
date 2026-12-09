@@ -795,6 +795,24 @@ complete. The setting is config-only (no in-app toggle) and hot-reloads like
 every other field. Other pickers are unaffected — `due:` and `t:` still open
 the calendar.
 
+### Color depth
+
+Themes use 24-bit colors. Terminals without truecolor support (notably
+macOS Terminal.app on many macOS versions) render them wrong, so tuxedo
+picks a color depth with `color_mode`:
+
+- `auto` (default): truecolor when `COLORTERM` is `truecolor` or `24bit`,
+  256 colors in Terminal.app (`TERM_PROGRAM=Apple_Terminal`), truecolor
+  everywhere else.
+- `truecolor`: always use the theme's exact colors.
+- `256`: map every theme color to the nearest xterm 256-color index.
+
+```toml
+color_mode = "256"
+```
+
+`color_mode` is read at startup; restart tuxedo after changing it.
+
 ### Mouse
 
 In Normal and Visual mode, clicking a task row moves the cursor to it, the

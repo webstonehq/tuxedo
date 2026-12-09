@@ -190,11 +190,15 @@ fn print_usage() {
     println!("  listpri, lsp [PRIORITY]   list prioritized tasks");
     println!("  listproj, lsprj           list +projects");
     println!("  listcon, lsc              list @contexts");
+    println!(
+        "  sync-vdir [DIR]           two-way sync with a vdir of .ics tasks (CalDAV via pimsync)"
+    );
     println!("  update                    print instructions for upgrading tuxedo");
     println!();
     println!("Options:");
     println!("  -f, --force      skip confirmation prompts (e.g. for del)");
     println!("      --json       machine-readable output for the commands above");
+    println!("      --dry-run    sync-vdir: show planned changes without writing");
     println!("  -h, --help       show this message and exit");
     println!("  -V, --version    print version and exit");
     println!("      --sample     open the sample todo.txt in the TUI");

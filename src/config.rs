@@ -117,6 +117,10 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = A, B, C`.
     pub priorities: Vec<char>,
+    /// Default directory for `tuxedo sync-vdir`: a vdir of `.ics` task files
+    /// kept in sync with a CalDAV server by pimsync or vdirsyncer. A leading
+    /// `~` is expanded. Serialized as `vdir = "~/.local/share/tasks/personal"`.
+    pub vdir: Option<String>,
 }
 
 impl Config {
@@ -232,6 +236,7 @@ fn parse(s: &str) -> Config {
             }
             "share_port" => c.share_port = v.parse().ok(),
             "notes_dir" if !v.trim().is_empty() => c.notes_dir = Some(v.to_string()),
+            "vdir" if !v.trim().is_empty() => c.vdir = Some(v.to_string()),
             // Comma-separated key list; surrounding whitespace trimmed and
             // empty entries (trailing/double comma) dropped so a hand-
             // edited line is forgiving.
@@ -348,6 +353,9 @@ fn serialize(c: &Config) -> String {
     }
     if let Some(v) = &c.notes_dir {
         let _ = writeln!(out, "notes_dir = {}", quote(v));
+    }
+    if let Some(v) = &c.vdir {
+        let _ = writeln!(out, "vdir = {}", quote(v));
     }
     if !c.hidden_keys.is_empty() {
         let _ = writeln!(out, "hide_keys = {}", quote(&c.hidden_keys.join(", ")));
@@ -505,6 +513,7 @@ mod tests {
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            vdir: Some("~/.local/share/tasks/personal".into()),
         };
 
         let s = serialize(&c);
@@ -797,6 +806,7 @@ mod tests {
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
             priorities: vec!['A', 'C', 'E'],
+            vdir: None,
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

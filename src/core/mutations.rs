@@ -1,12 +1,12 @@
 use super::Store;
 use super::outcome::{
     AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, CompleteOutcome, DeleteOutcome,
-    EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
+    EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, ReplaceOutcome, StoreError, TagOutcome,
 };
 use crate::core::outcome::RenameOutcome;
 use crate::hooks::HookEvent;
 use crate::recurrence::{self, RecSpec};
-use crate::todo::{self, TagError};
+use crate::todo::{self, TagError, Task};
 
 impl Store {
     pub fn toggle_complete(&mut self, abs: usize) -> CompleteOutcome {
@@ -498,6 +498,20 @@ impl Store {
         match self.persist_with_hook(HookEvent::Delete) {
             Ok(()) => BulkDeleteOutcome::Done { deleted },
             Err(e) => BulkDeleteOutcome::Error(e),
+        }
+    }
+
+    /// Replace the whole live list in one atomic write (CLI `sync-vdir`).
+    pub fn replace_all(&mut self, tasks: Vec<Task>) -> ReplaceOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return ReplaceOutcome::Aborted(other),
+        }
+        self.push_history();
+        self.tasks = tasks;
+        match self.persist_with_hook(HookEvent::Update) {
+            Ok(()) => ReplaceOutcome::Replaced,
+            Err(e) => ReplaceOutcome::Error(e),
         }
     }
 }

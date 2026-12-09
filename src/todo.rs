@@ -522,7 +522,7 @@ pub fn body_only(raw: &str) -> String {
         .join(" ")
 }
 
-fn is_meta_token(tok: &str) -> bool {
+pub fn is_meta_token(tok: &str) -> bool {
     if let Some(rest) = tok.strip_prefix('+')
         && !rest.is_empty()
     {

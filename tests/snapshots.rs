@@ -244,6 +244,17 @@ fn list_default() {
 }
 
 #[test]
+fn list_terminal_theme() {
+    let mut app = make_app();
+    let idx = tuxedo::theme::all()
+        .iter()
+        .position(|t| t.name == "Terminal")
+        .expect("Terminal theme registered");
+    app.prefs.set_theme_idx(idx);
+    snapshot_app("list_terminal_theme", &app);
+}
+
+#[test]
 fn list_with_search() {
     let mut app = make_app();
     app.set_search("work".to_string());
@@ -441,6 +452,7 @@ fn insert_calendar_for_due() {
             target: CalendarTarget::Due,
             focused: chrono::NaiveDate::from_ymd_opt(2026, 5, 7).expect("static date"),
             anchor: None,
+            bulk: false,
         })));
     snapshot_app("insert_calendar_for_due", &app);
 }

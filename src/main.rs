@@ -33,7 +33,9 @@ fn main() -> Result<()> {
     if let Some(code) = tuxedo::cmd::run(&argv)? {
         std::process::exit(code);
     }
-    let arg = argv.first().cloned();
+    // `--search-up` may appear anywhere; the rest is parsed positionally.
+    let search_up_flag = argv.iter().any(|a| a == "--search-up");
+    let arg = argv.iter().find(|a| *a != "--search-up").cloned();
     match arg.as_deref() {
         Some("help") | Some("--help") | Some("-h") => {
             print_usage();
@@ -61,13 +63,23 @@ fn main() -> Result<()> {
     );
     // `start_mode` is `Welcome` only on a true first run (no target and no
     // ./todo.txt); every other entry opens straight into Normal.
-    let (path, start_mode) = match arg.as_deref() {
-        Some("--sample") => (cli::sample_path()?, Mode::Normal),
-        _ => match cli::resolve_target(arg)? {
-            cli::Target::File(p) => (p, Mode::Normal),
+    let cfg = Config::load();
+    let search_up = search_up_flag || tuxedo::cmd::search_parent_dirs(&cfg);
+    let (path, done, start_mode) = match arg.as_deref() {
+        Some("--sample") => {
+            let sample = cli::sample_path()?;
+            let done = cli::done_path(&sample);
+            (sample, done, Mode::Normal)
+        }
+        _ => match cli::resolve_target(arg, search_up)? {
+            cli::Target::File(r) => (r.todo, r.done, Mode::Normal),
             // Open into the welcome prompt backed by an as-yet-uncreated
             // ./todo.txt; `handle_welcome` materializes the file the user picks.
-            cli::Target::FirstRun => (std::path::PathBuf::from("todo.txt"), Mode::Welcome),
+            cli::Target::FirstRun => {
+                let todo = std::path::PathBuf::from("todo.txt");
+                let done = cli::done_path(&todo);
+                (todo, done, Mode::Welcome)
+            }
         },
     };
     // A freshly-created file is empty; otherwise read it. We accept NotFound
@@ -83,21 +95,20 @@ fn main() -> Result<()> {
         }
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let cfg = Config::load();
     // Load user-supplied themes before constructing App, so the theme named
     // in cfg can resolve to a custom theme on the first `Prefs::from_config`.
+    let use_256 = cfg.color_mode.unwrap_or_default().use_256_from_env();
     let theme_warnings = match theme::themes_dir() {
         Some(dir) => {
             let (user_themes, warnings) = theme::load_user_themes(&dir);
-            theme::init(user_themes);
+            theme::init(user_themes, use_256);
             warnings
         }
         None => {
-            theme::init(Vec::new());
+            theme::init(Vec::new(), use_256);
             Vec::new()
         }
     };
-    let done = cli::done_path(&path);
     let mut app_state = App::new_with_done(path.clone(), done, body, today, cfg);
     app_state.config_path = Config::path();
     app_state.keybinds = KeyBindings::load();
@@ -116,6 +127,12 @@ fn main() -> Result<()> {
         n => app_state.flash(format!(
             "{n} theme(s) skipped — check ~/.config/tuxedo/themes/"
         )),
+    }
+    // A bad `date_format` falls back to ISO; flash it now and repeat it on
+    // stderr after the TUI exits (stderr written now is hidden by the
+    // alternate screen).
+    if let Some(e) = app_state.prefs.date_format_error.clone() {
+        app_state.flash(e);
     }
     if std::env::var_os("TUXEDO_NO_UPDATE_CHECK").is_none() {
         app_state.set_update_check(update::spawn_check());
@@ -157,18 +174,22 @@ fn main() -> Result<()> {
     if app_state.mode != Mode::Welcome {
         eprintln!("tuxedo: {}", app_state.file_path.display());
     }
+    if let Some(e) = &app_state.prefs.date_format_error {
+        eprintln!("tuxedo: {e}");
+    }
     result
 }
 
 fn print_usage() {
-    println!("usage: tuxedo [FILE]                 launch the TUI");
+    println!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
     println!("       tuxedo <command> [args]       run a one-shot command");
     println!("       tuxedo update");
     println!("       tuxedo help");
     println!();
     println!("Without FILE or a command, opens ./todo.txt if present; otherwise");
     println!("prompts to create ./todo.txt here or open a sample todo.txt, in");
-    println!("the interactive TUI.");
+    println!("the interactive TUI. With --search-up (or search_parent_dirs = true");
+    println!("in config), the nearest todo.txt in a parent directory is used.");
     println!();
     println!("Inside the TUI, press `s` to expose a phone-friendly capture");
     println!("endpoint on your LAN and show a QR code for it. Captures land");
@@ -198,8 +219,11 @@ fn print_usage() {
     println!("  -h, --help       show this message and exit");
     println!("  -V, --version    print version and exit");
     println!("      --sample     open the sample todo.txt in the TUI");
+    println!("      --search-up  look for todo.txt in parent directories too");
     println!();
     println!("Environment:");
+    println!("  An existing ./todo.txt (or one found by --search-up) takes precedence");
+    println!("  over these and archives into its sibling done.txt.");
     println!("  TODO_DIR     directory holding todo.txt / done.txt");
     println!("  TODO_FILE    path to the todo file (default $TODO_DIR/todo.txt)");
     println!("  DONE_FILE    path to the archive file (default sibling done.txt)");
@@ -348,7 +372,10 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
     match Config::load_strict(path) {
         Ok(new_cfg) => {
             app.reload_config(new_cfg);
-            app.flash("config reloaded");
+            match app.prefs.date_format_error.clone() {
+                Some(e) => app.flash(format!("config reloaded; {e}")),
+                None => app.flash("config reloaded"),
+            }
             true
         }
         Err(e) => {
@@ -770,6 +797,14 @@ fn handle_insert_normal(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_insert(app: &mut App, key: KeyEvent) {
+    // Ctrl-C cancels the dialog from any sub-mode or overlay, like Esc from
+    // Normal: the draft is discarded and the app is never quit from here.
+    if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+        app.mode = Mode::Normal;
+        app.draft_clear();
+        app.selection.exit_edit();
+        return;
+    }
     if app.draft.input_mode() == DialogInputMode::Normal {
         handle_insert_normal(app, key);
         return;
@@ -919,7 +954,8 @@ fn handle_insert_calendar(app: &mut App, key: KeyEvent) {
         KeyCode::Char('j') | KeyCode::Down => app.calendar_move(0, 1),
         KeyCode::Char('t') => app.calendar_set_relative(0),
         KeyCode::Char('T') => app.calendar_set_relative(1),
-        KeyCode::Char('w') => app.calendar_set_relative(7),
+        KeyCode::Char('w') => app.calendar_move(0, 1),
+        KeyCode::Char('W') => app.calendar_move(0, -1),
         KeyCode::Char('m') => app.calendar_add_months(1),
         KeyCode::Char('M') => app.calendar_add_months(-1),
         KeyCode::Char('x') => app.calendar_clear(),
@@ -1043,6 +1079,7 @@ fn handle_pick(app: &mut App, key: KeyEvent) {
             Mode::PickContext => app.begin_rename_context(),
             _ => {}
         },
+        KeyCode::Char(' ') => app.pick_toggle(),
         KeyCode::Enter => app.pick_accept(),
         KeyCode::Esc => app.pick_cancel(),
         _ => {}
@@ -1151,21 +1188,23 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
     }
 
     match key.code {
-        KeyCode::Esc => {
-            app.mode = Mode::Normal;
-            app.draft_clear();
-        }
+        KeyCode::Esc => app.close_prompt(),
         KeyCode::Enter => {
             let prev_mode = app.mode;
             let value = app.draft.text().to_string();
-            app.draft_clear();
-            app.mode = Mode::Normal;
+            // Back to the mode the prompt came from first, so a prompt
+            // opened from Visual sees (and edits) the selection.
+            app.close_prompt();
+            let bulk = app.bulk_active();
             match prev_mode {
-                Mode::PromptProject => app.add_project_to_current(&value),
+                Mode::PromptProject if bulk => app.toggle_project_on_selected(&value),
+                Mode::PromptProject => app.toggle_project_on_current(&value),
+                Mode::PromptContext if bulk => app.toggle_context_on_selected(&value),
                 Mode::PromptContext => app.toggle_context_on_current(&value),
                 Mode::PromptSaveFilter => app.save_current_filter_as(&value),
                 Mode::PromptRenameProject => app.rename_current_project_as(&value),
                 Mode::PromptRenameContext => app.rename_current_context_as(&value),
+                Mode::PromptGithub if bulk => app.add_github_issue_to_selected(&value),
                 Mode::PromptGithub => app.add_github_issue_to_current(&value),
                 _ => {}
             }
@@ -1234,6 +1273,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::ToggleShowFuture
             | Action::ToggleShowBlocked
             | Action::Undo
+            | Action::Redo
             | Action::BeginPromptGithub => {
                 app.flash("read-only in archive");
                 return;
@@ -1323,7 +1363,9 @@ fn apply_action(app: &mut App, action: Action) {
             }
         }
         Action::CyclePriority => {
-            if let Some(abs) = app.cur_abs() {
+            if app.bulk_active() {
+                app.cycle_priority_selected();
+            } else if let Some(abs) = app.cur_abs() {
                 app.cycle_priority(abs);
             }
         }
@@ -1349,6 +1391,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.draft_clear();
         }
         Action::Undo => app.undo(),
+        Action::Redo => app.redo(),
         Action::ToggleVisual => {
             app.mode = if app.mode == Mode::Visual {
                 Mode::Normal
@@ -1396,14 +1439,8 @@ fn apply_action(app: &mut App, action: Action) {
         Action::CycleSort => app.cycle_sort(),
         Action::PickGrouping => app.enter_pick_grouping(),
         Action::ToggleGroup => app.toggle_group(),
-        Action::BeginPromptProject => {
-            app.mode = Mode::PromptProject;
-            app.draft_clear();
-        }
-        Action::BeginPromptContext => {
-            app.mode = Mode::PromptContext;
-            app.draft_clear();
-        }
+        Action::BeginPromptProject => app.open_prompt(Mode::PromptProject),
+        Action::BeginPromptContext => app.open_prompt(Mode::PromptContext),
         Action::ToggleLeftPane => {
             app.prefs.toggle_left();
             app.save_prefs();
@@ -1443,7 +1480,6 @@ fn apply_action(app: &mut App, action: Action) {
         Action::CopyLine => copy_current_task(app, false),
         Action::CopyBody => copy_current_task(app, true),
         Action::OpenNote => app.open_note_for_current(),
-        Action::CreateOrOpenNote => app.create_or_open_note_for_current(),
         Action::OpenShare => match app.ensure_share_started() {
             Ok(_) => {
                 app.mode = Mode::Share;
@@ -1458,7 +1494,7 @@ fn apply_action(app: &mut App, action: Action) {
             }
         }
         Action::EscapeStack => {
-            let has_pc = app.filter().project.is_some() || app.filter().context.is_some();
+            let has_pc = !app.filter().projects.is_empty() || !app.filter().contexts.is_empty();
             let has_search = !app.filter().search.is_empty();
             if has_pc {
                 app.set_project_filter(None);
@@ -1478,8 +1514,12 @@ fn apply_action(app: &mut App, action: Action) {
         // If there is a due date, the cursor begins on the current due date
         // If there is no due date, the cursor begins on today
         // Enter/escape takes the user back to insert mode on the task
+        // In Visual with a selection, the calendar sets `due:` on every
+        // selected task instead.
         Action::Reschedule => {
-            if let Some(abs) = app.cur_abs()
+            if app.bulk_active() {
+                app.begin_reschedule_selected();
+            } else if let Some(abs) = app.cur_abs()
                 && let Some(raw) = app.task_raw(abs)
             {
                 app.selection.enter_edit(abs);
@@ -1493,10 +1533,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.recompute_visible();
         }
         Action::OpenLink => app.open_link_for_current(),
-        Action::BeginPromptGithub => {
-            app.mode = Mode::PromptGithub;
-            app.draft_clear();
-        }
+        Action::BeginPromptGithub => app.open_prompt(Mode::PromptGithub),
         Action::LaunchEditor => {
             if let Some(idx) = app.cur_abs()
                 && let Some(raw) = app.task_raw(idx)
@@ -1865,6 +1902,170 @@ mod tests {
         handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Normal);
         assert_eq!(app.cur_task().map(|t| t.raw.as_str()), Some("a github:17"));
+    }
+
+    fn type_keys(app: &mut App, keys: &str) {
+        for c in keys.chars() {
+            handle_key(app, key(c));
+        }
+    }
+
+    #[test]
+    fn ctrl_c_cancels_the_dialog_from_every_sub_mode_without_quitting() {
+        // `e` lands in Normal, `i` in Insert (typing into it), `r` with the
+        // calendar overlay open, `n` adds.
+        for (open, typed) in [("e", ""), ("i", "zz"), ("r", ""), ("n", "new")] {
+            let mut app = build_app();
+            type_keys(&mut app, open);
+            type_keys(&mut app, typed);
+            assert_eq!(app.mode, Mode::Insert, "`{open}` opens the dialog");
+            handle_key(&mut app, ctrl('c'));
+            assert_eq!(app.mode, Mode::Normal, "Ctrl-C after `{open}`");
+            assert!(!app.should_quit, "Ctrl-C in the dialog must not quit");
+            assert_eq!(app.draft.text(), "");
+            assert!(app.draft.overlay().is_none());
+            assert!(app.selection.editing().is_none());
+            assert_eq!(task_lines(&app), ["a", "b", "c"], "nothing saved");
+        }
+    }
+
+    #[test]
+    fn editing_an_existing_tag_offers_every_tag_and_swaps_it() {
+        let mut app = build_app_with_raw("call bob +work\nbuy milk +home\nplan +garden\n");
+        handle_key(&mut app, key('e'));
+        assert!(
+            !app.autocomplete_visible(),
+            "the popup stays hidden in the dialog's Normal sub-mode"
+        );
+        handle_key(&mut app, key('A')); // Insert at the end of `+work`
+        assert_eq!(app.autocomplete_matches(), ["work", "garden", "home"]);
+        handle_key(&mut app, ctrl('n'));
+        handle_key(&mut app, KeyEvent::from(KeyCode::Tab));
+        assert_eq!(app.draft.text(), "call bob +garden");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(task_lines(&app)[0], "call bob +garden");
+
+        // Cursor inside the token works too, and typing narrows again.
+        handle_key(&mut app, key('e'));
+        handle_key(&mut app, key('b')); // onto the `+`
+        handle_key(&mut app, key('a')); // after the `+`
+        // `work` is gone from the file now, so only the remaining tags show.
+        assert_eq!(app.autocomplete_matches(), ["garden", "home"]);
+        handle_key(&mut app, key('h'));
+        assert_eq!(app.autocomplete_matches(), ["home"]);
+    }
+
+    fn build_visual_app() -> App {
+        let mut app = build_app_with_raw("a\nb\nc\n");
+        // Select the first two tasks.
+        type_keys(&mut app, "v j ");
+        assert_eq!(app.selection.len(), 2);
+        app
+    }
+
+    #[test]
+    fn visual_project_context_github_and_priority_hit_every_selected_task() {
+        let mut app = build_visual_app();
+        type_keys(&mut app, "+proj");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.mode, Mode::Visual, "the prompt returns to Visual");
+        assert_eq!(task_lines(&app), ["a +proj", "b +proj", "c"]);
+
+        type_keys(&mut app, "chome");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(task_lines(&app), ["a +proj @home", "b +proj @home", "c"]);
+        // Every selected task has it now, so `c` again removes it from all.
+        type_keys(&mut app, "chome");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(task_lines(&app), ["a +proj", "b +proj", "c"]);
+
+        type_keys(&mut app, "#7");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(
+            task_lines(&app),
+            ["a +proj github:7", "b +proj github:7", "c"]
+        );
+
+        handle_key(&mut app, key('p'));
+        assert!(app.tasks()[0].priority.is_some());
+        assert_eq!(app.tasks()[0].priority, app.tasks()[1].priority);
+        assert_eq!(app.tasks()[2].priority, None);
+
+        // One undo reverts the whole bulk step.
+        handle_key(&mut app, key('u'));
+        assert_eq!(
+            task_lines(&app),
+            ["a +proj github:7", "b +proj github:7", "c"]
+        );
+    }
+
+    #[test]
+    fn visual_project_toggles_like_context() {
+        let mut app = build_app_with_raw("a +proj\nb\nc +proj\n");
+        type_keys(&mut app, "v j ");
+        assert_eq!(app.selection.len(), 2);
+        // Only some selected tasks have it: add it to the ones missing it.
+        type_keys(&mut app, "+proj");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(task_lines(&app), ["a +proj", "b +proj", "c +proj"]);
+        // Every selected task has it: remove it from all of them, and only
+        // from them.
+        type_keys(&mut app, "+proj");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(task_lines(&app), ["a", "b", "c +proj"]);
+        assert_eq!(app.mode, Mode::Visual);
+    }
+
+    #[test]
+    fn visual_prompt_esc_keeps_the_selection() {
+        let mut app = build_visual_app();
+        type_keys(&mut app, "+proj");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Visual);
+        assert_eq!(app.selection.len(), 2);
+        assert_eq!(task_lines(&app), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn visual_reschedule_sets_and_clears_due_on_every_selected_task() {
+        let mut app = build_visual_app();
+        handle_key(&mut app, key('r'));
+        assert_eq!(app.mode, Mode::Insert);
+        assert!(app.calendar_state().is_some_and(|s| s.bulk));
+        handle_key(&mut app, key('w')); // a week from today (2026-05-07)
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.mode, Mode::Visual);
+        assert_eq!(
+            task_lines(&app),
+            ["a due:2026-05-14", "b due:2026-05-14", "c"]
+        );
+
+        handle_key(&mut app, key('r'));
+        handle_key(&mut app, key('x')); // clear
+        assert_eq!(task_lines(&app), ["a", "b", "c"]);
+
+        // Esc closes without touching anything.
+        handle_key(&mut app, key('r'));
+        handle_key(&mut app, KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Visual);
+        assert_eq!(task_lines(&app), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn picker_space_selects_several_projects_then_n_seeds_and_esc_clears() {
+        let mut app = build_app_with_raw("a +x\nb +y\nc +z\n");
+        type_keys(&mut app, "fp"); // previews +x (cursor task)
+        type_keys(&mut app, " j"); // pin +x, preview +y
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.filter().projects, ["x", "y"]);
+        assert_eq!(app.visible_indices(), [0, 1]);
+
+        handle_key(&mut app, key('n'));
+        assert_eq!(app.draft.text(), "+x +y ");
+        handle_key(&mut app, ctrl('c'));
+
+        handle_key(&mut app, KeyEvent::from(KeyCode::Esc));
+        assert!(app.filter().projects.is_empty(), "Esc clears every project");
     }
 
     #[test]
@@ -2405,6 +2606,16 @@ mod tests {
     }
 
     #[test]
+    fn cycle_priority_on_done_task_flashes_and_keeps_line() {
+        let raw = "x 2026-05-05 2026-05-01 report pri:A";
+        let mut app = build_app_with_raw(&format!("{raw}\n"));
+        apply_action(&mut app, Action::ToggleShowDone);
+        apply_action(&mut app, Action::CyclePriority);
+        assert_eq!(app.flash_active(), Some("press x to reactivate first"));
+        assert_eq!(app.tasks()[0].raw, raw);
+    }
+
+    #[test]
     fn archive_mutations_flash_readonly() {
         let mut app = build_app_with_archive("a\n", Some("x 2026-05-02 2026-04-02 done one\n"));
         app.set_view(View::Archive);
@@ -2465,6 +2676,38 @@ mod tests {
         assert!(app.draft.overlay().is_none());
         let task = app.tasks().last().expect("task added");
         assert_eq!(task.due.as_deref(), Some("2026-06-07"));
+    }
+
+    #[test]
+    fn calendar_w_and_shift_w_step_a_week_from_focused_date() {
+        let mut app = build_app_with_due();
+        apply_action(&mut app, Action::Reschedule);
+        let focused = |app: &App| app.calendar_state().expect("calendar open").focused;
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 6, 30).expect("valid date")
+        );
+
+        // `w` moves relative to the focused date, not today, so it composes with `m`.
+        handle_insert_calendar(&mut app, key('m'));
+        handle_insert_calendar(&mut app, key('w'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 8, 6).expect("valid date")
+        );
+        handle_insert_calendar(&mut app, key('w'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 8, 13).expect("valid date")
+        );
+
+        handle_insert_calendar(&mut app, key('W'));
+        handle_insert_calendar(&mut app, key('W'));
+        handle_insert_calendar(&mut app, key('W'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid date")
+        );
     }
 
     #[test]
@@ -2829,7 +3072,16 @@ mod tests {
             &mut app,
             mouse(MouseEventKind::Down(MouseButton::Left), 5, 3),
         );
-        assert_eq!(app.filter().project.as_deref(), Some("home"));
+        assert_eq!(app.filter().projects, ["home"]);
+
+        // A second project row adds to the filter instead of replacing it.
+        render_filters_test(&app);
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 4),
+        );
+        assert_eq!(app.filter().projects, ["home", "work"]);
+        assert_eq!(app.visible_indices().len(), 2, "tasks with either project");
 
         render_filters_test(&app);
         handle_mouse(
@@ -2837,9 +3089,9 @@ mod tests {
             mouse(MouseEventKind::Down(MouseButton::Left), 5, 3),
         );
         assert_eq!(
-            app.filter().project,
-            None,
-            "clicking the active project row again must clear the filter"
+            app.filter().projects,
+            ["work"],
+            "clicking an active project row again must remove just that project"
         );
     }
 
@@ -2852,7 +3104,7 @@ mod tests {
             &mut app,
             mouse(MouseEventKind::Down(MouseButton::Left), 5, 7),
         );
-        assert_eq!(app.filter().context.as_deref(), Some("phone"));
+        assert_eq!(app.filter().contexts, ["phone"]);
     }
 
     #[test]
@@ -2864,8 +3116,8 @@ mod tests {
             &mut app,
             mouse(MouseEventKind::Down(MouseButton::Left), 5, 2),
         );
-        assert_eq!(app.filter().project, None);
-        assert_eq!(app.filter().context, None);
+        assert!(app.filter().projects.is_empty());
+        assert!(app.filter().contexts.is_empty());
     }
 
     fn build_app_for_detail_mouse() -> App {
@@ -2898,7 +3150,7 @@ mod tests {
                 rect.y + 4,
             ),
         );
-        assert_eq!(app.filter().project.as_deref(), Some("work"));
+        assert_eq!(app.filter().projects, ["work"]);
     }
 
     #[test]
@@ -2915,7 +3167,7 @@ mod tests {
                 rect.y + 5,
             ),
         );
-        assert_eq!(app.filter().context.as_deref(), Some("phone"));
+        assert_eq!(app.filter().contexts, ["phone"]);
     }
 
     #[test]
@@ -2928,14 +3180,14 @@ mod tests {
             &mut app,
             mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y + 4),
         );
-        assert_eq!(app.filter().project, None);
+        assert!(app.filter().projects.is_empty());
     }
 
     #[test]
     fn repro_stale_filters_rect_after_hiding_left_pane() {
         let mut app = build_app_for_filters_mouse();
         render_filters_test(&app);
-        assert_eq!(app.filter().project, None);
+        assert!(app.filter().projects.is_empty());
 
         app.prefs.layout.left = false;
         render_filters_test(&app);
@@ -2944,9 +3196,8 @@ mod tests {
             &mut app,
             mouse(MouseEventKind::Down(MouseButton::Left), 5, 3),
         );
-        assert_eq!(
-            app.filter().project,
-            None,
+        assert!(
+            app.filter().projects.is_empty(),
             "clicking where the sidebar used to be, after it was hidden, must not apply a stale filter"
         );
     }

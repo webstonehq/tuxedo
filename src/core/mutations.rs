@@ -1,7 +1,7 @@
 use super::Store;
 use super::outcome::{
-    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, CompleteOutcome, DeleteOutcome,
-    EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
+    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, BulkUpdateOutcome, CompleteOutcome,
+    DeleteOutcome, EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
 };
 use crate::core::outcome::RenameOutcome;
 use crate::hooks::HookEvent;
@@ -19,7 +19,8 @@ impl Store {
         };
         let was_done = t.done;
         // Capture rec/due/raw of the pre-completion task — `mark_done` rewrites
-        // `raw` (and strips priority), so the next-instance build must read
+        // `raw` (and moves priority into a `pri:` tag), so the next-instance
+        // build must read
         // these before the mutation lands.
         let rec_spec = if was_done {
             None
@@ -29,6 +30,14 @@ impl Store {
         let raw_before = t.raw.clone();
         let due_before = t.due.clone();
 
+        let event = if was_done {
+            HookEvent::Uncomplete
+        } else {
+            HookEvent::Complete
+        };
+        if let Err(e) = self.pre_commit(event, [raw_before.as_str()]) {
+            return CompleteOutcome::Error(e);
+        }
         self.push_history();
         let result = if was_done {
             self.tasks[abs].unmark_done()
@@ -56,11 +65,6 @@ impl Store {
                     self.tasks.insert(abs + 1, parsed);
                     Some(abs + 1)
                 });
-                let event = if was_done {
-                    HookEvent::Uncomplete
-                } else {
-                    HookEvent::Complete
-                };
                 if let Err(e) = self.persist_with_hook(event) {
                     return CompleteOutcome::Error(e);
                 }
@@ -82,6 +86,12 @@ impl Store {
         }
         if abs >= self.tasks.len() {
             return PriorityOutcome::OutOfRange;
+        }
+        if self.tasks[abs].done {
+            return PriorityOutcome::TaskDone;
+        }
+        if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
+            return PriorityOutcome::Error(e);
         }
         self.push_history();
         match self.tasks[abs].set_priority(priority) {
@@ -107,6 +117,10 @@ impl Store {
         if swaps.is_empty() || swaps.iter().all(|(abs, target)| abs == target) {
             return MoveOutcome::Unchanged;
         }
+        let moved = swaps.iter().map(|&(abs, _)| self.tasks[abs].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Update, moved) {
+            return MoveOutcome::Error(e);
+        }
         let previous = self.tasks.clone();
         for &(abs, target) in swaps {
             self.tasks.swap(abs, target);
@@ -130,6 +144,9 @@ impl Store {
         }
         if abs >= self.tasks.len() {
             return DeleteOutcome::OutOfRange;
+        }
+        if let Err(e) = self.pre_commit(HookEvent::Delete, [self.tasks[abs].raw.as_str()]) {
+            return DeleteOutcome::Error(e);
         }
         self.push_history();
         self.tasks.remove(abs);
@@ -172,6 +189,9 @@ impl Store {
         };
         match parsed {
             Ok(task) => {
+                if let Err(e) = self.pre_commit(HookEvent::Create, [task.raw.as_str()]) {
+                    return AddOutcome::Error(e);
+                }
                 self.push_history();
                 self.tasks.push(task);
                 let abs = self.tasks.len() - 1;
@@ -273,6 +293,9 @@ impl Store {
     fn rewrite_raw(&mut self, abs: usize, new_raw: &str) -> EditOutcome {
         match todo::parse_line(new_raw) {
             Ok(task) => {
+                if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
+                    return EditOutcome::Error(e);
+                }
                 self.push_history();
                 self.tasks[abs] = task;
                 match self.persist_with_hook(HookEvent::Update) {
@@ -281,34 +304,6 @@ impl Store {
                 }
             }
             Err(e) => EditOutcome::Error(StoreError::Parse(e)),
-        }
-    }
-
-    pub fn add_project(&mut self, abs: usize, name: &str) -> TagOutcome {
-        let name = name.trim();
-        match self.reconcile() {
-            Reconcile::Unchanged => {}
-            other => return TagOutcome::Aborted(other),
-        }
-        if abs >= self.tasks.len() {
-            return TagOutcome::OutOfRange;
-        }
-        let mut task = self.tasks[abs].clone();
-        match task.add_project(name) {
-            Ok(true) => {
-                self.push_history();
-                self.tasks[abs] = task;
-                match self.persist_with_hook(HookEvent::Update) {
-                    Ok(()) => TagOutcome::Added {
-                        abs,
-                        name: name.to_string(),
-                    },
-                    Err(e) => TagOutcome::Error(e),
-                }
-            }
-            Ok(false) => TagOutcome::Unchanged,
-            Err(TagError::Invalid) => TagOutcome::InvalidName,
-            Err(TagError::Parse(e)) => TagOutcome::Error(StoreError::Parse(e)),
         }
     }
 
@@ -330,6 +325,10 @@ impl Store {
             .collect();
         if to_rename.is_empty() {
             return RenameOutcome::NothingToRename;
+        }
+        let affected = to_rename.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
+            return RenameOutcome::Error(e);
         }
         self.push_history();
 
@@ -367,6 +366,10 @@ impl Store {
         if to_rename.is_empty() {
             return RenameOutcome::NothingToRename;
         }
+        let affected = to_rename.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
+            return RenameOutcome::Error(e);
+        }
         self.push_history();
 
         let mut renamed = 0;
@@ -384,7 +387,17 @@ impl Store {
         }
     }
 
+    /// Add `+name` to the task, or remove it when already present.
+    pub fn toggle_project(&mut self, abs: usize, name: &str) -> TagOutcome {
+        self.toggle_tag(abs, name, true)
+    }
+
+    /// Add `@name` to the task, or remove it when already present.
     pub fn toggle_context(&mut self, abs: usize, name: &str) -> TagOutcome {
+        self.toggle_tag(abs, name, false)
+    }
+
+    fn toggle_tag(&mut self, abs: usize, name: &str, project: bool) -> TagOutcome {
         let name = name.trim();
         match self.reconcile() {
             Reconcile::Unchanged => {}
@@ -393,15 +406,24 @@ impl Store {
         if abs >= self.tasks.len() {
             return TagOutcome::OutOfRange;
         }
-        let has = self.tasks[abs].contexts.iter().any(|c| c == name);
-        let mut task = self.tasks[abs].clone();
-        let result = if has {
-            task.remove_context(name).map(|_| ())
+        let tags = if project {
+            &self.tasks[abs].projects
         } else {
-            task.add_context(name).map(|_| ())
+            &self.tasks[abs].contexts
+        };
+        let has = tags.iter().any(|t| t == name);
+        let mut task = self.tasks[abs].clone();
+        let result = match (project, has) {
+            (true, true) => task.remove_project(name),
+            (true, false) => task.add_project(name),
+            (false, true) => task.remove_context(name),
+            (false, false) => task.add_context(name),
         };
         match result {
-            Ok(()) => {
+            Ok(_) => {
+                if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
+                    return TagOutcome::Error(e);
+                }
                 self.push_history();
                 self.tasks[abs] = task;
                 if let Err(e) = self.persist_with_hook(HookEvent::Update) {
@@ -439,6 +461,10 @@ impl Store {
         if to_complete.is_empty() {
             return BulkCompleteOutcome::NothingToComplete;
         }
+        let affected = to_complete.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Complete, affected) {
+            return BulkCompleteOutcome::Error(e);
+        }
         self.push_history();
         // Pass 1: complete in place, collecting spawn lines by original index.
         let mut spawns: Vec<(usize, todo::Task)> = Vec::new();
@@ -447,12 +473,9 @@ impl Store {
             let raw = t.raw.clone();
             let due = t.due.clone();
             let rec_spec = t.rec.as_deref().and_then(recurrence::parse_rec_spec);
-            let created = t.created_date.clone().unwrap_or_else(|| self.today.clone());
-            let body = todo::body_after_priority(&raw).to_string();
-            let new_raw = format!("x {} {} {}", self.today, created, body);
-            if let Ok(parsed) = todo::parse_line(&new_raw) {
-                self.tasks[abs] = parsed;
-            }
+            // `mark_done` only fails if the rewritten line won't parse; the
+            // task is then left as-is, like before.
+            let _ = self.tasks[abs].mark_done(&self.today);
             if let Some(spec) = rec_spec
                 && let Some(next_raw) =
                     build_next_instance(&raw, due.as_deref(), &spec, &self.today)
@@ -490,6 +513,10 @@ impl Store {
             return BulkDeleteOutcome::Nothing;
         }
         indices.sort_by(|a, b| b.cmp(a));
+        let affected = indices.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Delete, affected) {
+            return BulkDeleteOutcome::Error(e);
+        }
         self.push_history();
         let deleted = indices.len();
         for abs in indices {
@@ -500,15 +527,56 @@ impl Store {
             Err(e) => BulkDeleteOutcome::Error(e),
         }
     }
+
+    /// Apply `edit` to each task in `indices` as one undo step (Visual-mode
+    /// `+`, `c`, `p`, `r`, `#`). Edits run on copies: if any is rejected,
+    /// nothing is written. Tasks whose line comes out unchanged don't count;
+    /// when none change, no history entry is recorded.
+    pub fn update_many<F>(&mut self, indices: &[usize], mut edit: F) -> BulkUpdateOutcome
+    where
+        F: FnMut(&mut todo::Task) -> Result<(), TagError>,
+    {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return BulkUpdateOutcome::Aborted(other),
+        }
+        let mut updated = Vec::new();
+        for &abs in indices.iter().filter(|&&i| i < self.tasks.len()) {
+            let mut task = self.tasks[abs].clone();
+            match edit(&mut task) {
+                Ok(()) if task.raw != self.tasks[abs].raw => updated.push((abs, task)),
+                Ok(()) => {}
+                Err(TagError::Invalid) => return BulkUpdateOutcome::InvalidName,
+                Err(TagError::Parse(e)) => return BulkUpdateOutcome::Error(StoreError::Parse(e)),
+            }
+        }
+        if updated.is_empty() {
+            return BulkUpdateOutcome::Unchanged;
+        }
+        let before = updated.iter().map(|(abs, _)| self.tasks[*abs].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Update, before) {
+            return BulkUpdateOutcome::Error(e);
+        }
+        self.push_history();
+        let changed = updated.len();
+        for (abs, task) in updated {
+            self.tasks[abs] = task;
+        }
+        match self.persist_with_hook(HookEvent::Update) {
+            Ok(()) => BulkUpdateOutcome::Done { changed },
+            Err(e) => BulkUpdateOutcome::Error(e),
+        }
+    }
 }
 
 /// Identity of a recurring task for duplicate-spawn detection: the body with
-/// the `due:` token removed and whitespace normalized. Two occurrences of the
-/// same recurrence share this identity regardless of due date.
+/// the `due:` and `t:` tokens removed and whitespace normalized. Two
+/// occurrences of the same recurrence share this identity regardless of their
+/// due and threshold dates.
 fn recurrence_identity(raw: &str) -> String {
     todo::body_after_priority(raw)
         .split_whitespace()
-        .filter(|tok| !tok.starts_with("due:"))
+        .filter(|tok| !tok.starts_with("due:") && !tok.starts_with("t:"))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -518,6 +586,11 @@ fn recurrence_identity(raw: &str) -> String {
 /// Inputs are the pre-completion `raw`, the pre-completion `due:` value
 /// (strict-mode anchor), the parsed `RecSpec`, and `today`. Strict mode anchors
 /// on the previous due date when present and parseable, else today + interval.
+///
+/// An absolute `t:YYYY-MM-DD` threshold moves with the task: with a parseable
+/// `due:` it keeps its gap to the due date; without one it advances by the
+/// interval itself, from the old threshold (strict) or from today. Relative
+/// thresholds (`t:-3d`) already follow `due:` and are copied verbatim.
 /// Date overflow returns `None` so the caller skips spawning.
 fn build_next_instance(
     raw: &str,
@@ -527,9 +600,9 @@ fn build_next_instance(
 ) -> Option<String> {
     use chrono::NaiveDate;
     let today_date = NaiveDate::parse_from_str(today, "%Y-%m-%d").ok()?;
+    let due_date = due.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
     let anchor = if spec.strict {
-        due.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-            .unwrap_or(today_date)
+        due_date.unwrap_or(today_date)
     } else {
         today_date
     };
@@ -538,9 +611,24 @@ fn build_next_instance(
 
     let body = todo::body_after_priority(raw);
 
-    // Substitute the first `due:` with the new value, drop later `due:` dups.
+    // The task's threshold is its first `t:` value; only an absolute one moves.
+    let threshold = body
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("t:").filter(|v| !v.is_empty()));
+    let next_threshold = match threshold.and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
+    {
+        Some(t) => Some(match due_date {
+            Some(d) => next_due.checked_add_signed(t.signed_duration_since(d))?,
+            None => recurrence::advance(if spec.strict { t } else { today_date }, spec)?,
+        }),
+        None => None,
+    };
+
+    // Substitute the first `due:` with the new value, drop later `due:` dups,
+    // and replace the threshold token when it moved.
     let mut out_tokens: Vec<String> = Vec::new();
     let mut due_seen = false;
+    let mut threshold_seen = false;
     for tok in body.split_whitespace() {
         if let Some(rest) = tok.strip_prefix("due:")
             && !rest.is_empty()
@@ -549,6 +637,14 @@ fn build_next_instance(
                 out_tokens.push(format!("due:{next_due_str}"));
                 due_seen = true;
             }
+            continue;
+        }
+        if let Some(next) = next_threshold
+            && !threshold_seen
+            && tok.strip_prefix("t:").is_some_and(|v| !v.is_empty())
+        {
+            out_tokens.push(format!("t:{}", next.format("%Y-%m-%d")));
+            threshold_seen = true;
             continue;
         }
         out_tokens.push(tok.to_string());
@@ -577,6 +673,7 @@ mod tests {
         let mut store = build_store("first\nsecond\n");
         store.set_hooks(HookConfig {
             after_mutation: Some(generic.clone()),
+            ..Default::default()
         });
 
         store.add_finalized("third");
@@ -642,6 +739,8 @@ mod tests {
         assert_eq!(store.tasks()[1].due.as_deref(), Some("2026-05-15"));
         assert_eq!(store.tasks()[1].rec.as_deref(), Some("+1m"));
         assert_eq!(store.tasks()[1].priority, Some('A'));
+        assert!(!store.tasks()[1].raw.contains("pri:"));
+        assert!(store.tasks()[0].raw.ends_with(" pri:A"));
     }
 
     #[test]
@@ -724,6 +823,86 @@ mod tests {
         assert!(next_raw.contains("due:2026-05-16"));
     }
 
+    fn spawned_raw(line: &str, today: &str) -> String {
+        let mut store = build_store(&format!("{line}\n"));
+        store.set_today(today.to_string());
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::CompletedSpawned { .. }
+        ));
+        store.tasks()[1].raw.clone()
+    }
+
+    #[test]
+    fn spawn_shifts_absolute_threshold_with_due_strict() {
+        let raw = spawned_raw("test due:2026-09-02 t:2026-09-01 rec:+1y", "2026-09-05");
+        assert_eq!(raw, "2026-09-05 test due:2027-09-02 t:2027-09-01 rec:+1y");
+    }
+
+    #[test]
+    fn spawn_keeps_threshold_gap_to_due_non_strict() {
+        // Completed late: the new due is today + 1y; t: stays one day before it.
+        let raw = spawned_raw("test due:2026-09-02 t:2026-09-01 rec:1y", "2026-09-05");
+        assert_eq!(raw, "2026-09-05 test due:2027-09-05 t:2027-09-04 rec:1y");
+    }
+
+    #[test]
+    fn spawn_keeps_threshold_gap_across_month_end_clamp() {
+        let raw = spawned_raw("Pay t:2026-01-21 due:2026-01-31 rec:+1m", "2026-01-31");
+        assert_eq!(raw, "2026-01-31 Pay t:2026-02-18 due:2026-02-28 rec:+1m");
+    }
+
+    #[test]
+    fn spawn_advances_threshold_without_due_strict_from_old_threshold() {
+        let raw = spawned_raw("Review t:2026-05-01 rec:+1m", "2026-05-20");
+        assert_eq!(raw, "2026-05-20 Review t:2026-06-01 rec:+1m due:2026-06-20");
+    }
+
+    #[test]
+    fn spawn_advances_threshold_without_due_non_strict_from_today() {
+        let raw = spawned_raw("Review t:2026-05-01 rec:1w", "2026-05-20");
+        assert_eq!(raw, "2026-05-20 Review t:2026-05-27 rec:1w due:2026-05-27");
+    }
+
+    #[test]
+    fn spawn_leaves_relative_threshold_untouched() {
+        let raw = spawned_raw("Rent due:2026-06-01 t:-3d rec:+1m", "2026-05-30");
+        assert_eq!(raw, "2026-05-30 Rent due:2026-07-01 t:-3d rec:+1m");
+    }
+
+    #[test]
+    fn complete_many_shifts_absolute_threshold() {
+        let mut store = build_store("test due:2026-09-02 t:2026-09-01 rec:+1y\n");
+        store.complete_many(&[0]);
+        assert_eq!(store.tasks()[1].threshold.as_deref(), Some("2027-09-01"));
+    }
+
+    #[test]
+    fn completing_prioritized_recurrence_stashes_pri_shifts_threshold_once() {
+        let line = "(B) 2026-09-01 test due:2026-09-02 t:2026-09-01 rec:1y";
+        let mut store = build_store(&format!("{line}\n"));
+        store.set_today("2026-09-05".to_string());
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::CompletedSpawned { .. }
+        ));
+        assert!(store.tasks()[0].raw.ends_with(" pri:B"));
+        assert_eq!(
+            store.tasks()[1].raw,
+            "(B) 2026-09-05 test due:2027-09-05 t:2027-09-04 rec:1y"
+        );
+        // Reopen and complete again: the live successor (different `t:` and
+        // `due:` from what this pass would build) blocks a second spawn.
+        store.toggle_complete(0);
+        assert_eq!(store.tasks()[0].raw, line);
+        store.set_today("2026-09-10".to_string());
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::Completed { .. }
+        ));
+        assert_eq!(store.tasks().len(), 2);
+    }
+
     #[test]
     fn add_line_runs_natural_language() {
         let mut store = build_store("");
@@ -744,6 +923,65 @@ mod tests {
         assert_eq!(store.tasks().len(), 1);
         // No NL pass: "tomorrow" stays literal, no due assigned.
         assert!(store.tasks()[0].due.is_none());
+    }
+
+    #[test]
+    fn set_priority_refuses_done_task() {
+        let raw = "x 2026-05-05 2026-05-01 report pri:A";
+        let mut store = build_store(&format!("{raw}\n"));
+        assert!(matches!(
+            store.set_priority_at(0, Some('B')),
+            PriorityOutcome::TaskDone
+        ));
+        assert!(matches!(
+            store.set_priority_at(0, None),
+            PriorityOutcome::TaskDone
+        ));
+        assert_eq!(store.tasks()[0].raw, raw);
+    }
+
+    #[test]
+    fn complete_stashes_priority_and_uncomplete_restores_it() {
+        let mut store = build_store("(A) 2026-05-01 report @work\n");
+        store.toggle_complete(0);
+        let t = &store.tasks()[0];
+        assert!(t.done);
+        assert_eq!(t.priority, None);
+        assert!(t.raw.starts_with("x "));
+        assert!(
+            t.raw.ends_with(" 2026-05-01 report @work pri:A"),
+            "{}",
+            t.raw
+        );
+        store.toggle_complete(0);
+        assert_eq!(store.tasks()[0].raw, "(A) 2026-05-01 report @work");
+        assert_eq!(store.tasks()[0].priority, Some('A'));
+    }
+
+    #[test]
+    fn complete_without_priority_adds_no_tag() {
+        let mut store = build_store("2026-05-01 report\n");
+        store.toggle_complete(0);
+        assert!(!store.tasks()[0].raw.contains("pri:"));
+        store.toggle_complete(0);
+        assert_eq!(store.tasks()[0].raw, "2026-05-01 report");
+    }
+
+    #[test]
+    fn undo_of_prioritized_completion_is_exact() {
+        let mut store = build_store("(B) 2026-05-01 report\n");
+        store.toggle_complete(0);
+        store.undo();
+        assert_eq!(store.tasks()[0].raw, "(B) 2026-05-01 report");
+    }
+
+    #[test]
+    fn complete_many_stashes_priority_and_spawn_keeps_it() {
+        let mut store = build_store("(C) 2026-05-01 water rec:1w\n");
+        store.complete_many(&[0]);
+        assert!(store.tasks()[0].raw.ends_with(" pri:C"));
+        assert_eq!(store.tasks()[1].priority, Some('C'));
+        assert!(!store.tasks()[1].raw.contains("pri:"));
     }
 
     #[test]
@@ -865,21 +1103,23 @@ mod tests {
     }
 
     #[test]
-    fn add_project_clean_and_invalid() {
+    fn toggle_project_adds_removes_and_rejects_invalid() {
         let mut store = build_store("a\n");
         assert!(matches!(
-            store.add_project(0, "health"),
+            store.toggle_project(0, "health"),
             TagOutcome::Added { .. }
         ));
         assert_eq!(store.tasks()[0].projects, vec!["health"]);
         assert!(matches!(
-            store.add_project(0, "two words"),
+            store.toggle_project(0, "two words"),
             TagOutcome::InvalidName
         ));
         assert!(matches!(
-            store.add_project(0, "health"),
-            TagOutcome::Unchanged
+            store.toggle_project(0, "health"),
+            TagOutcome::Removed { .. }
         ));
+        assert!(store.tasks()[0].projects.is_empty());
+        assert_eq!(store.tasks()[0].raw, "a");
     }
 
     #[test]
@@ -921,5 +1161,34 @@ mod tests {
         assert_eq!(store.tasks().len(), 2);
         assert_eq!(store.tasks()[0].raw, "a");
         assert_eq!(store.tasks()[1].raw, "c");
+    }
+
+    #[test]
+    fn update_many_is_one_undo_step_and_skips_unchanged() {
+        let mut store = build_store("a +work\nb\nc\n");
+        let out = store.update_many(&[0, 1], |t| t.add_project("work").map(|_| ()));
+        assert!(matches!(out, BulkUpdateOutcome::Done { changed: 1 }));
+        assert_eq!(store.tasks()[1].raw, "b +work");
+        assert!(matches!(
+            store.update_many(&[0, 1], |t| t.add_project("work").map(|_| ())),
+            BulkUpdateOutcome::Unchanged
+        ));
+        store.update_many(&[0, 1, 2], |t| t.add_context("home").map(|_| ()));
+        assert!(store.tasks().iter().all(|t| t.contexts == ["home"]));
+        store.undo();
+        assert_eq!(store.tasks()[0].raw, "a +work");
+        assert_eq!(store.tasks()[1].raw, "b +work");
+        assert_eq!(store.tasks()[2].raw, "c");
+    }
+
+    #[test]
+    fn update_many_rejects_invalid_without_writing() {
+        let mut store = build_store("a\nb\n");
+        assert!(matches!(
+            store.update_many(&[0, 1], |t| t.add_project("two words").map(|_| ())),
+            BulkUpdateOutcome::InvalidName
+        ));
+        assert_eq!(store.tasks()[0].raw, "a");
+        assert!(matches!(store.undo(), crate::core::UndoOutcome::Nothing));
     }
 }

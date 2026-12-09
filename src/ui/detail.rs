@@ -8,23 +8,30 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, FilterTarget};
+use crate::config::display_date;
 use crate::link;
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 use crate::todo::Task;
 use crate::ui::task_row::{due_label, due_token_style, relative_date_label, url_token_style};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.panel));
+    super::fill_bg(frame, area, Style::default().bg(theme.panel.color));
     app.detail_rect.set(area);
 
     let task = app.cur_task();
     // Leave one cell each for left padding and the right margin.
     let wrap_w = usize::from(area.width).saturating_sub(2);
-    let (lines, token_index) =
-        build_lines(theme, task, app.today(), app.prefs.relative_dates, wrap_w);
+    let (lines, token_index) = build_lines(
+        theme,
+        task,
+        app.today(),
+        app.prefs.relative_dates,
+        app.prefs.date_format.as_deref(),
+        wrap_w,
+    );
     app.detail_token_index.replace(token_index);
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg));
+    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg));
     frame.render_widget(para, area);
 }
 
@@ -39,6 +46,7 @@ fn build_lines<'a>(
     task: Option<&'a Task>,
     today: &'a str,
     relative_dates: bool,
+    date_format: Option<&str>,
     wrap_w: usize,
 ) -> (Vec<Line<'a>>, TokenIndex) {
     let mut rows: Vec<Line> = Vec::new();
@@ -47,14 +55,14 @@ fn build_lines<'a>(
         theme,
         vec![Span::styled(
             " DETAIL",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         )],
     ));
     rows.push(line_panel(theme, vec![Span::raw(" ")]));
     let Some(t) = task else {
         rows.push(line_panel(
             theme,
-            vec![Span::styled(" (no task)", Style::default().fg(theme.dim))],
+            vec![Span::styled(" (no task)", Style::default().ink(theme.dim))],
         ));
         return (rows, tokens);
     };
@@ -63,7 +71,7 @@ fn build_lines<'a>(
         Span::styled(
             format!("({p})"),
             Style::default()
-                .fg(theme.priority_color(p))
+                .ink(theme.priority_color(p))
                 .add_modifier(Modifier::BOLD),
         )
     } else {
@@ -72,17 +80,20 @@ fn build_lines<'a>(
     rows.push(line_panel(
         theme,
         vec![
-            Span::styled(" priority  ", Style::default().fg(theme.dim)),
+            Span::styled(" priority  ", Style::default().ink(theme.dim)),
             priority_value,
         ],
     ));
     rows.push(line_panel(
         theme,
         vec![
-            Span::styled(" created   ", Style::default().fg(theme.dim)),
+            Span::styled(" created   ", Style::default().ink(theme.dim)),
             Span::styled(
-                t.created_date.as_deref().unwrap_or("—"),
-                Style::default().fg(theme.fg),
+                match t.created_date.as_deref() {
+                    Some(d) => display_date(d, date_format),
+                    None => "—".into(),
+                },
+                Style::default().ink(theme.fg),
             ),
         ],
     ));
@@ -92,21 +103,25 @@ fn build_lines<'a>(
         } else {
             None
         };
+        let absolute = display_date(due, date_format);
         let value = match relative {
             // Relative label leads in the due colors; the absolute date stays
             // alongside so the exact day is never hidden.
             Some(label) => vec![
                 Span::styled(label, due_token_style(t.done, due, today, theme)),
                 Span::raw("  "),
-                Span::styled(due.as_str(), Style::default().fg(theme.dim)),
+                Span::styled(absolute, Style::default().ink(theme.dim)),
             ],
-            None => vec![
-                Span::styled(due.as_str(), Style::default().fg(theme.fg)),
-                Span::raw("  "),
-                Span::styled(due_label(due, today), Style::default().fg(theme.overdue)),
-            ],
+            None => {
+                let mut v = vec![Span::styled(absolute, Style::default().ink(theme.fg))];
+                if let Some(label) = due_label(due, today) {
+                    v.push(Span::raw("  "));
+                    v.push(Span::styled(label, Style::default().ink(theme.overdue)));
+                }
+                v
+            }
         };
-        let mut spans = vec![Span::styled(" due       ", Style::default().fg(theme.dim))];
+        let mut spans = vec![Span::styled(" due       ", Style::default().ink(theme.dim))];
         spans.extend(value);
         rows.push(line_panel(theme, spans));
     }
@@ -117,7 +132,7 @@ fn build_lines<'a>(
         " projects  ",
         &t.projects,
         '+',
-        theme.project,
+        theme.project.color,
         FilterTarget::Project,
     ));
     rows.push(token_line(
@@ -127,7 +142,7 @@ fn build_lines<'a>(
         " contexts  ",
         &t.contexts,
         '@',
-        theme.context,
+        theme.context.color,
         FilterTarget::Context,
     ));
 
@@ -135,10 +150,10 @@ fn build_lines<'a>(
     if !t.notes.is_empty() {
         rows.push(line_panel(
             theme,
-            vec![Span::styled(" notes", Style::default().fg(theme.dim))],
+            vec![Span::styled(" notes", Style::default().ink(theme.dim))],
         ));
         for note in &t.notes {
-            let style = Style::default().fg(theme.fg);
+            let style = Style::default().ink(theme.fg);
             let chunks = wrap_words(note, wrap_w.saturating_sub(4), |_| style);
             for (i, mut spans) in chunks.into_iter().enumerate() {
                 let prefix = if i == 0 { "   - " } else { "     " };
@@ -152,10 +167,10 @@ fn build_lines<'a>(
         rows.push(line_panel(
             theme,
             vec![
-                Span::styled(" done      ", Style::default().fg(theme.dim)),
+                Span::styled(" done      ", Style::default().ink(theme.dim)),
                 Span::styled(
-                    t.done_date.as_deref().unwrap_or(""),
-                    Style::default().fg(theme.done),
+                    display_date(t.done_date.as_deref().unwrap_or(""), date_format),
+                    Style::default().ink(theme.done),
                 ),
             ],
         ));
@@ -165,7 +180,7 @@ fn build_lines<'a>(
         theme,
         vec![Span::styled(
             " RAW",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         )],
     ));
     rows.push(line_panel(theme, vec![Span::raw(" ")]));
@@ -191,7 +206,7 @@ fn token_line<'a>(
     color: ratatui::style::Color,
     target: impl Fn(String) -> FilterTarget,
 ) -> Line<'a> {
-    let label_span = Span::styled(label, Style::default().fg(theme.dim));
+    let label_span = Span::styled(label, Style::default().ink(theme.dim));
     let mut col: u16 = label_span.width() as u16;
     let mut spans = vec![label_span];
     for (i, value) in values.iter().enumerate() {
@@ -225,7 +240,7 @@ fn raw_token_style(
     if task.done && !state.done_marker_consumed {
         state.done_marker_consumed = true;
         if token == "x" {
-            return Style::default().fg(theme.done);
+            return Style::default().ink(theme.done);
         }
     }
     if !state.priority_consumed
@@ -237,7 +252,7 @@ fn raw_token_style(
     {
         state.priority_consumed = true;
         return Style::default()
-            .fg(theme.priority_color(p))
+            .ink(theme.priority_color(p))
             .add_modifier(Modifier::BOLD);
     }
     if let Some(rest) = token.strip_prefix("due:") {
@@ -247,16 +262,16 @@ fn raw_token_style(
         return url_token_style(task.done, theme);
     }
     if token.len() > 1 && token.starts_with('+') {
-        return Style::default().fg(theme.project);
+        return Style::default().ink(theme.project);
     }
     if token.len() > 1 && token.starts_with('@') {
-        return Style::default().fg(theme.context);
+        return Style::default().ink(theme.context);
     }
-    Style::default().fg(theme.fg)
+    Style::default().ink(theme.fg)
 }
 
 fn line_panel<'a>(theme: &Theme, spans: Vec<Span<'a>>) -> Line<'a> {
-    Line::from(spans).style(Style::default().bg(theme.panel))
+    Line::from(spans).style(Style::default().bg(theme.panel.color))
 }
 
 /// Wrap whitespace-delimited tokens into styled spans, keeping the style of
@@ -394,7 +409,7 @@ mod tests {
     #[test]
     fn raw_continuation_inherits_the_original_token_style() {
         let task = parse_line("(A) 中文测试 +研究计划 @工作 due:2026-12-01").unwrap();
-        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", false, 6);
+        let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", false, None, 6);
         let raw = lines
             .iter()
             .skip_while(|line| line_text(&line.spans) != " RAW")
@@ -409,13 +424,46 @@ mod tests {
                 .map(|span| span.content.as_ref())
                 .collect::<String>()
         };
-        assert_eq!(styled_text(MUTED.project), "+研究计划");
-        assert_eq!(styled_text(MUTED.context), "@工作");
+        assert_eq!(styled_text(MUTED.project.color), "+研究计划");
+        assert_eq!(styled_text(MUTED.context.color), "@工作");
         assert_eq!(
             raw.iter()
-                .filter(|line| line.spans.iter().any(|s| s.style.fg == Some(MUTED.project)))
+                .filter(|line| line
+                    .spans
+                    .iter()
+                    .any(|s| s.style.fg == Some(MUTED.project.color)))
                 .count(),
             2
+        );
+    }
+
+    #[test]
+    fn dates_use_configured_format_but_raw_stays_iso() {
+        let task = parse_line("x 2026-05-14 2026-05-01 Pay rent due:2026-05-15").unwrap();
+        let (lines, _) = build_lines(
+            &MUTED,
+            Some(&task),
+            "2026-05-10",
+            false,
+            Some("%d.%m.%Y"),
+            80,
+        );
+        let text: Vec<String> = lines.iter().map(|l| line_text(&l.spans)).collect();
+        assert!(
+            text.iter().any(|l| l == " created   01.05.2026"),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l.starts_with(" due       15.05.2026")),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l == " done      14.05.2026"),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l.contains("due:2026-05-15")),
+            "{text:?}"
         );
     }
 
@@ -438,7 +486,7 @@ mod tests {
             url
         );
         assert!(split.iter().flatten().all(|span| {
-            span.style.fg == Some(MUTED.accent)
+            span.style.fg == Some(MUTED.accent.color)
                 && !span.style.add_modifier.contains(Modifier::UNDERLINED)
         }));
     }
@@ -447,7 +495,7 @@ mod tests {
     fn due_row_leads_with_relative_label_only_when_enabled() {
         let task = parse_line("Pay rent due:2026-11-20").unwrap();
         let due_row = |relative| {
-            let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", relative, 40);
+            let (lines, _) = build_lines(&MUTED, Some(&task), "2026-11-19", relative, None, 40);
             lines
                 .iter()
                 .map(|l| line_text(&l.spans))
@@ -456,5 +504,39 @@ mod tests {
         };
         assert_eq!(due_row(false), " due       2026-11-20  tomorrow");
         assert_eq!(due_row(true), " due       tomorrow  2026-11-20");
+    }
+
+    #[test]
+    fn due_row_combines_relative_label_with_date_format() {
+        let due_row = |raw: &str, relative| {
+            let task = parse_line(raw).unwrap();
+            let (lines, _) = build_lines(
+                &MUTED,
+                Some(&task),
+                "2026-11-19",
+                relative,
+                Some("%d.%m.%Y"),
+                40,
+            );
+            lines
+                .iter()
+                .map(|l| line_text(&l.spans))
+                .find(|s| s.starts_with(" due"))
+                .unwrap()
+        };
+        // In the window the label leads; the absolute date uses the format.
+        assert_eq!(
+            due_row("Pay rent due:2026-11-20", true),
+            " due       tomorrow  20.11.2026"
+        );
+        // Outside the window, and with relative dates off, the format rules.
+        assert_eq!(
+            due_row("Pay rent due:2027-01-05", true),
+            " due       05.01.2027"
+        );
+        assert_eq!(
+            due_row("Pay rent due:2026-11-20", false),
+            " due       20.11.2026  tomorrow"
+        );
     }
 }

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use crate::todo::Task;
+
 #[derive(Debug, Default, Clone)]
 pub struct Selection {
     selected: HashSet<usize>,
@@ -8,6 +10,9 @@ pub struct Selection {
     /// Parent of the task the add dialog is creating (`N`); `None` for a
     /// plain add.
     subtask_of: Option<usize>,
+    /// Raw line of the edit target (or subtask parent) when the dialog
+    /// opened; a disk reload finds the task again by it.
+    target_raw: Option<String>,
 }
 
 impl Selection {
@@ -84,16 +89,47 @@ impl Selection {
     /// Enter edit mode on `abs`. Drops the multi-select set — editing one task
     /// while it's also flagged for bulk operations is structurally incoherent
     /// (`complete_selected` would double-handle the editing index).
-    pub fn enter_edit(&mut self, abs: usize) {
+    pub fn enter_edit(&mut self, abs: usize, raw: String) {
         self.editing = Some(abs);
         self.edit_stale = false;
         self.subtask_of = None;
+        self.target_raw = Some(raw);
         self.selected.clear();
     }
 
-    /// A disk reload invalidates row identity while the draft stays recoverable.
-    pub fn invalidate_edit(&mut self) {
-        self.edit_stale = self.editing.is_some() || self.subtask_of.is_some();
+    /// After a disk reload, point the edit (or subtask parent) at the one
+    /// task in `tasks` whose line still equals the line the dialog opened on.
+    /// When the line is gone, changed, or appears more than once, the session
+    /// is marked stale instead. Returns `true` when the session was
+    /// retargeted.
+    pub fn retarget(&mut self, tasks: &[Task]) -> bool {
+        let found = self.target_raw.as_deref().and_then(|raw| {
+            let mut matches = tasks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.raw == raw)
+                .map(|(i, _)| i);
+            match (matches.next(), matches.next()) {
+                (Some(i), None) => Some(i),
+                _ => None,
+            }
+        });
+        let slot = if self.editing.is_some() {
+            &mut self.editing
+        } else {
+            &mut self.subtask_of
+        };
+        match (slot.as_mut(), found) {
+            (Some(target), Some(i)) => {
+                *target = i;
+                self.edit_stale = false;
+                true
+            }
+            (target, _) => {
+                self.edit_stale = target.is_some();
+                false
+            }
+        }
     }
 
     pub fn edit_stale(&self) -> bool {
@@ -104,6 +140,7 @@ impl Selection {
         self.editing = None;
         self.edit_stale = false;
         self.subtask_of = None;
+        self.target_raw = None;
     }
 
     pub fn subtask_of(&self) -> Option<usize> {
@@ -112,10 +149,11 @@ impl Selection {
 
     /// Start adding a subtask of `parent`. Like [`Self::enter_edit`], drops
     /// the multi-select set.
-    pub fn enter_add_subtask(&mut self, parent: usize) {
+    pub fn enter_add_subtask(&mut self, parent: usize, parent_raw: String) {
         self.editing = None;
         self.edit_stale = false;
         self.subtask_of = Some(parent);
+        self.target_raw = Some(parent_raw);
         self.selected.clear();
     }
 }

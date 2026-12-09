@@ -25,7 +25,8 @@ fn file_order(raw: &str) -> App {
 }
 
 fn add_subtask(app: &mut App, parent: usize, text: &str) -> AddOutcome {
-    app.selection.enter_add_subtask(parent);
+    let parent_raw = app.tasks()[parent].raw.clone();
+    app.selection.enter_add_subtask(parent, parent_raw);
     app.draft_set(text.into());
     let outcome = app.add_from_draft();
     app.selection.exit_edit();

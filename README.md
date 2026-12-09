@@ -253,6 +253,11 @@ If the file changes on disk (another editor, a sync client, a script),
 tuxedo notices on the next keypress, or within ~250 ms while idle, and
 reloads. The keystroke that triggered the reload is consumed — press it
 again to act on the fresh state — and the status bar flashes a notice.
+An open edit (`e`/`i`) or add-subtask (`N`) dialog keeps its draft and
+follows its task to its new line, as long as that exact line still appears
+once in the file. If the task was changed, deleted, or now appears more
+than once, the draft is kept but Enter won't save it; copy the text and
+cancel.
 
 Pressing `A` appends every completed task to a sibling `done.txt` and
 removes them from the working file (atomically: `done.txt` is written

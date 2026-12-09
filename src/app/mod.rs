@@ -870,14 +870,19 @@ impl App {
 
     /// Handle a store reconcile that reloaded the file from disk: reset
     /// transient input state and refresh the view, matching the old
-    /// `apply_external_state` behavior.
+    /// `apply_external_state` behavior. An open edit or add-subtask dialog
+    /// follows its task to its new line when that line is still there,
+    /// unchanged and unique; otherwise the draft is kept but marked stale.
     pub(crate) fn on_reload(&mut self) {
         self.selection.clear();
         if self.mode == Mode::Insert
             && (self.selection.editing().is_some() || self.selection.subtask_of().is_some())
         {
-            self.selection.invalidate_edit();
-            self.flash_stale_draft();
+            if self.selection.retarget(self.store.tasks()) {
+                self.flash("file changed on disk — reloaded; draft follows its task");
+            } else {
+                self.flash_stale_draft();
+            }
         } else {
             self.selection.exit_edit();
             self.flash("file changed on disk — reloaded");

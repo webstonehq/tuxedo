@@ -138,12 +138,23 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     }
     let line_style = if opts.cursor {
         // handles the background highligh and serves as a fallback.
-        Style::default().bg(theme.cursor.color).ink(theme.fg)
+        Style::default()
+            .bg(theme.cursor.color)
+            .ink(theme.list_cursor_fg())
     } else if opts.selected {
         Style::default().bg(theme.selected.color).ink(theme.fg)
     } else {
         Style::default()
     };
+    // An explicit `list.cursor_fg` wins over every token color on the cursor
+    // row, so no palette color can blend into the cursor background.
+    if opts.cursor
+        && let Some(fg) = theme.el.list_cursor_fg
+    {
+        for span in &mut spans {
+            span.style = span.style.ink(fg);
+        }
+    }
     Line::from(spans).style(line_style.add_modifier(if opts.blocked {
         Modifier::DIM
     } else {
@@ -659,5 +670,57 @@ mod tests {
         // Unset: overdue tasks keep the default body color.
         let plain = span_style(&row_spans("Pay rent due:2026-05-01", &MUTED), "Pay");
         assert_eq!(plain.fg, Some(MUTED.fg.color));
+    }
+
+    #[test]
+    fn cursor_fg_override_recolors_every_cursor_span() {
+        use crate::theme::TERMINAL;
+        let task = parse_line("(A) Call mom +family @phone due:2026-05-01").unwrap();
+        let opts = |cursor| RowOpts {
+            idx_label: 0,
+            cursor,
+            multi_mode: false,
+            multi_checked: false,
+            selected: false,
+            show_line_num: true,
+            match_term: None,
+            today: "2026-05-06",
+            hidden_keys: &[],
+            blocked: false,
+        };
+        let line = build_line(&task, opts(true), &TERMINAL);
+        assert_eq!(line.style.bg, Some(TERMINAL.cursor.color));
+        for span in &line.spans {
+            assert_eq!(span.style.fg, Some(Color::Black), "span {:?}", span.content);
+        }
+        // Off the cursor row, token colors are untouched.
+        let line = build_line(&task, opts(false), &TERMINAL);
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.fg == Some(TERMINAL.project.color))
+        );
+        // Without the override, the cursor row keeps its token colors.
+        let line = build_line(&task, opts(true), &MUTED);
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.fg == Some(MUTED.project.color))
+        );
+        // Style words on the override reach every cursor-row span.
+        let mut theme = TERMINAL;
+        theme.el.list_cursor_fg = Some(Ink {
+            color: Color::Black,
+            mods: Modifier::BOLD,
+        });
+        let line = build_line(&task, opts(true), &theme);
+        for span in &line.spans {
+            assert_eq!(span.style.fg, Some(Color::Black), "span {:?}", span.content);
+            assert!(
+                span.style.add_modifier.contains(Modifier::BOLD),
+                "span {:?}",
+                span.content
+            );
+        }
     }
 }

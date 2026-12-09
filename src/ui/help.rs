@@ -141,7 +141,7 @@ fn editing(app: &App) -> Section {
             ),
             (
                 keys(app, &[BeginPromptProject, BeginPromptGithub]),
-                "add project / issue".into(),
+                "add/rm project / issue".into(),
             ),
             (keys(app, &[CopyLine, CopyBody]), "copy line / body".into()),
             (keys(app, &[Undo]), "undo".into()),

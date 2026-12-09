@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use ratatui::style::{Color, Modifier, Style};
+use toml_edit::{Document, Value};
+
+use crate::config::toml_text;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
@@ -54,6 +57,14 @@ impl Ink {
             mods: Modifier::empty(),
         }
     }
+
+    /// This ink with its color passed through `f`; modifiers are kept.
+    fn map(self, f: impl Fn(Color) -> Color) -> Ink {
+        Ink {
+            color: f(self.color),
+            mods: self.mods,
+        }
+    }
 }
 
 impl From<Ink> for Style {
@@ -84,6 +95,133 @@ impl Theme {
             _ => self.pri_other,
         }
     }
+
+    /// This theme with every color passed through `f`.
+    fn map_colors(&self, f: impl Fn(Color) -> Color) -> Theme {
+        Theme {
+            name: self.name,
+            bg: self.bg.map(&f),
+            panel: self.panel.map(&f),
+            border: self.border.map(&f),
+            fg: self.fg.map(&f),
+            dim: self.dim.map(&f),
+            accent: self.accent.map(&f),
+            cursor: self.cursor.map(&f),
+            selection: self.selection.map(&f),
+            statusbar: self.statusbar.map(&f),
+            status_fg: self.status_fg.map(&f),
+            mode_fg: self.mode_fg.map(&f),
+            mode_bg: self.mode_bg.map(&f),
+            pri_a: self.pri_a.map(&f),
+            pri_b: self.pri_b.map(&f),
+            pri_c: self.pri_c.map(&f),
+            pri_d: self.pri_d.map(&f),
+            pri_other: self.pri_other.map(&f),
+            project: self.project.map(&f),
+            context: self.context.map(&f),
+            due: self.due.map(&f),
+            overdue: self.overdue.map(&f),
+            today: self.today.map(&f),
+            done: self.done.map(&f),
+            selected: self.selected.map(&f),
+            matched: self.matched.map(&f),
+            el: self.el.map(&f),
+        }
+    }
+}
+
+/// Requested color depth (`color_mode` in config.toml).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    /// Pick from the environment; see [`ColorMode::resolve`].
+    #[default]
+    Auto,
+    Truecolor,
+    Ansi256,
+}
+
+impl ColorMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ColorMode::Auto => "auto",
+            ColorMode::Truecolor => "truecolor",
+            ColorMode::Ansi256 => "256",
+        }
+    }
+
+    /// Whether colors must be downsampled to the xterm 256-color palette.
+    /// `auto` trusts `COLORTERM=truecolor|24bit`, otherwise downsamples only
+    /// for Apple Terminal (`TERM_PROGRAM=Apple_Terminal`), which lacks 24-bit
+    /// color on many macOS versions; every other terminal keeps truecolor.
+    pub fn use_256(self, colorterm: Option<&str>, term_program: Option<&str>) -> bool {
+        match self {
+            ColorMode::Truecolor => false,
+            ColorMode::Ansi256 => true,
+            ColorMode::Auto => {
+                !matches!(colorterm, Some("truecolor" | "24bit"))
+                    && term_program == Some("Apple_Terminal")
+            }
+        }
+    }
+
+    /// [`ColorMode::use_256`] against the process environment.
+    pub fn use_256_from_env(self) -> bool {
+        let colorterm = std::env::var("COLORTERM").ok();
+        let term_program = std::env::var("TERM_PROGRAM").ok();
+        self.use_256(colorterm.as_deref(), term_program.as_deref())
+    }
+}
+
+impl std::fmt::Display for ColorMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ColorMode {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(ColorMode::Auto),
+            "truecolor" | "24bit" => Ok(ColorMode::Truecolor),
+            "256" => Ok(ColorMode::Ansi256),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Map an RGB color to the nearest xterm-256 index, choosing between the
+/// 6x6x6 cube (16-231) and the gray ramp (232-255). The 16 system colors are
+/// skipped because terminals remap them. Non-RGB colors pass through.
+pub fn to_ansi256(c: Color) -> Color {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let Color::Rgb(r, g, b) = c else {
+        return c;
+    };
+    let nearest_level = |v: u8| -> usize {
+        (0..LEVELS.len())
+            .min_by_key(|&i| LEVELS[i].abs_diff(v))
+            .expect("non-empty")
+    };
+    let dist = |(r2, g2, b2): (u8, u8, u8)| -> u32 {
+        [(r, r2), (g, g2), (b, b2)]
+            .iter()
+            .map(|&(a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum()
+    };
+    let (ri, gi, bi) = (nearest_level(r), nearest_level(g), nearest_level(b));
+    let cube = (LEVELS[ri], LEVELS[gi], LEVELS[bi]);
+    let cube_idx = 16 + 36 * ri + 6 * gi + bi;
+    // Gray ramp: 24 steps, value 8 + 10*i.
+    let avg = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+    let gi_ramp = (avg.saturating_sub(3) / 10).min(23) as u8;
+    let gv = 8 + 10 * gi_ramp;
+    let idx = if dist((gv, gv, gv)) < dist(cube) {
+        232 + gi_ramp
+    } else {
+        cube_idx as u8
+    };
+    Color::Indexed(idx)
 }
 
 /// Declares the optional per-element color overrides. Each entry is
@@ -103,6 +241,10 @@ macro_rules! elements {
             /// Every element key accepted in a theme file.
             #[cfg(test)]
             pub const KEYS: &'static [&'static str] = &[$($key),*];
+
+            fn map(self, f: impl Fn(Color) -> Color) -> Elements {
+                Elements { $( $field: self.$field.map(|i| i.map(&f)), )* }
+            }
 
             fn slot(&mut self, key: &str) -> Option<&mut Option<Ink>> {
                 match key {
@@ -176,6 +318,9 @@ elements! {
     /// the list reads `el.list_overdue_text` directly.
     #[allow(dead_code)]
     list_overdue_text = "list.overdue_text" => |t| t.fg;
+    /// Text on the cursor row of the task list. When set, it replaces every
+    /// token color on that row so the text always contrasts with `cursor`.
+    list_cursor_fg = "list.cursor_fg" => |t| t.fg;
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Ink {
@@ -310,7 +455,9 @@ pub const TERMINAL: Theme = Theme {
     fg: Ink::new(Color::Rgb(220, 220, 220)),
     dim: Ink::new(Color::DarkGray),
     accent: Ink::new(Color::Cyan),
-    cursor: Ink::new(Color::DarkGray),
+    // ANSI white behind ANSI black: the cursor row stays readable on any
+    // palette, whatever the palette's DarkGray or accent colors look like.
+    cursor: Ink::new(Color::Gray),
     selection: Ink::new(Color::DarkGray),
     statusbar: Ink::new(Color::Reset),
     status_fg: Ink::new(Color::Reset),
@@ -329,7 +476,10 @@ pub const TERMINAL: Theme = Theme {
     done: Ink::new(Color::DarkGray),
     selected: Ink::new(Color::DarkGray),
     matched: Ink::new(Color::Yellow),
-    el: Elements::NONE,
+    el: Elements {
+        list_cursor_fg: Some(Ink::new(Color::Black)),
+        ..Elements::NONE
+    },
 };
 
 pub const BUILT_IN: &[&Theme] = &[&MUTED, &DAWN, &NORD, &MATRIX, &TERMINAL];
@@ -345,12 +495,28 @@ static REGISTRY: OnceLock<Vec<&'static Theme>> = OnceLock::new();
 /// Must be called once at startup, before any call to `all()` that needs to
 /// see user themes. Subsequent calls are no-ops (the first init wins) so test
 /// binaries with multiple integration tests don't race.
-pub fn init(user_themes: Vec<Theme>) {
-    let mut v: Vec<&'static Theme> = BUILT_IN.to_vec();
-    for t in user_themes {
-        v.push(Box::leak(Box::new(t)));
+///
+/// With `use_256`, every RGB color of every theme is downsampled to the
+/// nearest xterm-256 index here, the single place themes enter the UI.
+pub fn init(user_themes: Vec<Theme>, use_256: bool) {
+    let _ = REGISTRY.set(registry(user_themes, use_256));
+}
+
+fn registry(user_themes: Vec<Theme>, use_256: bool) -> Vec<&'static Theme> {
+    if use_256 {
+        BUILT_IN
+            .iter()
+            .map(|t| **t)
+            .chain(user_themes)
+            .map(|t| &*Box::leak(Box::new(t.map_colors(to_ansi256))))
+            .collect()
+    } else {
+        let mut v: Vec<&'static Theme> = BUILT_IN.to_vec();
+        for t in user_themes {
+            v.push(Box::leak(Box::new(t)));
+        }
+        v
     }
-    let _ = REGISTRY.set(v);
 }
 
 /// All themes available for selection, in cycle order. If `init` was never
@@ -433,47 +599,73 @@ pub fn load_user_themes(dir: &Path) -> (Vec<Theme>, Vec<String>) {
 /// leaked into a `&'static str` so the resulting `Theme` matches built-ins
 /// structurally. All 26 color fields are required; missing or unparseable
 /// fields produce a one-line error that names the offending field.
+///
+/// The body is read as standard TOML, where element keys may be dotted
+/// (`mode.insert_bg = …`) or grouped under a `[mode]` table. A body that
+/// isn't valid TOML — an older theme with bare values like `bg = #002b36` —
+/// is read line by line instead.
 fn parse_theme(s: &str) -> Result<Theme, String> {
     let mut name: Option<String> = None;
     let mut colors: std::collections::BTreeMap<&'static str, Ink> =
         std::collections::BTreeMap::new();
     let mut el = Elements::NONE;
 
-    for (lineno, raw) in s.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let k = k.trim();
-        let v = unquote(v.trim());
+    let mut apply = |lineno: usize, k: &str, v: &str| -> Result<(), String> {
         if k == "name" {
             if v.is_empty() {
-                return Err(format!("line {}: empty name", lineno + 1));
+                return Err(format!("line {lineno}: empty name"));
             }
             name = Some(v.to_string());
-            continue;
-        }
-        if let Some(field) = match_color_field(k) {
+        } else if let Some(field) = match_color_field(k) {
             let color = parse_ink(v).ok_or_else(|| {
                 format!(
-                    "line {}: field '{field}' has invalid color '{v}' (expected #rrggbb or reset/transparent, optionally followed by bold/italic/underline/dim/reversed)",
-                    lineno + 1
+                    "line {lineno}: field '{field}' has invalid color '{v}' (expected #rrggbb or reset/transparent, optionally followed by bold/italic/underline/dim/reversed)"
                 )
             })?;
             colors.insert(field, color);
         } else if let Some(slot) = el.slot(k) {
             let color = parse_ink(v).ok_or_else(|| {
                 format!(
-                    "line {}: element '{k}' has invalid color '{v}' (expected #rrggbb or reset/transparent, optionally followed by bold/italic/underline/dim/reversed)",
-                    lineno + 1
+                    "line {lineno}: element '{k}' has invalid color '{v}' (expected #rrggbb or reset/transparent, optionally followed by bold/italic/underline/dim/reversed)"
                 )
             })?;
             *slot = Some(color);
         }
         // unknown keys are ignored for forward compatibility
+        Ok(())
+    };
+
+    match Document::parse(s) {
+        Ok(doc) => {
+            let line = |v: &Value| {
+                v.span()
+                    .map_or(0, |r| s[..r.start].matches('\n').count() + 1)
+            };
+            for (k, item) in doc.as_table().iter() {
+                if let Some(table) = item.as_table_like() {
+                    for (sub, item) in table.iter() {
+                        if let Some(v) = item.as_value() {
+                            let text = toml_text(v).unwrap_or_default();
+                            apply(line(v), &format!("{k}.{sub}"), &text)?;
+                        }
+                    }
+                } else if let Some(v) = item.as_value() {
+                    apply(line(v), k, &toml_text(v).unwrap_or_default())?;
+                }
+            }
+        }
+        Err(_) => {
+            for (lineno, raw) in s.lines().enumerate() {
+                let line = raw.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
+                apply(lineno + 1, k.trim(), unquote(v.trim()))?;
+            }
+        }
     }
 
     let name = name.ok_or_else(|| "missing field 'name'".to_string())?;
@@ -597,6 +789,78 @@ fn unquote(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_mode_detection_matrix() {
+        let apple = Some("Apple_Terminal");
+        let iterm = Some("iTerm.app");
+        // auto: COLORTERM wins, then Apple Terminal downsamples, else truecolor.
+        assert!(!ColorMode::Auto.use_256(Some("truecolor"), apple));
+        assert!(!ColorMode::Auto.use_256(Some("24bit"), apple));
+        assert!(ColorMode::Auto.use_256(None, apple));
+        assert!(ColorMode::Auto.use_256(Some("8bit"), apple));
+        assert!(!ColorMode::Auto.use_256(None, iterm));
+        assert!(!ColorMode::Auto.use_256(None, None));
+        // Explicit modes ignore the environment.
+        assert!(ColorMode::Ansi256.use_256(Some("truecolor"), iterm));
+        assert!(!ColorMode::Truecolor.use_256(None, apple));
+    }
+
+    #[test]
+    fn to_ansi256_picks_nearest_index() {
+        assert_eq!(to_ansi256(rgb(0, 0, 0).color), Color::Indexed(16));
+        assert_eq!(to_ansi256(rgb(255, 255, 255).color), Color::Indexed(231));
+        assert_eq!(to_ansi256(rgb(255, 0, 0).color), Color::Indexed(196));
+        assert_eq!(to_ansi256(rgb(0x5f, 0x87, 0xaf).color), Color::Indexed(67));
+        // Near-grays land on the gray ramp, not the coarse cube.
+        assert_eq!(to_ansi256(rgb(0x1a, 0x1d, 0x23).color), Color::Indexed(234));
+        assert_eq!(to_ansi256(rgb(0x80, 0x80, 0x80).color), Color::Indexed(244));
+        // Reset and named/indexed colors are left alone.
+        assert_eq!(to_ansi256(Color::Reset), Color::Reset);
+        assert_eq!(to_ansi256(Color::Cyan), Color::Cyan);
+        assert_eq!(to_ansi256(Color::Indexed(42)), Color::Indexed(42));
+    }
+
+    #[test]
+    fn registry_downsamples_every_theme_in_256_mode() {
+        let mut user = MUTED;
+        user.name = "Custom";
+        user.el.header_logo = Some(rgb(0xff, 0x00, 0x00));
+        user.fg.mods = Modifier::BOLD;
+        let reg = registry(vec![user], true);
+        assert_eq!(reg.len(), BUILT_IN.len() + 1);
+        for t in &reg {
+            let all = [
+                t.bg,
+                t.fg,
+                t.cursor,
+                t.accent,
+                t.pri_a,
+                t.matched,
+                t.header_logo(),
+            ];
+            assert!(
+                all.iter().all(|i| !matches!(i.color, Color::Rgb(..))),
+                "{} kept an RGB color",
+                t.name
+            );
+        }
+        assert_eq!(
+            reg[BUILT_IN.len()].el.header_logo,
+            Some(Ink::new(Color::Indexed(196)))
+        );
+        // Style words survive the downsampling.
+        assert_eq!(reg[BUILT_IN.len()].fg.mods, Modifier::BOLD);
+        let terminal = reg
+            .iter()
+            .find(|t| t.name == TERMINAL.name)
+            .expect("Terminal theme");
+        assert_eq!(terminal.bg.color, Color::Reset);
+        assert_eq!(terminal.pri_a.color, Color::Red);
+        // Truecolor keeps the built-ins untouched.
+        let reg = registry(Vec::new(), false);
+        assert_eq!(reg[0].bg, MUTED.bg);
+    }
 
     const FULL_THEME: &str = "\
 name = Solarized Dark
@@ -725,6 +989,55 @@ matched = #b58900
         assert!(err.contains("element 'dialog.title'"), "{err}");
     }
 
+    /// `FULL_THEME` with every value quoted, i.e. standard TOML.
+    fn full_theme_toml() -> String {
+        FULL_THEME
+            .lines()
+            .map(|line| {
+                let (k, v) = line.split_once(" = ").expect("key = value");
+                format!("{k} = \"{v}\"\n")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parse_theme_reads_standard_toml() {
+        assert!(Document::parse(FULL_THEME).is_err(), "legacy fixture");
+        let body = format!(
+            "# comment\n{}autocomplete.sel_fg = \"#111111\" # inline comment\n\n[mode]\ninsert_bg = \"#333333\"\n\n[list]\ncursor_fg = \"#000000\"\n",
+            full_theme_toml()
+        );
+        let t = parse_theme(&body).expect("parse should succeed");
+        assert_eq!(t.name, "Solarized Dark");
+        assert_eq!(t.bg, rgb(0x00, 0x2b, 0x36));
+        assert_eq!(t.autocomplete_sel_fg(), rgb(0x11, 0x11, 0x11));
+        assert_eq!(t.mode_insert_bg(), rgb(0x33, 0x33, 0x33));
+        assert_eq!(t.list_cursor_fg(), rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn parse_theme_toml_errors_name_field_and_line() {
+        let body = full_theme_toml().replace("\"#b58900\"\npri_a", "\"nope\"\npri_a");
+        let err = parse_theme(&body).expect_err("bad color must fail");
+        assert!(
+            err.starts_with("line 13: field 'mode_bg' has invalid color 'nope'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn bundled_themes_are_standard_toml() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/themes");
+        for entry in fs::read_dir(&dir).expect("docs/themes") {
+            let path = entry.expect("dir entry").path();
+            let body = fs::read_to_string(&path).expect("read theme");
+            assert!(Document::parse(body.as_str()).is_ok(), "{}", path.display());
+        }
+        let (themes, warnings) = load_user_themes(&dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!themes.is_empty());
+    }
+
     #[test]
     fn parse_ink_plain_color_has_no_modifiers() {
         let ink = parse_ink("#ff5555").expect("valid ink");
@@ -775,6 +1088,53 @@ matched = #b58900
     }
 
     #[test]
+    fn style_words_parse_in_toml_theme() {
+        let body = full_theme_toml().replace("overdue = \"#dc322f\"", "overdue = \"#ff5555 bold\"")
+            + "\n[list]\ncursor_fg = \"#000000 italic underline\"\n";
+        assert!(Document::parse(body.as_str()).is_ok(), "fixture is TOML");
+        let t = parse_theme(&body).expect("valid theme");
+        assert_eq!(
+            t.overdue,
+            Ink {
+                color: Color::Rgb(0xff, 0x55, 0x55),
+                mods: Modifier::BOLD,
+            }
+        );
+        assert_eq!(
+            t.list_cursor_fg(),
+            Ink {
+                color: Color::Rgb(0, 0, 0),
+                mods: Modifier::ITALIC | Modifier::UNDERLINED,
+            }
+        );
+        let bad = full_theme_toml().replace("overdue = \"#dc322f\"", "overdue = \"#ff5555 blink\"");
+        let err = parse_theme(&bad).expect_err("unknown style word must fail");
+        assert!(err.contains("field 'overdue'"), "{err}");
+    }
+
+    #[test]
+    fn style_words_parse_in_legacy_theme() {
+        let body = FULL_THEME.replace("\noverdue = #dc322f", "\noverdue = #ff5555 bold")
+            + "list.cursor_fg = #000000 reversed\n";
+        assert!(Document::parse(body.as_str()).is_err(), "fixture is legacy");
+        let t = parse_theme(&body).expect("valid theme");
+        assert_eq!(
+            t.overdue,
+            Ink {
+                color: Color::Rgb(0xff, 0x55, 0x55),
+                mods: Modifier::BOLD,
+            }
+        );
+        assert_eq!(
+            t.list_cursor_fg(),
+            Ink {
+                color: Color::Rgb(0, 0, 0),
+                mods: Modifier::REVERSED,
+            }
+        );
+    }
+
+    #[test]
     fn elements_keys_are_unique() {
         let mut keys = Elements::KEYS.to_vec();
         keys.sort();
@@ -800,6 +1160,14 @@ matched = #b58900
             BUILT_IN.iter().any(|t| t.name == TERMINAL.name),
             "TERMINAL should be registered in BUILT_IN"
         );
+    }
+
+    #[test]
+    fn terminal_theme_cursor_row_is_black_on_white() {
+        assert_eq!(TERMINAL.cursor.color, Color::Gray);
+        assert_eq!(TERMINAL.list_cursor_fg().color, Color::Black);
+        // Other built-ins keep their regular fg on the cursor row.
+        assert_eq!(MUTED.list_cursor_fg(), MUTED.fg);
     }
 
     #[test]

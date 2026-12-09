@@ -57,7 +57,6 @@ pub enum Action {
     CopyLine,
     CopyBody,
     OpenNote,
-    CreateOrOpenNote,
     EscapeStack,
     /// Open the phone-capture overlay (QR + URL). First invocation lazily
     /// binds the HTTP server; subsequent invocations just re-show the
@@ -129,8 +128,9 @@ impl Action {
             "toggle_show_blocked" => Some(Self::ToggleShowBlocked),
             "copy_line" => Some(Self::CopyLine),
             "copy_body" => Some(Self::CopyBody),
-            "open_note" | "note" => Some(Self::OpenNote),
-            "create_or_open_note" | "create_note" => Some(Self::CreateOrOpenNote),
+            // `create_or_open_note` / `create_note` named the old `O` action,
+            // now folded into `o`; keep accepting them in keybinds.toml.
+            "open_note" | "note" | "create_or_open_note" | "create_note" => Some(Self::OpenNote),
             "escape_stack" | "escape" => Some(Self::EscapeStack),
             "open_share" | "share" => Some(Self::OpenShare),
             "open_theme_picker" | "theme_picker" => Some(Self::OpenThemePicker),
@@ -241,11 +241,11 @@ mod tests {
         assert_eq!(Action::from_keybind_name("note"), Some(Action::OpenNote));
         assert_eq!(
             Action::from_keybind_name("create_or_open_note"),
-            Some(Action::CreateOrOpenNote)
+            Some(Action::OpenNote)
         );
         assert_eq!(
             Action::from_keybind_name("create_note"),
-            Some(Action::CreateOrOpenNote)
+            Some(Action::OpenNote)
         );
     }
 

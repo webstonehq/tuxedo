@@ -9,32 +9,44 @@ use std::path::{Path, PathBuf};
 
 use crate::sample;
 
-/// Resolve the todo.txt path. Resolution order (todo.sh-compatible):
-///
-/// * `Some(path)` — an explicit positional CLI argument (TUI only) wins,
-///   creating an empty file if it doesn't exist.
-/// * `$TODO_FILE` — used verbatim if set.
-/// * `$TODO_DIR/todo.txt` — if `TODO_DIR` is set.
-/// * `./todo.txt` — if it exists in the current directory.
-/// * Otherwise — the bundled sample in the temp dir.
-///
-/// For every case except the cwd/sample fallbacks the file (and any missing
-/// parent directories) is created if absent, so a first run just works.
-pub fn resolve_path(arg: Option<String>) -> io::Result<PathBuf> {
-    if let Some(p) = arg {
-        return ensure_file(PathBuf::from(p));
+/// A resolved todo file together with the `done.txt` it archives into.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub todo: PathBuf,
+    pub done: PathBuf,
+}
+
+/// Resolve the todo.txt path for the one-shot CLI. Same precedence as
+/// [`resolve_target`], but falls back to the bundled sample in the temp dir
+/// instead of a first-run prompt.
+pub fn resolve_path(arg: Option<String>, search_up: bool) -> io::Result<Resolved> {
+    match resolve_target(arg, search_up)? {
+        Target::File(r) => Ok(r),
+        Target::FirstRun => {
+            let todo = sample_path()?;
+            let done = done_path(&todo);
+            Ok(Resolved { todo, done })
+        }
     }
-    if let Some(f) = std::env::var_os("TODO_FILE") {
-        return ensure_file(PathBuf::from(f));
-    }
-    if let Some(dir) = std::env::var_os("TODO_DIR") {
-        return ensure_file(PathBuf::from(dir).join("todo.txt"));
+}
+
+/// The local `todo.txt`: `./todo.txt` if it exists, or with `search_up` the
+/// first `todo.txt` found walking from the current directory up to the
+/// filesystem root.
+fn local_todo(search_up: bool) -> io::Result<Option<PathBuf>> {
+    if search_up {
+        return Ok(find_upwards(&std::env::current_dir()?));
     }
     let cwd_todo = PathBuf::from("todo.txt");
-    if cwd_todo.is_file() {
-        return Ok(cwd_todo);
-    }
-    sample_path()
+    Ok(cwd_todo.is_file().then_some(cwd_todo))
+}
+
+/// First `todo.txt` in `start` or one of its ancestors, nearest first.
+fn find_upwards(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .map(|dir| dir.join("todo.txt"))
+        .find(|p| p.is_file())
 }
 
 /// Resolve the `done.txt` path for archiving. Honors `$DONE_FILE`; otherwise
@@ -43,6 +55,11 @@ pub fn done_path(todo_path: &Path) -> PathBuf {
     if let Some(f) = std::env::var_os("DONE_FILE") {
         return PathBuf::from(f);
     }
+    sibling_done(todo_path)
+}
+
+/// The `done.txt` next to `todo_path`.
+fn sibling_done(todo_path: &Path) -> PathBuf {
     todo_path
         .parent()
         .map(|p| p.join("done.txt"))
@@ -64,60 +81,99 @@ pub fn ensure_file(pb: PathBuf) -> io::Result<PathBuf> {
     Ok(pb)
 }
 
-/// Resolve the TUI target without the sample fallback. Mirrors
-/// [`resolve_path`]'s precedence (arg → `$TODO_FILE` → `$TODO_DIR` →
-/// `./todo.txt`), but when none of those apply it returns
-/// [`Target::FirstRun`] so the caller can prompt instead of silently
-/// opening the sample. `File` targets are created if absent, exactly like
-/// `resolve_path`.
-pub fn resolve_target(arg: Option<String>) -> io::Result<Target> {
+/// Resolve the todo file. Resolution order:
+///
+/// * `Some(path)` — an explicit positional CLI argument (TUI only) wins.
+/// * `./todo.txt` — if it exists in the current directory. With `search_up`,
+///   the nearest `todo.txt` in the current directory or any ancestor
+///   instead. Its done file is always the sibling `done.txt`; `$DONE_FILE`
+///   belongs to the env-configured file and is ignored here.
+/// * `$TODO_FILE` — used verbatim if set.
+/// * `$TODO_DIR/todo.txt` — if `TODO_DIR` is set.
+/// * Otherwise [`Target::FirstRun`], so the caller can prompt (TUI) or use
+///   the sample (CLI).
+///
+/// `File` targets (and any missing parent directories) are created if absent,
+/// so a first run just works.
+pub fn resolve_target(arg: Option<String>, search_up: bool) -> io::Result<Target> {
+    // Only touch the filesystem when no explicit argument wins.
+    let local = if arg.is_none() {
+        local_todo(search_up)?
+    } else {
+        None
+    };
     let decision = decide_target(
         arg,
+        local,
         std::env::var_os("TODO_FILE"),
         std::env::var_os("TODO_DIR"),
-        Path::new("todo.txt").is_file(),
     );
     match decision {
-        TargetDecision::File(pb) => Ok(Target::File(ensure_file(pb)?)),
+        TargetDecision::File { path, local } => {
+            let done = if local {
+                sibling_done(&path)
+            } else {
+                done_path(&path)
+            };
+            Ok(Target::File(Resolved {
+                todo: ensure_file(path)?,
+                done,
+            }))
+        }
         TargetDecision::FirstRun => Ok(Target::FirstRun),
     }
 }
 
 /// What the TUI should open. `File` is a concrete path (created on resolve if
-/// missing); `FirstRun` means nothing was specified and no `./todo.txt`
-/// exists, so the caller should show the welcome prompt.
+/// missing); `FirstRun` means nothing was specified and no todo file could be
+/// found, so the caller should show the welcome prompt.
 pub enum Target {
-    File(PathBuf),
+    File(Resolved),
     FirstRun,
 }
 
 /// Pure decision half of [`resolve_target`]: precedence only, no filesystem
 /// side effects. Split out so the precedence is unit-testable without
-/// touching the process environment or cwd.
+/// touching the process environment or cwd. `local` is an existing
+/// `./todo.txt`, if any.
 fn decide_target(
     arg: Option<String>,
+    local: Option<PathBuf>,
     todo_file: Option<std::ffi::OsString>,
     todo_dir: Option<std::ffi::OsString>,
-    cwd_todo_exists: bool,
 ) -> TargetDecision {
     if let Some(p) = arg {
-        return TargetDecision::File(PathBuf::from(p));
+        return TargetDecision::File {
+            path: PathBuf::from(p),
+            local: false,
+        };
+    }
+    if let Some(path) = local {
+        return TargetDecision::File { path, local: true };
     }
     if let Some(f) = todo_file {
-        return TargetDecision::File(PathBuf::from(f));
+        return TargetDecision::File {
+            path: PathBuf::from(f),
+            local: false,
+        };
     }
     if let Some(dir) = todo_dir {
-        return TargetDecision::File(PathBuf::from(dir).join("todo.txt"));
-    }
-    if cwd_todo_exists {
-        return TargetDecision::File(PathBuf::from("todo.txt"));
+        return TargetDecision::File {
+            path: PathBuf::from(dir).join("todo.txt"),
+            local: false,
+        };
     }
     TargetDecision::FirstRun
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum TargetDecision {
-    File(PathBuf),
+    /// `local` marks a discovered `./todo.txt`, whose done file is always
+    /// the sibling `done.txt`.
+    File {
+        path: PathBuf,
+        local: bool,
+    },
     FirstRun,
 }
 
@@ -141,38 +197,115 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
 
+    fn file(path: &str, local: bool) -> TargetDecision {
+        TargetDecision::File {
+            path: PathBuf::from(path),
+            local,
+        }
+    }
+
     #[test]
     fn explicit_arg_wins_over_everything() {
         let d = decide_target(
             Some("custom.txt".into()),
+            Some(PathBuf::from("todo.txt")),
             Some(OsString::from("/env/file.txt")),
             Some(OsString::from("/env/dir")),
-            true,
         );
-        assert_eq!(d, TargetDecision::File(PathBuf::from("custom.txt")));
+        assert_eq!(d, file("custom.txt", false));
     }
 
     #[test]
-    fn todo_file_env_used_verbatim_when_no_arg() {
-        let d = decide_target(None, Some(OsString::from("/env/file.txt")), None, true);
-        assert_eq!(d, TargetDecision::File(PathBuf::from("/env/file.txt")));
+    fn existing_cwd_todo_txt_wins_over_env() {
+        let d = decide_target(
+            None,
+            Some(PathBuf::from("todo.txt")),
+            Some(OsString::from("/env/file.txt")),
+            Some(OsString::from("/env/dir")),
+        );
+        assert_eq!(d, file("todo.txt", true));
+    }
+
+    #[test]
+    fn todo_file_env_used_verbatim_without_local_file() {
+        let d = decide_target(
+            None,
+            None,
+            Some(OsString::from("/env/file.txt")),
+            Some(OsString::from("/env/dir")),
+        );
+        assert_eq!(d, file("/env/file.txt", false));
     }
 
     #[test]
     fn todo_dir_env_appends_todo_txt() {
-        let d = decide_target(None, None, Some(OsString::from("/env/dir")), true);
-        assert_eq!(d, TargetDecision::File(PathBuf::from("/env/dir/todo.txt")));
-    }
-
-    #[test]
-    fn existing_cwd_todo_txt_opens_directly() {
-        let d = decide_target(None, None, None, true);
-        assert_eq!(d, TargetDecision::File(PathBuf::from("todo.txt")));
+        let d = decide_target(None, None, None, Some(OsString::from("/env/dir")));
+        assert_eq!(d, file("/env/dir/todo.txt", false));
     }
 
     #[test]
     fn nothing_specified_is_first_run() {
-        let d = decide_target(None, None, None, false);
+        let d = decide_target(None, None, None, None);
         assert_eq!(d, TargetDecision::FirstRun);
+    }
+
+    #[test]
+    fn sibling_done_of_bare_relative_path_is_bare_done_txt() {
+        assert_eq!(
+            sibling_done(Path::new("todo.txt")),
+            PathBuf::from("done.txt")
+        );
+        assert_eq!(
+            sibling_done(Path::new("/a/b/todo.txt")),
+            PathBuf::from("/a/b/done.txt")
+        );
+    }
+    /// Fresh nested temp tree `root/a/b/c`, removed on drop.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("tuxedo-search-up-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("a/b/c")).expect("test fs setup");
+            Self(root)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn find_upwards_returns_nearest_ancestor_todo() {
+        let t = Tree::new("nearest");
+        std::fs::write(t.0.join("todo.txt"), "").expect("test fs setup");
+        std::fs::write(t.0.join("a/todo.txt"), "").expect("test fs setup");
+        assert_eq!(
+            find_upwards(&t.0.join("a/b/c")),
+            Some(t.0.join("a/todo.txt"))
+        );
+    }
+
+    #[test]
+    fn find_upwards_prefers_start_dir_itself() {
+        let t = Tree::new("self");
+        std::fs::write(t.0.join("todo.txt"), "").expect("test fs setup");
+        std::fs::write(t.0.join("a/b/c/todo.txt"), "").expect("test fs setup");
+        assert_eq!(
+            find_upwards(&t.0.join("a/b/c")),
+            Some(t.0.join("a/b/c/todo.txt"))
+        );
+    }
+
+    #[test]
+    fn find_upwards_skips_directories_named_todo_txt() {
+        let t = Tree::new("dir");
+        std::fs::create_dir(t.0.join("a/b/todo.txt")).expect("test fs setup");
+        std::fs::write(t.0.join("todo.txt"), "").expect("test fs setup");
+        assert_eq!(find_upwards(&t.0.join("a/b/c")), Some(t.0.join("todo.txt")));
     }
 }

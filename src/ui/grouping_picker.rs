@@ -1,3 +1,4 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -14,18 +15,22 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.dialog_title())
+                    .ink(theme.dialog_title())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" · group by ", Style::default().fg(theme.dim)),
+            Span::styled(" · group by ", Style::default().ink(theme.dim)),
         ]))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -48,48 +53,48 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 Span::styled(
                     if is_sel { " ▶ " } else { "   " },
                     Style::default()
-                        .fg(sigil_fg)
-                        .bg(row_bg)
+                        .ink(sigil_fg)
+                        .bg(row_bg.color)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     choice.label(),
                     Style::default()
-                        .fg(theme.fg)
-                        .bg(row_bg)
+                        .ink(theme.fg)
+                        .bg(row_bg.color)
                         .add_modifier(if is_sel {
                             Modifier::BOLD
                         } else {
                             Modifier::empty()
                         }),
                 ),
-                Span::styled(current, Style::default().fg(theme.dim).bg(row_bg)),
+                Span::styled(current, Style::default().ink(theme.dim).bg(row_bg.color)),
             ])
-            .style(Style::default().bg(row_bg))
+            .style(Style::default().bg(row_bg.color))
         })
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.panel).fg(theme.fg)),
+        Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg)),
         list_area,
     );
 
     let key = |text: &'static str| {
         Span::styled(
             text,
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         )
     };
     let footer = Line::from(vec![
         Span::raw("  "),
         key("j/k"),
-        Span::styled(" choose · ", Style::default().fg(theme.dim)),
+        Span::styled(" choose · ", Style::default().ink(theme.dim)),
         key("Enter"),
-        Span::styled(" apply · ", Style::default().fg(theme.dim)),
+        Span::styled(" apply · ", Style::default().ink(theme.dim)),
         key("Esc"),
-        Span::styled(" cancel", Style::default().fg(theme.dim)),
+        Span::styled(" cancel", Style::default().ink(theme.dim)),
     ]);
     frame.render_widget(
-        Paragraph::new(footer).style(Style::default().bg(theme.panel)),
+        Paragraph::new(footer).style(Style::default().bg(theme.panel.color)),
         footer_area,
     );
 }

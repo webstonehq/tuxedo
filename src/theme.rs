@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier, Style};
 use toml_edit::{Document, Value};
 
 use crate::config::toml_text;
@@ -10,39 +10,83 @@ use crate::config::toml_text;
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub name: &'static str,
-    pub bg: Color,
-    pub panel: Color,
-    pub border: Color,
-    pub fg: Color,
-    pub dim: Color,
-    pub accent: Color,
-    pub cursor: Color,
+    pub bg: Ink,
+    pub panel: Ink,
+    pub border: Ink,
+    pub fg: Ink,
+    pub dim: Ink,
+    pub accent: Ink,
+    pub cursor: Ink,
     #[allow(dead_code)]
-    pub selection: Color,
-    pub statusbar: Color,
-    pub status_fg: Color,
-    pub mode_fg: Color,
-    pub mode_bg: Color,
-    pub pri_a: Color,
-    pub pri_b: Color,
-    pub pri_c: Color,
-    pub pri_d: Color,
-    pub pri_other: Color,
-    pub project: Color,
-    pub context: Color,
-    pub due: Color,
-    pub overdue: Color,
-    pub today: Color,
-    pub done: Color,
-    pub selected: Color,
-    pub matched: Color,
+    pub selection: Ink,
+    pub statusbar: Ink,
+    pub status_fg: Ink,
+    pub mode_fg: Ink,
+    pub mode_bg: Ink,
+    pub pri_a: Ink,
+    pub pri_b: Ink,
+    pub pri_c: Ink,
+    pub pri_d: Ink,
+    pub pri_other: Ink,
+    pub project: Ink,
+    pub context: Ink,
+    pub due: Ink,
+    pub overdue: Ink,
+    pub today: Ink,
+    pub done: Ink,
+    pub selected: Ink,
+    pub matched: Ink,
     /// Optional per-element overrides; unset elements fall back to the
     /// base palette above (see `elements!`).
     pub el: Elements,
 }
 
+/// A themed foreground: a color plus optional text modifiers (bold, italic,
+/// ...) parsed from trailing style words in a theme file, e.g. `"#ff5555 bold"`.
+/// Modifiers apply only where the ink is used as a foreground via `ink`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ink {
+    pub color: Color,
+    pub mods: Modifier,
+}
+
+impl Ink {
+    pub const fn new(color: Color) -> Ink {
+        Ink {
+            color,
+            mods: Modifier::empty(),
+        }
+    }
+
+    /// This ink with its color passed through `f`; modifiers are kept.
+    fn map(self, f: impl Fn(Color) -> Color) -> Ink {
+        Ink {
+            color: f(self.color),
+            mods: self.mods,
+        }
+    }
+}
+
+impl From<Ink> for Style {
+    fn from(i: Ink) -> Style {
+        Style::default().ink(i)
+    }
+}
+
+/// Apply an [`Ink`] as the foreground of a style: sets the color and adds
+/// its modifiers.
+pub trait InkStyle {
+    fn ink(self, ink: Ink) -> Self;
+}
+
+impl InkStyle for Style {
+    fn ink(self, ink: Ink) -> Style {
+        self.fg(ink.color).add_modifier(ink.mods)
+    }
+}
+
 impl Theme {
-    pub fn priority_color(&self, p: char) -> Color {
+    pub fn priority_color(&self, p: char) -> Ink {
         match p {
             'A' => self.pri_a,
             'B' => self.pri_b,
@@ -56,31 +100,31 @@ impl Theme {
     fn map_colors(&self, f: impl Fn(Color) -> Color) -> Theme {
         Theme {
             name: self.name,
-            bg: f(self.bg),
-            panel: f(self.panel),
-            border: f(self.border),
-            fg: f(self.fg),
-            dim: f(self.dim),
-            accent: f(self.accent),
-            cursor: f(self.cursor),
-            selection: f(self.selection),
-            statusbar: f(self.statusbar),
-            status_fg: f(self.status_fg),
-            mode_fg: f(self.mode_fg),
-            mode_bg: f(self.mode_bg),
-            pri_a: f(self.pri_a),
-            pri_b: f(self.pri_b),
-            pri_c: f(self.pri_c),
-            pri_d: f(self.pri_d),
-            pri_other: f(self.pri_other),
-            project: f(self.project),
-            context: f(self.context),
-            due: f(self.due),
-            overdue: f(self.overdue),
-            today: f(self.today),
-            done: f(self.done),
-            selected: f(self.selected),
-            matched: f(self.matched),
+            bg: self.bg.map(&f),
+            panel: self.panel.map(&f),
+            border: self.border.map(&f),
+            fg: self.fg.map(&f),
+            dim: self.dim.map(&f),
+            accent: self.accent.map(&f),
+            cursor: self.cursor.map(&f),
+            selection: self.selection.map(&f),
+            statusbar: self.statusbar.map(&f),
+            status_fg: self.status_fg.map(&f),
+            mode_fg: self.mode_fg.map(&f),
+            mode_bg: self.mode_bg.map(&f),
+            pri_a: self.pri_a.map(&f),
+            pri_b: self.pri_b.map(&f),
+            pri_c: self.pri_c.map(&f),
+            pri_d: self.pri_d.map(&f),
+            pri_other: self.pri_other.map(&f),
+            project: self.project.map(&f),
+            context: self.context.map(&f),
+            due: self.due.map(&f),
+            overdue: self.overdue.map(&f),
+            today: self.today.map(&f),
+            done: self.done.map(&f),
+            selected: self.selected.map(&f),
+            matched: self.matched.map(&f),
             el: self.el.map(&f),
         }
     }
@@ -188,7 +232,7 @@ macro_rules! elements {
     ($( $(#[$doc:meta])* $field:ident = $key:literal => |$t:ident| $fallback:expr ;)*) => {
         #[derive(Debug, Clone, Copy, Default, PartialEq)]
         pub struct Elements {
-            $( pub $field: Option<Color>, )*
+            $( pub $field: Option<Ink>, )*
         }
 
         impl Elements {
@@ -199,10 +243,10 @@ macro_rules! elements {
             pub const KEYS: &'static [&'static str] = &[$($key),*];
 
             fn map(self, f: impl Fn(Color) -> Color) -> Elements {
-                Elements { $( $field: self.$field.map(&f), )* }
+                Elements { $( $field: self.$field.map(|i| i.map(&f)), )* }
             }
 
-            fn slot(&mut self, key: &str) -> Option<&mut Option<Color>> {
+            fn slot(&mut self, key: &str) -> Option<&mut Option<Ink>> {
                 match key {
                     $( $key => Some(&mut self.$field), )*
                     _ => None,
@@ -213,7 +257,7 @@ macro_rules! elements {
         impl Theme {
             $(
                 $(#[$doc])*
-                pub fn $field(&self) -> Color {
+                pub fn $field(&self) -> Ink {
                     let $t = self;
                     self.el.$field.unwrap_or($fallback)
                 }
@@ -270,13 +314,17 @@ elements! {
 
     /// `▸` / `✓` glyph on the cursor row of the task list.
     list_cursor_marker = "list.cursor_marker" => |t| t.accent;
+    /// Whole body of overdue tasks. Unset keeps the default rendering, so
+    /// the list reads `el.list_overdue_text` directly.
+    #[allow(dead_code)]
+    list_overdue_text = "list.overdue_text" => |t| t.fg;
     /// Text on the cursor row of the task list. When set, it replaces every
     /// token color on that row so the text always contrasts with `cursor`.
     list_cursor_fg = "list.cursor_fg" => |t| t.fg;
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::Rgb(r, g, b)
+const fn rgb(r: u8, g: u8, b: u8) -> Ink {
+    Ink::new(Color::Rgb(r, g, b))
 }
 
 pub const MUTED: Theme = Theme {
@@ -401,35 +449,35 @@ pub const MATRIX: Theme = Theme {
 
 pub const TERMINAL: Theme = Theme {
     name: "Terminal",
-    bg: Color::Reset,
-    panel: Color::Reset,
-    border: Color::DarkGray,
-    fg: Color::Rgb(220, 220, 220),
-    dim: Color::DarkGray,
-    accent: Color::Cyan,
+    bg: Ink::new(Color::Reset),
+    panel: Ink::new(Color::Reset),
+    border: Ink::new(Color::DarkGray),
+    fg: Ink::new(Color::Rgb(220, 220, 220)),
+    dim: Ink::new(Color::DarkGray),
+    accent: Ink::new(Color::Cyan),
     // ANSI white behind ANSI black: the cursor row stays readable on any
     // palette, whatever the palette's DarkGray or accent colors look like.
-    cursor: Color::Gray,
-    selection: Color::DarkGray,
-    statusbar: Color::Reset,
-    status_fg: Color::Reset,
-    mode_fg: Color::Black,
-    mode_bg: Color::Cyan,
-    pri_a: Color::Red,
-    pri_b: Color::Yellow,
-    pri_c: Color::Green,
-    pri_d: Color::Blue,
-    pri_other: Color::Magenta,
-    project: Color::Green,
-    context: Color::Yellow,
-    due: Color::Yellow,
-    overdue: Color::Red,
-    today: Color::Red,
-    done: Color::DarkGray,
-    selected: Color::DarkGray,
-    matched: Color::Yellow,
+    cursor: Ink::new(Color::Gray),
+    selection: Ink::new(Color::DarkGray),
+    statusbar: Ink::new(Color::Reset),
+    status_fg: Ink::new(Color::Reset),
+    mode_fg: Ink::new(Color::Black),
+    mode_bg: Ink::new(Color::Cyan),
+    pri_a: Ink::new(Color::Red),
+    pri_b: Ink::new(Color::Yellow),
+    pri_c: Ink::new(Color::Green),
+    pri_d: Ink::new(Color::Blue),
+    pri_other: Ink::new(Color::Magenta),
+    project: Ink::new(Color::Green),
+    context: Ink::new(Color::Yellow),
+    due: Ink::new(Color::Yellow),
+    overdue: Ink::new(Color::Red),
+    today: Ink::new(Color::Red),
+    done: Ink::new(Color::DarkGray),
+    selected: Ink::new(Color::DarkGray),
+    matched: Ink::new(Color::Yellow),
     el: Elements {
-        list_cursor_fg: Some(Color::Black),
+        list_cursor_fg: Some(Ink::new(Color::Black)),
         ..Elements::NONE
     },
 };
@@ -558,7 +606,7 @@ pub fn load_user_themes(dir: &Path) -> (Vec<Theme>, Vec<String>) {
 /// is read line by line instead.
 fn parse_theme(s: &str) -> Result<Theme, String> {
     let mut name: Option<String> = None;
-    let mut colors: std::collections::BTreeMap<&'static str, Color> =
+    let mut colors: std::collections::BTreeMap<&'static str, Ink> =
         std::collections::BTreeMap::new();
     let mut el = Elements::NONE;
 
@@ -569,16 +617,16 @@ fn parse_theme(s: &str) -> Result<Theme, String> {
             }
             name = Some(v.to_string());
         } else if let Some(field) = match_color_field(k) {
-            let color = parse_color(v).ok_or_else(|| {
+            let color = parse_ink(v).ok_or_else(|| {
                 format!(
-                    "line {lineno}: field '{field}' has invalid color '{v}' (expected #rrggbb or reset/transparent)"
+                    "line {lineno}: field '{field}' has invalid color '{v}' (expected #rrggbb or reset/transparent, optionally followed by bold/italic/underline/dim/reversed)"
                 )
             })?;
             colors.insert(field, color);
         } else if let Some(slot) = el.slot(k) {
-            let color = parse_color(v).ok_or_else(|| {
+            let color = parse_ink(v).ok_or_else(|| {
                 format!(
-                    "line {lineno}: element '{k}' has invalid color '{v}' (expected #rrggbb or reset/transparent)"
+                    "line {lineno}: element '{k}' has invalid color '{v}' (expected #rrggbb or reset/transparent, optionally followed by bold/italic/underline/dim/reversed)"
                 )
             })?;
             *slot = Some(color);
@@ -622,7 +670,7 @@ fn parse_theme(s: &str) -> Result<Theme, String> {
 
     let name = name.ok_or_else(|| "missing field 'name'".to_string())?;
 
-    let get = |field: &'static str| -> Result<Color, String> {
+    let get = |field: &'static str| -> Result<Ink, String> {
         colors
             .get(field)
             .copied()
@@ -694,6 +742,25 @@ fn match_color_field(k: &str) -> Option<&'static str> {
     COLOR_FIELDS.iter().copied().find(|f| *f == k)
 }
 
+/// Parse a theme value: a color (see [`parse_color`]) optionally followed by
+/// whitespace-separated style words (`bold`, `italic`, `underline`, `dim`,
+/// `reversed`; case-insensitive). Any unknown word rejects the whole value.
+fn parse_ink(s: &str) -> Option<Ink> {
+    let mut words = s.split_whitespace();
+    let mut ink = Ink::new(parse_color(words.next()?)?);
+    for w in words {
+        ink.mods |= match w.to_ascii_lowercase().as_str() {
+            "bold" => Modifier::BOLD,
+            "italic" => Modifier::ITALIC,
+            "underline" => Modifier::UNDERLINED,
+            "dim" => Modifier::DIM,
+            "reversed" => Modifier::REVERSED,
+            _ => return None,
+        };
+    }
+    Some(ink)
+}
+
 /// Parse a color value. Accepts `#rrggbb` hex or the keywords `reset` /
 /// `transparent` (both map to `Color::Reset`, inheriting the terminal bg).
 fn parse_color(s: &str) -> Option<Color> {
@@ -741,13 +808,13 @@ mod tests {
 
     #[test]
     fn to_ansi256_picks_nearest_index() {
-        assert_eq!(to_ansi256(rgb(0, 0, 0)), Color::Indexed(16));
-        assert_eq!(to_ansi256(rgb(255, 255, 255)), Color::Indexed(231));
-        assert_eq!(to_ansi256(rgb(255, 0, 0)), Color::Indexed(196));
-        assert_eq!(to_ansi256(rgb(0x5f, 0x87, 0xaf)), Color::Indexed(67));
+        assert_eq!(to_ansi256(rgb(0, 0, 0).color), Color::Indexed(16));
+        assert_eq!(to_ansi256(rgb(255, 255, 255).color), Color::Indexed(231));
+        assert_eq!(to_ansi256(rgb(255, 0, 0).color), Color::Indexed(196));
+        assert_eq!(to_ansi256(rgb(0x5f, 0x87, 0xaf).color), Color::Indexed(67));
         // Near-grays land on the gray ramp, not the coarse cube.
-        assert_eq!(to_ansi256(rgb(0x1a, 0x1d, 0x23)), Color::Indexed(234));
-        assert_eq!(to_ansi256(rgb(0x80, 0x80, 0x80)), Color::Indexed(244));
+        assert_eq!(to_ansi256(rgb(0x1a, 0x1d, 0x23).color), Color::Indexed(234));
+        assert_eq!(to_ansi256(rgb(0x80, 0x80, 0x80).color), Color::Indexed(244));
         // Reset and named/indexed colors are left alone.
         assert_eq!(to_ansi256(Color::Reset), Color::Reset);
         assert_eq!(to_ansi256(Color::Cyan), Color::Cyan);
@@ -759,6 +826,7 @@ mod tests {
         let mut user = MUTED;
         user.name = "Custom";
         user.el.header_logo = Some(rgb(0xff, 0x00, 0x00));
+        user.fg.mods = Modifier::BOLD;
         let reg = registry(vec![user], true);
         assert_eq!(reg.len(), BUILT_IN.len() + 1);
         for t in &reg {
@@ -772,21 +840,23 @@ mod tests {
                 t.header_logo(),
             ];
             assert!(
-                all.iter().all(|c| !matches!(c, Color::Rgb(..))),
+                all.iter().all(|i| !matches!(i.color, Color::Rgb(..))),
                 "{} kept an RGB color",
                 t.name
             );
         }
         assert_eq!(
             reg[BUILT_IN.len()].el.header_logo,
-            Some(Color::Indexed(196))
+            Some(Ink::new(Color::Indexed(196)))
         );
+        // Style words survive the downsampling.
+        assert_eq!(reg[BUILT_IN.len()].fg.mods, Modifier::BOLD);
         let terminal = reg
             .iter()
             .find(|t| t.name == TERMINAL.name)
             .expect("Terminal theme");
-        assert_eq!(terminal.bg, Color::Reset);
-        assert_eq!(terminal.pri_a, Color::Red);
+        assert_eq!(terminal.bg.color, Color::Reset);
+        assert_eq!(terminal.pri_a.color, Color::Red);
         // Truecolor keeps the built-ins untouched.
         let reg = registry(Vec::new(), false);
         assert_eq!(reg[0].bg, MUTED.bg);
@@ -843,11 +913,11 @@ matched = #b58900
     fn parse_theme_full_roundtrip() {
         let t = parse_theme(FULL_THEME).expect("parse should succeed");
         assert_eq!(t.name, "Solarized Dark");
-        assert_eq!(t.bg, Color::Rgb(0x00, 0x2b, 0x36));
-        assert_eq!(t.matched, Color::Rgb(0xb5, 0x89, 0x00));
+        assert_eq!(t.bg.color, Color::Rgb(0x00, 0x2b, 0x36));
+        assert_eq!(t.matched.color, Color::Rgb(0xb5, 0x89, 0x00));
         // priority_color stays wired through the parsed theme
-        assert_eq!(t.priority_color('A'), Color::Rgb(0xdc, 0x32, 0x2f));
-        assert_eq!(t.priority_color('Z'), Color::Rgb(0x6c, 0x71, 0xc4));
+        assert_eq!(t.priority_color('A').color, Color::Rgb(0xdc, 0x32, 0x2f));
+        assert_eq!(t.priority_color('Z').color, Color::Rgb(0x6c, 0x71, 0xc4));
     }
 
     #[test]
@@ -939,7 +1009,7 @@ matched = #b58900
         );
         let t = parse_theme(&body).expect("parse should succeed");
         assert_eq!(t.name, "Solarized Dark");
-        assert_eq!(t.bg, Color::Rgb(0x00, 0x2b, 0x36));
+        assert_eq!(t.bg, rgb(0x00, 0x2b, 0x36));
         assert_eq!(t.autocomplete_sel_fg(), rgb(0x11, 0x11, 0x11));
         assert_eq!(t.mode_insert_bg(), rgb(0x33, 0x33, 0x33));
         assert_eq!(t.list_cursor_fg(), rgb(0, 0, 0));
@@ -969,6 +1039,102 @@ matched = #b58900
     }
 
     #[test]
+    fn parse_ink_plain_color_has_no_modifiers() {
+        let ink = parse_ink("#ff5555").expect("valid ink");
+        assert_eq!(ink, Ink::new(Color::Rgb(0xff, 0x55, 0x55)));
+    }
+
+    #[test]
+    fn parse_ink_accepts_style_words() {
+        let ink = parse_ink("#88c0d0 italic  UNDERLINE").expect("valid ink");
+        assert_eq!(ink.color, Color::Rgb(0x88, 0xc0, 0xd0));
+        assert_eq!(ink.mods, Modifier::ITALIC | Modifier::UNDERLINED);
+        let ink = parse_ink("reset Bold dim reversed").expect("valid ink");
+        assert_eq!(ink.color, Color::Reset);
+        assert_eq!(
+            ink.mods,
+            Modifier::BOLD | Modifier::DIM | Modifier::REVERSED
+        );
+    }
+
+    #[test]
+    fn parse_ink_rejects_unknown_word() {
+        assert_eq!(parse_ink("#ff5555 bold blink"), None);
+        assert_eq!(parse_ink("bold"), None);
+        assert_eq!(parse_ink(""), None);
+    }
+
+    #[test]
+    fn parse_theme_applies_style_words_to_fields_and_elements() {
+        let body = FULL_THEME.replace("\nfg = #93a1a1", "\nfg = \"#93a1a1 bold\"")
+            + "list.overdue_text = \"#ff0000 italic\"\n";
+        let t = parse_theme(&body).expect("valid theme");
+        assert_eq!(t.fg.mods, Modifier::BOLD);
+        assert_eq!(t.status_fg.mods, Modifier::empty());
+        assert_eq!(
+            t.el.list_overdue_text,
+            Some(Ink {
+                color: Color::Rgb(0xff, 0, 0),
+                mods: Modifier::ITALIC,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_theme_rejects_unknown_style_word() {
+        let body = FULL_THEME.replace("\nfg = #93a1a1", "\nfg = #93a1a1 sparkly");
+        let err = parse_theme(&body).expect_err("unknown style word must fail");
+        assert!(err.contains("field 'fg'"), "{err}");
+    }
+
+    #[test]
+    fn style_words_parse_in_toml_theme() {
+        let body = full_theme_toml().replace("overdue = \"#dc322f\"", "overdue = \"#ff5555 bold\"")
+            + "\n[list]\ncursor_fg = \"#000000 italic underline\"\n";
+        assert!(Document::parse(body.as_str()).is_ok(), "fixture is TOML");
+        let t = parse_theme(&body).expect("valid theme");
+        assert_eq!(
+            t.overdue,
+            Ink {
+                color: Color::Rgb(0xff, 0x55, 0x55),
+                mods: Modifier::BOLD,
+            }
+        );
+        assert_eq!(
+            t.list_cursor_fg(),
+            Ink {
+                color: Color::Rgb(0, 0, 0),
+                mods: Modifier::ITALIC | Modifier::UNDERLINED,
+            }
+        );
+        let bad = full_theme_toml().replace("overdue = \"#dc322f\"", "overdue = \"#ff5555 blink\"");
+        let err = parse_theme(&bad).expect_err("unknown style word must fail");
+        assert!(err.contains("field 'overdue'"), "{err}");
+    }
+
+    #[test]
+    fn style_words_parse_in_legacy_theme() {
+        let body = FULL_THEME.replace("\noverdue = #dc322f", "\noverdue = #ff5555 bold")
+            + "list.cursor_fg = #000000 reversed\n";
+        assert!(Document::parse(body.as_str()).is_err(), "fixture is legacy");
+        let t = parse_theme(&body).expect("valid theme");
+        assert_eq!(
+            t.overdue,
+            Ink {
+                color: Color::Rgb(0xff, 0x55, 0x55),
+                mods: Modifier::BOLD,
+            }
+        );
+        assert_eq!(
+            t.list_cursor_fg(),
+            Ink {
+                color: Color::Rgb(0, 0, 0),
+                mods: Modifier::REVERSED,
+            }
+        );
+    }
+
+    #[test]
     fn elements_keys_are_unique() {
         let mut keys = Elements::KEYS.to_vec();
         keys.sort();
@@ -986,10 +1152,10 @@ matched = #b58900
 
     #[test]
     fn terminal_theme_uses_terminal_palette() {
-        assert_eq!(TERMINAL.bg, Color::Reset);
-        assert_eq!(TERMINAL.panel, Color::Reset);
-        assert_eq!(TERMINAL.fg, Color::Rgb(220, 220, 220));
-        assert_eq!(TERMINAL.pri_a, Color::Red);
+        assert_eq!(TERMINAL.bg.color, Color::Reset);
+        assert_eq!(TERMINAL.panel.color, Color::Reset);
+        assert_eq!(TERMINAL.fg.color, Color::Rgb(220, 220, 220));
+        assert_eq!(TERMINAL.pri_a.color, Color::Red);
         assert!(
             BUILT_IN.iter().any(|t| t.name == TERMINAL.name),
             "TERMINAL should be registered in BUILT_IN"
@@ -998,8 +1164,8 @@ matched = #b58900
 
     #[test]
     fn terminal_theme_cursor_row_is_black_on_white() {
-        assert_eq!(TERMINAL.cursor, Color::Gray);
-        assert_eq!(TERMINAL.list_cursor_fg(), Color::Black);
+        assert_eq!(TERMINAL.cursor.color, Color::Gray);
+        assert_eq!(TERMINAL.list_cursor_fg().color, Color::Black);
         // Other built-ins keep their regular fg on the cursor row.
         assert_eq!(MUTED.list_cursor_fg(), MUTED.fg);
     }

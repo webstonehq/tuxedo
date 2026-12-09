@@ -84,9 +84,9 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         }
     };
 
-    // todo.sh-style path resolution via $TODO_FILE / $TODO_DIR / $DONE_FILE.
-    let path = crate::cli::resolve_path(None).context("resolving todo file")?;
-    let done = crate::cli::done_path(&path);
+    // Path resolution: ./todo.txt, then $TODO_FILE / $TODO_DIR / $DONE_FILE.
+    let crate::cli::Resolved { todo: path, done } =
+        crate::cli::resolve_path(None).context("resolving todo file")?;
     let body = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),

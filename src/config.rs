@@ -53,6 +53,11 @@ pub struct Config {
     /// dialog a single plain text field — `rec:` is typed by hand. Defaults
     /// to `true`. Serialized as `recurrence_builder = false`.
     pub recurrence_builder: Option<bool>,
+    /// URL templates for `Ctrl-O`, as `(key, template)` pairs in file
+    /// order. Serialized one-per-line as `link.<key> = <template>`; a
+    /// `<key>:<value>` tag on a task opens the template with `{}` replaced
+    /// by the value. See `crate::link`.
+    pub link_templates: Vec<(String, String)>,
 }
 
 impl Config {
@@ -185,15 +190,31 @@ fn parse(s: &str) -> Config {
                 .is_some_and(|n| !n.trim().is_empty()) =>
             {
                 let name = k.strip_prefix("filter.").expect("checked above").trim();
-                match c.filters.iter_mut().find(|(n, _)| n.as_str() == name) {
-                    Some((_, q)) => *q = v.to_string(),
-                    None => c.filters.push((name.to_string(), v.to_string())),
-                }
+                upsert(&mut c.filters, name, v);
+            }
+            // Link templates: `link.<key> = <url with {}>`, same name and
+            // repeat rules as `filter.`. A template without `{}` can't carry
+            // the tag's value, so it's dropped like any other invalid value.
+            _ if k
+                .strip_prefix("link.")
+                .is_some_and(|n| !n.trim().is_empty())
+                && v.contains(crate::link::PLACEHOLDER) =>
+            {
+                let key = k.strip_prefix("link.").expect("checked above").trim();
+                upsert(&mut c.link_templates, key, v);
             }
             _ => {} // forward-compatible: ignore unknowns
         }
     }
     c
+}
+
+/// Replace the value for `name` in place, or append a new pair.
+fn upsert(pairs: &mut Vec<(String, String)>, name: &str, value: &str) {
+    match pairs.iter_mut().find(|(n, _)| n.as_str() == name) {
+        Some((_, v)) => *v = value.to_string(),
+        None => pairs.push((name.to_string(), value.to_string())),
+    }
 }
 
 fn serialize(c: &Config) -> String {
@@ -237,6 +258,9 @@ fn serialize(c: &Config) -> String {
     }
     for (name, query) in &c.filters {
         let _ = writeln!(out, "filter.{name} = {query}");
+    }
+    for (key, template) in &c.link_templates {
+        let _ = writeln!(out, "link.{key} = {template}");
     }
     if let Some(v) = &c.notes_dir {
         let _ = writeln!(out, "notes_dir = {v}");
@@ -297,6 +321,7 @@ mod tests {
             hidden_keys: vec!["uid".into(), "sync".into()],
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
         };
 
         let s = serialize(&c);
@@ -356,6 +381,30 @@ mod tests {
             vec![
                 ("weekly".to_string(), "second".to_string()),
                 ("other".to_string(), "x".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn link_templates_parsed() {
+        // Values may contain `=` and `#`; a template without `{}` can't
+        // place the tag's value, so it's dropped.
+        let s = "link.github = https://github.com/o/r/issues/{}\n\
+                 link. jira  = \"https://x.atlassian.net/browse/{}?a=b#c\"\n\
+                 link.static = https://example.com\n\
+                 link. = https://e/{}\n";
+        let c = parse(s);
+        assert_eq!(
+            c.link_templates,
+            vec![
+                (
+                    "github".to_string(),
+                    "https://github.com/o/r/issues/{}".to_string()
+                ),
+                (
+                    "jira".to_string(),
+                    "https://x.atlassian.net/browse/{}?a=b#c".to_string()
+                ),
             ]
         );
     }
@@ -455,6 +504,7 @@ mod tests {
             hidden_keys: vec!["uid".into()],
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());

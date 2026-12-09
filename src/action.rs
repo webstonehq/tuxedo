@@ -61,7 +61,10 @@ pub enum Action {
     /// Open the theme picker dialog (j/k to preview, Enter to accept).
     OpenThemePicker,
     ChangeWeekStart,
-    OpenGithubItem,
+    /// `Ctrl-O` — open the current task's link (URL, `link:`, or a
+    /// `link.<key>` template) with the system opener.
+    OpenLink,
+    /// `#` — prompt for a GitHub issue number and append `github:<n>`.
     BeginPromptGithub,
 }
 
@@ -118,8 +121,8 @@ impl Action {
             "open_share" | "share" => Some(Self::OpenShare),
             "open_theme_picker" | "theme_picker" => Some(Self::OpenThemePicker),
             "change_week_start" => Some(Self::ChangeWeekStart),
-            "open_github_item" => Some(Self::OpenGithubItem),
-            "begin_prompt_github" => Some(Self::BeginPromptGithub),
+            "open_link" => Some(Self::OpenLink),
+            "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
             _ => None,
         }
     }

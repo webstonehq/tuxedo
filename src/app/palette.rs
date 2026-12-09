@@ -258,12 +258,12 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::ChangeWeekStart,
     },
     PaletteEntry {
-        label: "Open linked Github item in browser",
+        label: "Open task link",
         keys: "Ctrl-O",
-        action: Action::OpenGithubItem,
+        action: Action::OpenLink,
     },
     PaletteEntry {
-        label: "Add GitHub item to current task",
+        label: "Add GitHub issue to task",
         keys: "#",
         action: Action::BeginPromptGithub,
     },

@@ -153,7 +153,9 @@ pub struct App {
     /// Path queued for opening in the user's editor after the TUI temporarily
     /// restores the terminal. Set by OpenNote and drained by the run loop.
     pending_editor_path: Option<PathBuf>,
-    pending_github_item: Option<String>,
+    /// URL queued for the system opener (`open` / `xdg-open` / `start`).
+    /// Set by `Ctrl-O` and drained by the run loop.
+    pending_link: Option<String>,
     /// Theme index captured when the theme picker opened, so cancel
     /// can restore it.
     theme_pick_orig: usize,
@@ -216,7 +218,7 @@ impl App {
             share: None,
             notes_dir: note_dir,
             pending_editor_path: None,
-            pending_github_item: None,
+            pending_link: None,
             theme_pick_orig: 0,
         };
         app.recompute_visible();
@@ -442,8 +444,8 @@ impl App {
         self.pending_editor_path = Some(path);
     }
 
-    pub fn queue_github_item(&mut self, item: String) {
-        self.pending_github_item = Some(item);
+    pub fn queue_link(&mut self, url: String) {
+        self.pending_link = Some(url);
     }
 
     pub fn notes_dir(&self) -> &PathBuf {
@@ -454,8 +456,8 @@ impl App {
         self.pending_editor_path.take()
     }
 
-    pub fn take_pending_github_item(&mut self) -> Option<String> {
-        self.pending_github_item.take()
+    pub fn take_pending_link(&mut self) -> Option<String> {
+        self.pending_link.take()
     }
 
     /// True when at least one task is marked done. Used by the binary to

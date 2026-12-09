@@ -32,7 +32,7 @@ const EDITING: Section = (
         ("p", "cycle priority A→B→C→·"),
         ("J / K", "move task down / up"),
         ("c", "add/remove context"),
-        ("+", "add project"),
+        ("+ / #", "add project / issue"),
         ("yy / yb", "copy line / body"),
         ("u", "undo"),
     ],
@@ -74,6 +74,7 @@ const SYSTEM: Section = (
     &[
         (": / Ctrl-P", "command palette"),
         ("s", "share capture QR"),
+        ("Ctrl-O", "open URL / link: tag"),
         ("? / ,", "help / settings"),
         ("q / Ctrl-c", "quit"),
     ],

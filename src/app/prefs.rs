@@ -46,6 +46,9 @@ pub struct Prefs {
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
     /// `Config::recurrence_builder`.
     pub recurrence_builder: bool,
+    /// `link.<key>` URL templates for `Ctrl-O`. Config-only (no in-app
+    /// toggle); see `Config::link_templates`.
+    pub link_templates: Vec<(String, String)>,
 }
 
 impl Prefs {
@@ -71,6 +74,7 @@ impl Prefs {
             hidden_keys: cfg.hidden_keys,
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
+            link_templates: cfg.link_templates,
         }
     }
 

@@ -8,9 +8,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::link;
 use crate::theme::Theme;
 use crate::todo::Task;
-use crate::ui::task_row::{due_label, due_token_style, is_url_token, url_token_style};
+use crate::ui::task_row::{due_label, due_token_style, url_token_style};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
@@ -197,7 +198,7 @@ fn raw_token_style(
     if let Some(rest) = token.strip_prefix("due:") {
         return due_token_style(task.done, rest, today, theme);
     }
-    if is_url_token(token) {
+    if link::is_url(token) {
         return url_token_style(task.done, theme);
     }
     if token.len() > 1 && token.starts_with('+') {

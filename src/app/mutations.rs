@@ -10,6 +10,7 @@ use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
     PriorityOutcome, RenameOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
 };
+use crate::link;
 use crate::nl;
 use crate::note;
 use crate::todo::Task;
@@ -249,21 +250,26 @@ impl App {
         }
     }
 
-    pub fn add_github_item_to_current(&mut self, ident: &str) {
+    /// Append `github:<n>` from the `#` prompt. Accepts `123` or `#123`;
+    /// anything else (empty, spaces, non-digits) is rejected with a flash so
+    /// a stray `github:` or extra body text never reaches the file.
+    pub fn add_github_issue_to_current(&mut self, input: &str) {
+        let Some(n) = link::issue_number(input) else {
+            self.flash("issue must be a number, e.g. 123 or #123");
+            return;
+        };
         let Some(abs) = self.cur_task_index_in_tasks() else {
             return;
         };
-        match self.store.append_at(abs, &format!("github:{}", ident)) {
-            EditOutcome::Saved { abs } => self.after_mutation(abs),
-            EditOutcome::Aborted(r) => {
-                self.handle_reconcile_abort(r);
-                return;
+        let tag = format!("{}:{n}", link::GITHUB_KEY);
+        match self.store.append_at(abs, &tag) {
+            EditOutcome::Saved { abs } => {
+                self.flash(tag);
+                self.after_mutation(abs);
             }
-            EditOutcome::Error(e) => {
-                self.flash(format!("github link failed: {e}"));
-                return;
-            }
-            EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => return,
+            EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            EditOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
         }
     }
 
@@ -384,20 +390,23 @@ impl App {
         self.queue_editor_path(target.path);
     }
 
-    pub fn open_github_item_for_current(&mut self) {
-        let Some(task) = self.cur_task().cloned() else {
+    /// `Ctrl-O`: queue the current task's first link (see [`crate::link`])
+    /// for the system opener. A `github:` tag without a `link.github`
+    /// template flashes how to configure one instead.
+    pub fn open_link_for_current(&mut self) {
+        let Some(task) = self.cur_task() else {
             return;
         };
-
-        let item = task
-            .raw
-            .split_whitespace()
-            .find_map(|token| token.strip_prefix("github:"))
-            .map(|s| s.trim_matches('"').to_string())
-            .filter(|s| !s.is_empty());
-
-        if let Some(item) = item {
-            self.queue_github_item(item);
+        if let Some(url) = link::find(&task.raw, &self.prefs.link_templates) {
+            self.flash(format!("opening {url}"));
+            self.queue_link(url);
+        } else if link::has_tag(&task.raw, link::GITHUB_KEY) {
+            self.flash(format!(
+                "add link.{} = https://github.com/OWNER/REPO/issues/{{}} to config.toml",
+                link::GITHUB_KEY
+            ));
+        } else {
+            self.flash("no link on this task");
         }
     }
 
@@ -525,6 +534,63 @@ mod tests {
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026"]);
         app.add_project_to_current("café");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026", "café"]);
+    }
+
+    #[test]
+    fn github_prompt_strips_hash_and_saves_tag() {
+        let mut app = build_app("fix crash\n");
+        app.add_github_issue_to_current(" #42 ");
+        assert_eq!(app.tasks()[0].raw, "fix crash github:42");
+        let disk = std::fs::read_to_string(&app.file_path).expect("read todo file");
+        assert_eq!(disk, "fix crash github:42\n");
+    }
+
+    #[test]
+    fn github_prompt_rejects_empty_and_non_numeric_input() {
+        let mut app = build_app("fix crash\n");
+        for bad in ["", "   ", "#", "1 2", "abc", "#12x"] {
+            app.clear_flash();
+            app.add_github_issue_to_current(bad);
+            assert_eq!(app.tasks()[0].raw, "fix crash", "{bad:?} must not edit");
+            assert_eq!(
+                app.flash_active(),
+                Some("issue must be a number, e.g. 123 or #123"),
+                "{bad:?} must flash"
+            );
+        }
+    }
+
+    #[test]
+    fn open_link_expands_configured_template() {
+        let cfg = Config {
+            link_templates: vec![(
+                "github".into(),
+                "https://github.com/webstonehq/tuxedo/issues/{}".into(),
+            )],
+            ..Config::default()
+        };
+        let mut app = build_app_with_config("fix crash github:123 https://other.example\n", cfg);
+        app.open_link_for_current();
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://github.com/webstonehq/tuxedo/issues/123")
+        );
+    }
+
+    #[test]
+    fn open_link_without_github_template_hints_at_config() {
+        let mut app = build_app("fix crash github:123\n");
+        app.open_link_for_current();
+        assert_eq!(app.take_pending_link(), None);
+        assert_eq!(
+            app.flash_active(),
+            Some("add link.github = https://github.com/OWNER/REPO/issues/{} to config.toml")
+        );
+
+        let mut app = build_app("plain task\n");
+        app.open_link_for_current();
+        assert_eq!(app.take_pending_link(), None);
+        assert_eq!(app.flash_active(), Some("no link on this task"));
     }
 
     #[test]

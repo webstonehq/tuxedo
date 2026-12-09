@@ -1,6 +1,7 @@
 #![warn(clippy::unwrap_used)]
 
 use std::io::{self, IsTerminal};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -195,6 +196,9 @@ fn run(
     config_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<()> {
     let mut dirty = true;
+    // Link openers spawned by `Ctrl-O`, reaped without blocking so a slow
+    // opener never stalls the UI.
+    let mut openers: Vec<Child> = Vec::new();
     while !app.should_quit {
         // Pick up midnight rollover so threshold-hidden tasks reveal
         // themselves without requiring an app restart.
@@ -216,6 +220,9 @@ fn run(
         // and apply the new prefs. On parse failure the old config stays
         // intact and a warning is flashed.
         if poll_config_reload(app, &config_rx) {
+            dirty = true;
+        }
+        if reap_link_openers(app, &mut openers) {
             dirty = true;
         }
         if dirty {
@@ -245,9 +252,11 @@ fn run(
                         open_path_in_editor(&path)?;
                         terminal.clear()?;
                     }
-                    if let Some(item) = app.take_pending_github_item() {
-                        open_github_item_in_browser(&item)?;
-                        terminal.clear()?;
+                    if let Some(url) = app.take_pending_link() {
+                        match link_opener(&url).spawn() {
+                            Ok(child) => openers.push(child),
+                            Err(e) => app.flash(format!("couldn't run {LINK_OPENER}: {e}")),
+                        }
                     }
                     dirty = true;
                 }
@@ -331,17 +340,60 @@ fn open_path_in_editor(path: &std::path::Path) -> Result<()> {
     }
 }
 
-fn open_github_item_in_browser(item: &String) -> Result<()> {
-    let cmd = "gh".to_string();
-    let status = std::process::Command::new(&cmd)
-        .arg("browse")
-        .arg(item)
-        .status()
-        .with_context(|| format!("failed to open issue"));
-    match status {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e),
-    }
+/// System opener `Ctrl-O` hands links to; named in failure flashes.
+#[cfg(target_os = "macos")]
+const LINK_OPENER: &str = "open";
+#[cfg(windows)]
+const LINK_OPENER: &str = "start";
+#[cfg(not(any(target_os = "macos", windows)))]
+const LINK_OPENER: &str = "xdg-open";
+
+/// Build the system-opener command for `url`. All stdio is detached so the
+/// opener (or a browser it starts) can't write over the TUI; failures are
+/// reported from the exit status by [`reap_link_openers`].
+fn link_opener(url: &str) -> Command {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        // `start` takes its first quoted argument as a window title, hence
+        // the empty `""`. The URL goes through raw and quoted so cmd doesn't
+        // split it at `&` in a query string.
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", ""]).raw_arg(format!("\"{url}\""));
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut cmd = Command::new(LINK_OPENER);
+        cmd.arg(url);
+        cmd
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+/// Drop finished link openers, flashing any that failed. Returns `true`
+/// when a flash was set so the caller redraws.
+fn reap_link_openers(app: &mut App, openers: &mut Vec<Child>) -> bool {
+    let mut flashed = false;
+    openers.retain_mut(|child| match child.try_wait() {
+        Ok(None) => true,
+        Ok(Some(status)) => {
+            if !status.success() {
+                app.flash(format!("couldn't open link: {LINK_OPENER} {status}"));
+                flashed = true;
+            }
+            false
+        }
+        Err(e) => {
+            app.flash(format!("couldn't open link: {e}"));
+            flashed = true;
+            false
+        }
+    });
+    flashed
 }
 
 fn next_timeout(app: &App) -> Duration {
@@ -1013,7 +1065,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
                 Mode::PromptSaveFilter => app.save_current_filter_as(&value),
                 Mode::PromptRenameProject => app.rename_current_project_as(&value),
                 Mode::PromptRenameContext => app.rename_current_context_as(&value),
-                Mode::PromptGithub => app.add_github_item_to_current(&value),
+                Mode::PromptGithub => app.add_github_issue_to_current(&value),
                 _ => {}
             }
         }
@@ -1050,7 +1102,7 @@ fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> O
             KeyCode::Char('d') => Some(Action::HalfPageDown),
             KeyCode::Char('u') => Some(Action::HalfPageUp),
             KeyCode::Char('p') => Some(Action::OpenCommandPalette),
-            KeyCode::Char('o') => Some(Action::OpenGithubItem),
+            KeyCode::Char('o') => Some(Action::OpenLink),
             _ => None,
         };
     }
@@ -1396,7 +1448,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.toggle_week_start_date();
             app.recompute_visible();
         }
-        Action::OpenGithubItem => app.open_github_item_for_current(),
+        Action::OpenLink => app.open_link_for_current(),
         Action::BeginPromptGithub => {
             app.mode = Mode::PromptGithub;
             app.draft_clear();
@@ -1684,6 +1736,38 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         drop(tx);
         assert!(!poll_config_reload(&mut app, &Some(rx)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_link_opener_flashes_and_is_dropped() {
+        let mut app = build_app();
+        let mut ok = Command::new("true").spawn().expect("spawn true");
+        let mut bad = Command::new("false").spawn().expect("spawn false");
+        ok.wait().expect("wait true");
+        bad.wait().expect("wait false");
+        let mut openers = vec![ok, bad];
+        assert!(reap_link_openers(&mut app, &mut openers));
+        assert!(openers.is_empty(), "finished openers must be reaped");
+        assert_eq!(
+            app.flash_active(),
+            Some(format!("couldn't open link: {LINK_OPENER} exit status: 1").as_str())
+        );
+    }
+
+    #[test]
+    fn hash_prompt_appends_github_tag_from_keys() {
+        let kb = KeyBindings::default();
+        let mut app = build_app();
+        assert_eq!(resolve(&mut app, ctrl('o')), Some(Action::OpenLink));
+        handle_key(&mut app, key('#'), &kb);
+        assert_eq!(app.mode, Mode::PromptGithub);
+        for c in "#17".chars() {
+            handle_key(&mut app, key(c), &kb);
+        }
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter), &kb);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.cur_task().map(|t| t.raw.as_str()), Some("a github:17"));
     }
 
     #[test]

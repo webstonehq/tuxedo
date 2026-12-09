@@ -11,6 +11,7 @@ pub mod core;
 pub mod due_filter;
 pub mod inbox;
 pub mod keybinds;
+pub mod link;
 pub mod nl;
 pub mod note;
 pub mod recurrence;

@@ -49,7 +49,7 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::MoveTaskUp,
     },
     PaletteEntry {
-        label: "add project to current task",
+        label: "add or remove project on current task",
         action: Action::BeginPromptProject,
     },
     PaletteEntry {
@@ -65,16 +65,16 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::CopyBody,
     },
     PaletteEntry {
-        label: "open task note",
+        label: "open task note (create if missing)",
         action: Action::OpenNote,
-    },
-    PaletteEntry {
-        label: "create or open task note",
-        action: Action::CreateOrOpenNote,
     },
     PaletteEntry {
         label: "undo",
         action: Action::Undo,
+    },
+    PaletteEntry {
+        label: "redo",
+        action: Action::Redo,
     },
     PaletteEntry {
         label: "cursor down",
@@ -187,6 +187,10 @@ pub const ENTRIES: &[PaletteEntry] = &[
     PaletteEntry {
         label: "toggle line numbers",
         action: Action::ToggleLineNum,
+    },
+    PaletteEntry {
+        label: "toggle relative dates",
+        action: Action::ToggleRelativeDates,
     },
     PaletteEntry {
         label: "open help",
@@ -511,6 +515,7 @@ mod tests {
             Action::OpenSettings,
             Action::OpenCommandPalette,
             Action::Undo,
+            Action::Redo,
             Action::ToggleVisual,
             Action::ToggleSelected,
             Action::GoList,
@@ -531,6 +536,7 @@ mod tests {
             Action::ToggleShowDone,
             Action::ToggleShowFuture,
             Action::ToggleShowBlocked,
+            Action::ToggleRelativeDates,
             Action::CopyLine,
             Action::CopyBody,
             Action::EscapeStack,

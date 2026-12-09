@@ -1,7 +1,7 @@
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 
 // 7×5 cell-grid bowtie ("Concept A" from the design handoff). Each design
 // cell renders as two block characters so the bowtie keeps its intended
@@ -34,8 +34,8 @@ pub(crate) fn ascii_rows() -> Vec<String> {
 pub fn centered_lines(theme: &Theme, inner_width: u16) -> Vec<Line<'static>> {
     let pad_w = inner_width.saturating_sub(WIDTH) / 2;
     let pad = " ".repeat(pad_w as usize);
-    let body = Style::default().fg(theme.accent);
-    let knot = Style::default().fg(theme.pri_a);
+    let body = Style::default().ink(theme.accent);
+    let knot = Style::default().ink(theme.pri_a);
     GRID.iter()
         .map(|row| {
             let mut spans: Vec<Span<'static>> = Vec::with_capacity(row.len() + 1);

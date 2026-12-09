@@ -159,6 +159,11 @@ impl DraftState {
         self.cursor = DraftCursor::at_end(&self.text);
     }
 
+    /// Put the cursor at byte `byte`, snapped back to a char boundary.
+    pub(crate) fn move_to(&mut self, byte: usize) {
+        self.cursor = DraftCursor::clamped(&self.text, byte);
+    }
+
     /// Move to the first non-whitespace char of the line (`^`). Lands at the
     /// end when the draft is blank.
     pub fn move_first_non_blank(&mut self) {
@@ -365,6 +370,56 @@ impl App {
 
     pub fn draft_end(&mut self) {
         self.draft.move_end();
+    }
+
+    /// `↑`/`↓` in the dialog's Insert mode: move to the previous / next
+    /// wrapped row, keeping the display column; on the first / last row,
+    /// jump to the start / end of the line instead.
+    pub fn draft_row_step(&mut self, down: bool) {
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
+        let text = self.draft.text();
+        let width = usize::from(self.dialog_input_w.get());
+        let rows = if width == 0 {
+            std::iter::once(0..text.len()).collect()
+        } else {
+            crate::ui::dialog::wrap_rows(text, width)
+        };
+        let cursor = self.draft.cursor().min(text.len());
+        let row = crate::ui::dialog::cursor_row(&rows, cursor);
+        let target = if down {
+            Some(row + 1).filter(|&r| r < rows.len())
+        } else {
+            row.checked_sub(1)
+        };
+        let Some(target) = target else {
+            if down {
+                self.draft.move_end();
+            } else {
+                self.draft.move_home();
+            }
+            return;
+        };
+        let col = text[rows[row].start..cursor].width();
+        let r = rows[target].clone();
+        let mut pos = r.start;
+        let mut acc = 0;
+        let mut last_start = r.start;
+        for (i, g) in text[r.clone()].grapheme_indices(true) {
+            let at = r.start + i;
+            last_start = at;
+            if acc + g.width() > col {
+                pos = at;
+                break;
+            }
+            acc += g.width();
+            pos = at + g.len();
+        }
+        // A cursor on a row's end belongs to the next row; stay on this one.
+        if pos >= r.end && target + 1 < rows.len() {
+            pos = last_start;
+        }
+        self.draft.move_to(pos);
     }
 
     pub fn draft_first_non_blank(&mut self) {

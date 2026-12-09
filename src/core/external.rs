@@ -126,6 +126,14 @@ impl Store {
             };
         }
 
+        // A vetoed batch is dropped, like unparseable lines: keeping it in
+        // staging would re-run the hook and re-flash on every tick.
+        if let Err(e) = self.pre_commit(HookEvent::Create, new_tasks.iter().map(|t| t.raw.as_str()))
+        {
+            let _ = std::fs::remove_file(&staging);
+            return err(e.to_string());
+        }
+
         // Step 3: snapshot for undo, append, persist atomically.
         self.push_history();
         let merged = new_tasks.len();
@@ -274,6 +282,7 @@ mod tests {
         let (mut store, dir, _) = build_store_with_dir("existing\n");
         store.set_hooks(HookConfig {
             after_mutation: Some("/definitely/not/a/tuxedo-hook".into()),
+            ..Default::default()
         });
         std::fs::write(dir.join("inbox.txt"), "one\ntwo\n").unwrap();
 

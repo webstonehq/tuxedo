@@ -12,6 +12,11 @@ fn fixture(script_body: &str) -> (PathBuf, PathBuf) {
 }
 
 fn seeded_fixture(seed: &str, script_body: &str) -> (PathBuf, PathBuf) {
+    hook_fixture("after_mutation", seed, script_body)
+}
+
+/// Fixture whose hook is configured as `hook.<key>`.
+fn hook_fixture(key: &str, seed: &str, script_body: &str) -> (PathBuf, PathBuf) {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("tuxedo-cli-hook-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -27,11 +32,8 @@ fn seeded_fixture(seed: &str, script_body: &str) -> (PathBuf, PathBuf) {
     std::fs::set_permissions(&script, permissions).expect("make hook executable");
     let config = dir.join("config/tuxedo/config.toml");
     std::fs::create_dir_all(config.parent().expect("config parent")).expect("create config dir");
-    std::fs::write(
-        &config,
-        format!("hook.after_mutation = \"{}\"\n", script.display()),
-    )
-    .expect("write config");
+    std::fs::write(&config, format!("hook.{key} = \"{}\"\n", script.display()))
+        .expect("write config");
     (dir, todo)
 }
 
@@ -113,6 +115,65 @@ fn backgrounded_hook_job_does_not_delay_the_command() {
         started.elapsed() < std::time::Duration::from_secs(2),
         "tuxedo waited {:?} for the hook's background job",
         started.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const GUARD: &str = r#"cat >> "$TUXEDO_ROOT/stdin"
+echo "$TUXEDO_HOOK_EVENT" >> "$TUXEDO_ROOT/events"
+if grep -q 'lock:yes' "$TUXEDO_ROOT/stdin"; then echo "refusing $TUXEDO_HOOK_EVENT" >&2; exit 1; fi"#;
+
+#[test]
+fn before_hook_veto_blocks_create_delete_and_complete() {
+    for (args, event) in [
+        (&["add", "new lock:yes"][..], "create"),
+        (&["-f", "del", "1"][..], "delete"),
+        (&["done", "1"][..], "complete"),
+    ] {
+        let (dir, todo) = hook_fixture("before_mutation", "a lock:yes\n", GUARD);
+        let output = run_cli(&dir, &todo, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("blocked by hook: refusing {event}")),
+            "{stderr}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&todo).expect("read todo"),
+            "a lock:yes\n"
+        );
+        let stdin = std::fs::read_to_string(dir.join("stdin")).expect("hook ran");
+        let expected = if event == "create" {
+            "new lock:yes"
+        } else {
+            "a lock:yes\n"
+        };
+        assert!(
+            stdin.ends_with(&format!("{}\n", expected.trim_end())),
+            "{stdin:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events")).expect("events"),
+            format!("{event}\n")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn before_hook_that_allows_lets_the_command_write() {
+    let (dir, todo) = hook_fixture("before_mutation", "a\nb\n", GUARD);
+    let output = run_cli(&dir, &todo, &["-f", "del", "1"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&todo).expect("read todo"), "b\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("stdin")).expect("hook ran"),
+        "a\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

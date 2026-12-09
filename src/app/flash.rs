@@ -41,6 +41,15 @@ impl App {
         self.flash_state.set(msg);
     }
 
+    /// Flash a failed store operation as `"{action}: {e}"`, except a hook
+    /// veto, which reads `blocked by hook: <reason>` on its own.
+    pub fn flash_store_error(&mut self, action: &str, e: crate::core::StoreError) {
+        match e {
+            crate::core::StoreError::Vetoed(_) => self.flash(e.to_string()),
+            e => self.flash(format!("{action}: {e}")),
+        }
+    }
+
     pub fn clear_flash(&mut self) {
         self.flash_state.clear();
     }

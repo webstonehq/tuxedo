@@ -29,7 +29,7 @@ impl App {
                 self.mode = Mode::Normal;
             }
             BulkCompleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            BulkCompleteOutcome::Error(e) => self.flash(format!("complete failed: {e}")),
+            BulkCompleteOutcome::Error(e) => self.flash_store_error("complete failed", e),
         }
     }
 
@@ -52,7 +52,7 @@ impl App {
                 self.mode = Mode::Normal;
             }
             BulkDeleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-            BulkDeleteOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            BulkDeleteOutcome::Error(e) => self.flash_store_error("write failed", e),
         }
     }
 }

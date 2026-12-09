@@ -183,6 +183,10 @@ impl Store {
         if to_move.is_empty() {
             return ArchiveOutcome::Nothing;
         }
+        let moving = to_move.iter().map(|t| t.raw.as_str());
+        if let Err(e) = self.pre_commit(crate::hooks::HookEvent::Archive, moving) {
+            return ArchiveOutcome::Error(e);
+        }
         // Read fresh so an external edit to done.txt since startup isn't lost.
         let previous_archive_body = match self.read_archive_body() {
             Ok(b) => b,
@@ -233,6 +237,10 @@ impl Store {
         if archive_idx >= self.archive.tasks.len() {
             return UnarchiveOutcome::OutOfRange;
         }
+        let line = self.archive.tasks[archive_idx].raw.as_str();
+        if let Err(e) = self.pre_commit(crate::hooks::HookEvent::Unarchive, [line]) {
+            return UnarchiveOutcome::Error(e);
+        }
         let mut task = self.archive.tasks[archive_idx].clone();
         if let Err(e) = task.unmark_done() {
             return UnarchiveOutcome::Error(StoreError::Parse(e));
@@ -281,6 +289,10 @@ impl Store {
         }
         if archive_idx >= self.archive.tasks.len() {
             return ArchiveDeleteOutcome::OutOfRange;
+        }
+        let line = self.archive.tasks[archive_idx].raw.as_str();
+        if let Err(e) = self.pre_commit(crate::hooks::HookEvent::Delete, [line]) {
+            return ArchiveDeleteOutcome::Error(e);
         }
         let new_archive: Vec<Task> = self
             .archive
@@ -388,6 +400,7 @@ mod tests {
         let mut store = build_store("x 2026-05-05 2026-05-01 done\n");
         store.set_hooks(HookConfig {
             after_mutation: Some("/definitely/not/a/tuxedo-hook".into()),
+            ..Default::default()
         });
 
         assert!(matches!(
@@ -411,6 +424,7 @@ mod tests {
         let mut store = Store::open_sync(todo_path.clone(), "".into(), "2026-05-06".into());
         store.set_hooks(HookConfig {
             after_mutation: Some(generic.clone()),
+            ..Default::default()
         });
         assert!(matches!(store.unarchive(0), UnarchiveOutcome::Unarchived));
         let report = store.run_pending_hook().expect("unarchive report").report;
@@ -422,6 +436,7 @@ mod tests {
         let mut store = Store::open_sync(todo_path, "".into(), "2026-05-06".into());
         store.set_hooks(HookConfig {
             after_mutation: Some("/definitely/not/a/generic-hook".into()),
+            ..Default::default()
         });
         assert!(matches!(
             store.archive_delete(0),

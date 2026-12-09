@@ -29,6 +29,14 @@ impl Store {
         let raw_before = t.raw.clone();
         let due_before = t.due.clone();
 
+        let event = if was_done {
+            HookEvent::Uncomplete
+        } else {
+            HookEvent::Complete
+        };
+        if let Err(e) = self.pre_commit(event, [raw_before.as_str()]) {
+            return CompleteOutcome::Error(e);
+        }
         self.push_history();
         let result = if was_done {
             self.tasks[abs].unmark_done()
@@ -56,11 +64,6 @@ impl Store {
                     self.tasks.insert(abs + 1, parsed);
                     Some(abs + 1)
                 });
-                let event = if was_done {
-                    HookEvent::Uncomplete
-                } else {
-                    HookEvent::Complete
-                };
                 if let Err(e) = self.persist_with_hook(event) {
                     return CompleteOutcome::Error(e);
                 }
@@ -82,6 +85,9 @@ impl Store {
         }
         if abs >= self.tasks.len() {
             return PriorityOutcome::OutOfRange;
+        }
+        if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
+            return PriorityOutcome::Error(e);
         }
         self.push_history();
         match self.tasks[abs].set_priority(priority) {
@@ -107,6 +113,10 @@ impl Store {
         if swaps.is_empty() || swaps.iter().all(|(abs, target)| abs == target) {
             return MoveOutcome::Unchanged;
         }
+        let moved = swaps.iter().map(|&(abs, _)| self.tasks[abs].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Update, moved) {
+            return MoveOutcome::Error(e);
+        }
         let previous = self.tasks.clone();
         for &(abs, target) in swaps {
             self.tasks.swap(abs, target);
@@ -130,6 +140,9 @@ impl Store {
         }
         if abs >= self.tasks.len() {
             return DeleteOutcome::OutOfRange;
+        }
+        if let Err(e) = self.pre_commit(HookEvent::Delete, [self.tasks[abs].raw.as_str()]) {
+            return DeleteOutcome::Error(e);
         }
         self.push_history();
         self.tasks.remove(abs);
@@ -172,6 +185,9 @@ impl Store {
         };
         match parsed {
             Ok(task) => {
+                if let Err(e) = self.pre_commit(HookEvent::Create, [task.raw.as_str()]) {
+                    return AddOutcome::Error(e);
+                }
                 self.push_history();
                 self.tasks.push(task);
                 let abs = self.tasks.len() - 1;
@@ -273,6 +289,9 @@ impl Store {
     fn rewrite_raw(&mut self, abs: usize, new_raw: &str) -> EditOutcome {
         match todo::parse_line(new_raw) {
             Ok(task) => {
+                if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
+                    return EditOutcome::Error(e);
+                }
                 self.push_history();
                 self.tasks[abs] = task;
                 match self.persist_with_hook(HookEvent::Update) {
@@ -296,6 +315,9 @@ impl Store {
         let mut task = self.tasks[abs].clone();
         match task.add_project(name) {
             Ok(true) => {
+                if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
+                    return TagOutcome::Error(e);
+                }
                 self.push_history();
                 self.tasks[abs] = task;
                 match self.persist_with_hook(HookEvent::Update) {
@@ -330,6 +352,10 @@ impl Store {
             .collect();
         if to_rename.is_empty() {
             return RenameOutcome::NothingToRename;
+        }
+        let affected = to_rename.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
+            return RenameOutcome::Error(e);
         }
         self.push_history();
 
@@ -367,6 +393,10 @@ impl Store {
         if to_rename.is_empty() {
             return RenameOutcome::NothingToRename;
         }
+        let affected = to_rename.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Update, affected) {
+            return RenameOutcome::Error(e);
+        }
         self.push_history();
 
         let mut renamed = 0;
@@ -402,6 +432,9 @@ impl Store {
         };
         match result {
             Ok(()) => {
+                if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
+                    return TagOutcome::Error(e);
+                }
                 self.push_history();
                 self.tasks[abs] = task;
                 if let Err(e) = self.persist_with_hook(HookEvent::Update) {
@@ -438,6 +471,10 @@ impl Store {
             .collect();
         if to_complete.is_empty() {
             return BulkCompleteOutcome::NothingToComplete;
+        }
+        let affected = to_complete.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Complete, affected) {
+            return BulkCompleteOutcome::Error(e);
         }
         self.push_history();
         // Pass 1: complete in place, collecting spawn lines by original index.
@@ -490,6 +527,10 @@ impl Store {
             return BulkDeleteOutcome::Nothing;
         }
         indices.sort_by(|a, b| b.cmp(a));
+        let affected = indices.iter().map(|&i| self.tasks[i].raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Delete, affected) {
+            return BulkDeleteOutcome::Error(e);
+        }
         self.push_history();
         let deleted = indices.len();
         for abs in indices {
@@ -577,6 +618,7 @@ mod tests {
         let mut store = build_store("first\nsecond\n");
         store.set_hooks(HookConfig {
             after_mutation: Some(generic.clone()),
+            ..Default::default()
         });
 
         store.add_finalized("third");

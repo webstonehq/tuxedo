@@ -209,6 +209,9 @@ fn parse(s: &str) -> Config {
         let v = unquote(v.trim());
         let v: &str = &v;
         match k {
+            "hook.before_mutation" => {
+                c.hooks.before_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+            }
             "hook.after_mutation" => {
                 c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
             }
@@ -295,6 +298,13 @@ fn upsert(pairs: &mut Vec<(String, String)>, name: &str, value: &str) {
 fn serialize(c: &Config) -> String {
     let mut out = String::from("# tuxedo config\n");
     // writeln! against a String is infallible; the unwrap can never fire.
+    if let Some(v) = &c.hooks.before_mutation {
+        let _ = writeln!(
+            out,
+            "hook.before_mutation = {}",
+            quote(&v.to_string_lossy())
+        );
+    }
     if let Some(v) = &c.hooks.after_mutation {
         let _ = writeln!(out, "hook.after_mutation = {}", quote(&v.to_string_lossy()));
     }
@@ -474,6 +484,7 @@ mod tests {
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
+                before_mutation: Some("/opt/tuxedo/hooks/guard".into()),
                 after_mutation: Some("/opt/tuxedo/hooks/mutation".into()),
             },
             theme: Some("Nord".into()),
@@ -772,6 +783,7 @@ mod tests {
 
         let written = Config {
             hooks: HookConfig {
+                before_mutation: Some("/tmp/tuxedo-guard".into()),
                 after_mutation: Some("/tmp/tuxedo-all-hook".into()),
             },
             theme: Some("Dawn".into()),
@@ -809,6 +821,10 @@ mod tests {
     fn empty_hook_path_is_disabled() {
         assert_eq!(
             parse("hook.after_mutation = \"\"\n").hooks.after_mutation,
+            None
+        );
+        assert_eq!(
+            parse("hook.before_mutation = \"\"\n").hooks.before_mutation,
             None
         );
     }

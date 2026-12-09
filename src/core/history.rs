@@ -105,6 +105,16 @@ impl Store {
                 }
             }
         }
+        // The lines undo removes or rewrites, as they are now.
+        let changed = self
+            .tasks
+            .iter()
+            .filter(|t| !tasks.iter().any(|s| s.raw == t.raw))
+            .map(|t| t.raw.as_str());
+        if let Err(e) = self.pre_commit(HookEvent::Undo, changed) {
+            self.history.push_step(Step { tasks, done });
+            return UndoOutcome::Error(e);
+        }
         let current = std::mem::replace(&mut self.tasks, tasks);
         if let Err(e) = self.write_undo(done.as_ref(), &current) {
             let tasks = std::mem::replace(&mut self.tasks, current);

@@ -117,6 +117,30 @@ another theme is skipped with a warning at startup.
 | `selected` | selected-row background (visual mode) and the active filter |
 | `matched` | search-match highlight |
 
+**Per-element overrides** (optional). Each base field above colors many UI
+elements at once. To recolor a single element, add its dotted key; any
+element you leave out keeps falling back to the base field shown.
+
+| Element key | Colors | Falls back to |
+| --- | --- | --- |
+| `autocomplete.bg` / `autocomplete.fg` | completion popup row | `panel` / `fg` |
+| `autocomplete.sel_bg` / `autocomplete.sel_fg` | selected completion row | `accent` / `bg` |
+| `autocomplete.sigil_sel` | `+`/`@` on the selected completion row | `autocomplete.sel_fg` |
+| `mode.normal_bg` `mode.insert_bg` `mode.search_bg` `mode.visual_bg` | mode chip in that mode | `mode_bg` |
+| `dialog.title` / `dialog.border` | title / border of dialogs and overlays (task editor, command palette, themes, help, share, welcome) | `accent` / `border` |
+| `dialog.prompt` | `›` prompt in the task editor | `accent` |
+| `filters.projects_heading` / `filters.contexts_heading` | filter panel headings | `project` / `context` |
+| `filters.saved_heading` / `filters.saved` | SAVED heading / saved filter names | `accent` |
+| `filters.marker` | `▸` on the active filter | `accent` |
+| `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
+| `header.sort` | `sort:` label | `accent` |
+| `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+
+```toml
+mode.insert_bg = "#b26fc1"
+autocomplete.sigil_sel = "#262626"
+```
+
 </details>
 
 ## Install
@@ -381,7 +405,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `i` | edit current task in Insert mode (see [Edit dialog](#edit-dialog)) |
 | `x` | toggle complete |
 | `dd` | delete task |
-| `p` | cycle priority A → B → C → · |
+| `p` | cycle priority A → B → C → · ([configurable](#priority-presets)) |
 | `J` / `K` | move task down / up within current sort ties |
 | `c` | add or remove a context |
 | `+` | add a project |
@@ -390,8 +414,8 @@ chord here is ignored rather than bound to a key that could never fire.
 | `u` | undo (50 levels) |
 
 Movement preserves the active sort: priority mode requires matching priority
-and due date, due mode requires matching due date, and file mode allows
-unrestricted movement. Visual selections move in one undoable operation and
+and due date, due mode requires matching due date and priority, and file mode
+allows unrestricted movement. Visual selections move in one undoable operation and
 must be fully visible within one sort tie.
 
 ### Edit dialog
@@ -658,8 +682,31 @@ small Markdown template and appends the generated `note:<path>` token to the
 task; `o` only opens an existing linked note.
 
 ```toml
-notes_dir = ~/notes
+notes_dir = "~/notes"
 ```
+
+### Priority presets
+
+`p` cycles the selected task's priority. The ring defaults to
+`A → B → C → none`; set `priorities` to pick your own letters and order:
+
+```toml
+priorities = A, C, E
+```
+
+Entries are single A-Z letters, case-insensitive and comma-separated; the
+array form `priorities = ["A", "C", "E"]` works too.
+Anything else is dropped, repeats are ignored, and an empty or wholly
+unusable list falls back to `A, B, C`. The same ring drives the create/edit
+dialog's **PRIORITY** chooser, so the letters you configure are the ones it
+offers — a long ring scrolls to keep the cursor in view.
+
+A task whose priority is not in your ring — say a `(Z)` that arrived from
+another tool — is cleared by `p`, just like the last preset; press `p` again
+to start the ring from the first preset.
+
+The setting is config-only (no in-app toggle) and hot-reloads like every
+other field.
 
 ### Recurrence builder
 
@@ -686,7 +733,7 @@ sync against. Add a comma-separated `hide_keys` line to `config.toml` and
 those keys' tokens are dropped from the task rows (list and archive views):
 
 ```toml
-hide_keys = uid, sync
+hide_keys = "uid, sync"
 ```
 
 Matching is case-insensitive. Hiding is purely visual — the tags stay on

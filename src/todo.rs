@@ -245,10 +245,25 @@ pub fn serialize(tasks: &[Task]) -> String {
 }
 
 /// Atomically write `body` to `path` (write to .tmp sibling, rename).
+/// If `path` is a symlink, resolves it to its real target first, so the
+/// write stays atomic while preserving the link.
 pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let target = if path.is_symlink() {
+        match std::fs::canonicalize(path) {
+            Ok(target) => target,
+            // Dangling link: the target doesn't exist yet, so there's nothing
+            // to replace atomically. Write through the link to create it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return std::fs::write(path, body);
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let tmp = target.with_extension("tmp");
     std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)?;
+    std::fs::rename(&tmp, target)?;
     Ok(())
 }
 
@@ -303,19 +318,6 @@ impl Task {
             None => body.to_string(),
         };
         self.replace_from_raw(&new_raw)
-    }
-
-    /// Cycle priority A → B → C → none → A. Returns the new value (for the
-    /// caller to flash). Behaves like `set_priority` w.r.t. the line format.
-    pub fn cycle_priority(&mut self) -> Result<Option<char>, ParseError> {
-        let next = match self.priority {
-            None => Some('A'),
-            Some('A') => Some('B'),
-            Some('B') => Some('C'),
-            Some(_) => None,
-        };
-        self.set_priority(next)?;
-        Ok(next)
     }
 
     /// Append `+name` to the line. Returns `Ok(true)` if added, `Ok(false)`
@@ -412,6 +414,18 @@ impl Task {
     fn replace_from_raw(&mut self, raw: &str) -> Result<(), ParseError> {
         *self = parse_line(raw)?;
         Ok(())
+    }
+}
+
+/// Next priority in the `presets` ring: each preset in order, then clear,
+/// then wrap. A priority outside the ring is cleared.
+pub fn next_in_cycle(current: Option<char>, presets: &[char]) -> Option<char> {
+    let Some(c) = current else {
+        return presets.first().copied();
+    };
+    match presets.iter().position(|&p| p == c) {
+        Some(i) if i + 1 < presets.len() => Some(presets[i + 1]),
+        _ => None,
     }
 }
 
@@ -532,6 +546,50 @@ fn is_meta_token(tok: &str) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn symlink_scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tuxedo-symlink-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_symlink_and_updates_target() {
+        let dir = symlink_scratch("live");
+        let target = dir.join("real.txt");
+        let link = dir.join("todo.txt");
+        std::fs::write(&target, "old\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_atomic(&link, "new\n").unwrap();
+
+        assert!(link.is_symlink(), "link must survive the write");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        assert!(
+            !dir.join("real.tmp").exists(),
+            "tmp file must be renamed away"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_through_dangling_symlink_creates_target() {
+        let dir = symlink_scratch("dangling");
+        let target = dir.join("real.txt");
+        let link = dir.join("done.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_atomic(&link, "x done\n").unwrap();
+
+        assert!(link.is_symlink(), "link must survive the write");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "x done\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parse_line_empty_returns_err() {
@@ -692,5 +750,43 @@ mod tests {
         let t = parse_line("Pour foundation id:1 p:2 p:wall").unwrap();
         assert_eq!(t.id.as_deref(), Some("1"));
         assert_eq!(t.parents, vec!["2".to_string(), "wall".to_string()]);
+    }
+
+    #[test]
+    fn next_in_cycle_walks_the_default_ring() {
+        let ring = ['A', 'B', 'C'];
+        assert_eq!(next_in_cycle(None, &ring), Some('A'));
+        assert_eq!(next_in_cycle(Some('A'), &ring), Some('B'));
+        assert_eq!(next_in_cycle(Some('B'), &ring), Some('C'));
+        assert_eq!(next_in_cycle(Some('C'), &ring), None);
+    }
+
+    #[test]
+    fn next_in_cycle_walks_a_custom_ring_in_order() {
+        let ring = ['A', 'C', 'E'];
+        assert_eq!(next_in_cycle(None, &ring), Some('A'));
+        assert_eq!(next_in_cycle(Some('A'), &ring), Some('C'));
+        assert_eq!(next_in_cycle(Some('C'), &ring), Some('E'));
+        assert_eq!(next_in_cycle(Some('E'), &ring), None);
+    }
+
+    #[test]
+    fn next_in_cycle_single_element_ring_toggles() {
+        let ring = ['A'];
+        assert_eq!(next_in_cycle(None, &ring), Some('A'));
+        assert_eq!(next_in_cycle(Some('A'), &ring), None);
+    }
+
+    #[test]
+    fn next_in_cycle_off_ring_priority_clears() {
+        let ring = ['A', 'B', 'C'];
+        assert_eq!(next_in_cycle(Some('Z'), &ring), None);
+        assert_eq!(next_in_cycle(Some('B'), &['A', 'C']), None);
+    }
+
+    #[test]
+    fn next_in_cycle_empty_ring_clears() {
+        assert_eq!(next_in_cycle(Some('A'), &[]), None);
+        assert_eq!(next_in_cycle(None, &[]), None);
     }
 }

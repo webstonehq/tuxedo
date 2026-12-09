@@ -39,7 +39,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(hint_row(theme, "+project", theme.project));
     } else {
         for (name, count) in &projects {
-            let active = app.filter.project.as_deref() == Some(name.as_str());
+            let active = app.filter.projects.contains(name);
             row_index.push((lines.len(), FilterTarget::Project(name.clone())));
             lines.push(filter_row(theme, "+", name, *count, active, theme.project));
         }
@@ -58,7 +58,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(hint_row(theme, "@context", theme.context));
     } else {
         for (name, count) in &contexts {
-            let active = app.filter.context.as_deref() == Some(name.as_str());
+            let active = app.filter.contexts.contains(name);
             row_index.push((lines.len(), FilterTarget::Context(name.clone())));
             lines.push(filter_row(theme, "@", name, *count, active, theme.context));
         }

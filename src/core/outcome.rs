@@ -158,6 +158,21 @@ pub enum BulkDeleteOutcome {
     Error(StoreError),
 }
 
+/// Result of [`Store::update_many`](super::Store::update_many).
+#[derive(Debug)]
+pub enum BulkUpdateOutcome {
+    /// `changed` tasks were rewritten, as one undo step.
+    Done {
+        changed: usize,
+    },
+    /// Every task already had the requested state; nothing was written.
+    Unchanged,
+    /// The edit was rejected (e.g. an invalid tag name); nothing was written.
+    InvalidName,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
 #[derive(Debug)]
 pub enum ArchiveOutcome {
     Archived { count: usize },

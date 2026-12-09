@@ -23,6 +23,13 @@ fn same_sort_key(sort: Sort, a: &Task, b: &Task) -> bool {
     }
 }
 
+/// Swap `from` for `to` in a filter's selected tag list.
+fn rename_in(selected: &mut [String], from: &str, to: &str) {
+    for s in selected.iter_mut().filter(|s| *s == from) {
+        *s = to.to_string();
+    }
+}
+
 impl App {
     pub fn toggle_complete(&mut self, abs: usize) {
         match self.store.toggle_complete(abs) {
@@ -297,14 +304,16 @@ impl App {
         }
     }
 
+    /// Rename the project the `fp` picker was previewing when `r` was
+    /// pressed, keeping it selected in the filter under its new name.
     pub fn rename_current_project_as(&mut self, new_name: &str) {
-        let Some(name) = self.filter.project.clone() else {
+        let Some(name) = self.take_pick_current() else {
             return;
         };
         match self.store.rename_project(&name, new_name) {
             RenameOutcome::Done { renamed } => {
                 self.flash(format!("+{name} → +{new_name}  ({renamed})"));
-                self.filter.project = Some(new_name.to_string());
+                rename_in(&mut self.filter.projects, &name, new_name);
                 self.recompute_visible();
                 self.clamp_cursor();
             }
@@ -315,14 +324,15 @@ impl App {
         }
     }
 
+    /// Context counterpart of [`App::rename_current_project_as`].
     pub fn rename_current_context_as(&mut self, new_name: &str) {
-        let Some(name) = self.filter.context.clone() else {
+        let Some(name) = self.take_pick_current() else {
             return;
         };
         match self.store.rename_context(&name, new_name) {
             RenameOutcome::Done { renamed } => {
                 self.flash(format!("@{name} → @{new_name}  ({renamed})"));
-                self.filter.context = Some(new_name.to_string());
+                rename_in(&mut self.filter.contexts, &name, new_name);
                 self.recompute_visible();
                 self.clamp_cursor();
             }

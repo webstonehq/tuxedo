@@ -615,9 +615,9 @@ fn filter_from_terms(terms: &[String]) -> Filter {
     let mut needle = String::new();
     for t in terms {
         if let Some(p) = t.strip_prefix('+').filter(|s| !s.is_empty()) {
-            f.project = Some(p.to_string());
+            f.projects = vec![p.to_string()];
         } else if let Some(c) = t.strip_prefix('@').filter(|s| !s.is_empty()) {
-            f.context = Some(c.to_string());
+            f.contexts = vec![c.to_string()];
         } else {
             if !needle.is_empty() {
                 needle.push(' ');
@@ -849,8 +849,8 @@ mod tests {
     #[test]
     fn filter_from_terms_splits_sigils_and_text() {
         let f = filter_from_terms(&argv(&["+work", "@home", "pay", "rent"]));
-        assert_eq!(f.project.as_deref(), Some("work"));
-        assert_eq!(f.context.as_deref(), Some("home"));
+        assert_eq!(f.projects, ["work"]);
+        assert_eq!(f.contexts, ["home"]);
         assert_eq!(f.search, "pay rent");
     }
 

@@ -455,15 +455,22 @@ The modal keys below apply in Normal mode:
 | `A` | enter Insert mode at end of line |
 | `Esc` (in Insert) | return to Normal mode |
 | `Esc` (in Normal) | cancel and close |
+| `Ctrl-C` (in Insert or Normal, overlays too) | cancel and close, discarding changes |
 | `Enter` (in Insert and Normal) | save |
+
+While typing a `+project` or `@context` in Insert mode, a completion popup
+lists matching tags: `Ctrl-n` / `Ctrl-p` (or `↓` / `↑`) move, `Tab` accepts and
+replaces the whole token. With the cursor in or at the end of an existing tag
+(e.g. after `A` on a task ending in `+work`), the popup lists every tag of that
+kind, the current one first, so you can swap it for another.
 
 ### Filtering, sort, view
 
 | Key | Action |
 | --- | --- |
 | `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
-| `fp` | filter by project (`j` / `k` cycles, `Esc` clears) |
-| `fc` | filter by context (`j` / `k` cycles, `Esc` clears) |
+| `fp` | filter by project (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
+| `fc` | filter by context (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
 | `S` | cycle sort: priority → due → file order |
@@ -472,6 +479,7 @@ The modal keys below apply in Normal mode:
 | `v` | enter visual / multi-select; `space` toggles a row |
 | `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
+| `+` / `c` / `p` / `r` / `#` (in visual) | add a project / toggle a context / set priority / reschedule / add a GitHub issue on every selected task, as one undo step |
 | `l` | list (default) view |
 | `a` | toggle archive view |
 | `A` | archive completed tasks → `done.txt` |
@@ -493,6 +501,12 @@ unfolds everything.
 While a `+project` or `@context` filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
 backspace to drop them. A `/`-search filter seeds nothing.
+
+With several projects selected (`space` in `fp`, or clicking more than one in
+the sidebar), a task shows when it has any of them; contexts work the same
+way, and a task must match both a selected project and a selected context
+when both are set. The header lists every selected tag (`+work|+home`), and
+`n` seeds the new task with all of them.
 
 ### Layout & theme
 
@@ -799,7 +813,8 @@ the calendar.
 
 In Normal and Visual mode, clicking a task row moves the cursor to it, the
 scroll wheel moves the cursor like `j`/`k`, and clicking a project/context in
-the sidebar or a `+project`/`@context` in the detail pane toggles that filter.
+the sidebar or a `+project`/`@context` in the detail pane adds it to the
+filter, or removes it when it's already selected.
 
 While tuxedo captures the mouse, plain clicks no longer open hyperlinks or
 start a text selection. Hold Shift (Shift-click / Shift-drag) to get your

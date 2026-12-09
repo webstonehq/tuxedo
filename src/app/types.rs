@@ -209,17 +209,20 @@ impl FromStr for Density {
     }
 }
 
+/// Active list filter. A task passes when it carries ANY of `projects`
+/// (if non-empty) and ANY of `contexts` (if non-empty) and matches
+/// `search`.
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
-    pub project: Option<String>,
-    pub context: Option<String>,
+    pub projects: Vec<String>,
+    pub contexts: Vec<String>,
     pub search: String,
 }
 
 impl Filter {
     /// True when at least one of project / context / search is non-empty.
     pub fn has_any(&self) -> bool {
-        self.project.is_some() || self.context.is_some() || !self.search.is_empty()
+        !self.projects.is_empty() || !self.contexts.is_empty() || !self.search.is_empty()
     }
 
     /// The active `+project` / `@context` tags as an add-prompt prefix, with
@@ -227,15 +230,15 @@ impl Filter {
     /// filter that doesn't carry its tags drops out of the view the moment it
     /// saves. `search` contributes nothing — it is a needle, not a tag.
     pub fn tag_seed(&self) -> String {
-        let project = self.project.as_deref().map(|p| format!("+{p} "));
-        let context = self.context.as_deref().map(|c| format!("@{c} "));
-        project.unwrap_or_default() + &context.unwrap_or_default()
+        let projects = self.projects.iter().map(|p| format!("+{p} "));
+        let contexts = self.contexts.iter().map(|c| format!("@{c} "));
+        projects.chain(contexts).collect()
     }
 
     /// Drop every filter component back to its empty state.
     pub fn clear(&mut self) {
-        self.project = None;
-        self.context = None;
+        self.projects.clear();
+        self.contexts.clear();
         self.search.clear();
     }
 }
@@ -265,8 +268,8 @@ mod tests {
     #[test]
     fn tag_seed_leads_with_project_then_context() {
         let filter = Filter {
-            project: Some("work".to_string()),
-            context: Some("home".to_string()),
+            projects: vec!["work".to_string()],
+            contexts: vec!["home".to_string()],
             search: String::new(),
         };
         // Trailing space: the seed is a prefix the body gets typed after.
@@ -276,9 +279,19 @@ mod tests {
     #[test]
     fn tag_seed_covers_a_single_active_filter() {
         let filter = Filter {
-            context: Some("home".to_string()),
+            contexts: vec!["home".to_string()],
             ..Filter::default()
         };
         assert_eq!(filter.tag_seed(), "@home ");
+    }
+
+    #[test]
+    fn tag_seed_includes_every_selected_tag() {
+        let filter = Filter {
+            projects: vec!["work".to_string(), "home".to_string()],
+            contexts: vec!["phone".to_string(), "pc".to_string()],
+            search: String::new(),
+        };
+        assert_eq!(filter.tag_seed(), "+work +home @phone @pc ");
     }
 }

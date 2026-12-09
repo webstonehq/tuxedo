@@ -265,7 +265,11 @@ pub fn draft_cursor_spans<'a>(
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    let title = if app.selection.editing().is_some() {
+    let bulk_title;
+    let title = if app.calendar_state().is_some_and(|s| s.bulk) {
+        bulk_title = format!(" RESCHEDULE {} TASKS ", app.selection.len());
+        bulk_title.as_str()
+    } else if app.selection.editing().is_some() {
         " EDIT TASK "
     } else {
         " ADD TASK "

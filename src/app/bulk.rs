@@ -47,27 +47,43 @@ impl App {
         }
     }
 
-    /// Visual `+`: add `+name` to every selected task.
-    pub fn add_project_to_selected(&mut self, name: &str) {
-        let name = name.trim();
-        self.update_selected(&format!("+{name}"), |t| t.add_project(name).map(|_| ()));
+    /// Visual `+`: when every selected task already has `+name`, remove it
+    /// from all of them; otherwise add it to those missing it. Same rule as
+    /// Visual `c`, and on a single task the same as the `+` toggle.
+    pub fn toggle_project_on_selected(&mut self, name: &str) {
+        self.toggle_tag_on_selected(name, true);
     }
 
     /// Visual `c`: when every selected task already has `@name`, remove it
     /// from all of them; otherwise add it to those missing it.
     pub fn toggle_context_on_selected(&mut self, name: &str) {
+        self.toggle_tag_on_selected(name, false);
+    }
+
+    fn toggle_tag_on_selected(&mut self, name: &str, project: bool) {
         let name = name.trim();
+        let has = |t: &Task| {
+            let list = if project { &t.projects } else { &t.contexts };
+            list.iter().any(|c| c == name)
+        };
         let all_have = self
             .selection
             .iter()
             .filter_map(|i| self.store.tasks().get(i))
-            .all(|t| t.contexts.iter().any(|c| c == name));
-        if all_have {
-            self.update_selected(&format!("removed @{name}"), |t| {
+            .all(has);
+        match (project, all_have) {
+            (true, true) => self.update_selected(&format!("removed +{name}"), |t| {
+                t.remove_project(name).map(|_| ())
+            }),
+            (true, false) => {
+                self.update_selected(&format!("+{name}"), |t| t.add_project(name).map(|_| ()))
+            }
+            (false, true) => self.update_selected(&format!("removed @{name}"), |t| {
                 t.remove_context(name).map(|_| ())
-            });
-        } else {
-            self.update_selected(&format!("@{name}"), |t| t.add_context(name).map(|_| ()));
+            }),
+            (false, false) => {
+                self.update_selected(&format!("@{name}"), |t| t.add_context(name).map(|_| ()))
+            }
         }
     }
 

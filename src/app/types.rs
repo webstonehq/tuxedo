@@ -27,7 +27,7 @@ pub enum Mode {
     Visual,
     Help,
     Settings,
-    PromptProject,       // text input → add project on current task
+    PromptProject,       // text input → add/remove project on current task
     PromptContext,       // text input → add/remove context on current task
     PromptRenameProject, // text input → rename all project occurrences on current project in project list
     PromptRenameContext, // text input → rename all context occurrences on current context in context list

@@ -201,14 +201,18 @@ pub fn is_future_threshold(t: &Task, today: &str) -> bool {
     date.format("%Y-%m-%d").to_string().as_str() > today
 }
 
+/// Priority order: `(A)` first through `(Z)`, unprioritized after every
+/// letter so it never ties with `(Z)`.
+fn cmp_prio(a: Option<char>, b: Option<char>) -> Ordering {
+    (a.is_none(), a).cmp(&(b.is_none(), b))
+}
+
 /// Sort by priority asc (None last), tie-broken by due-date asc.
 fn cmp_priority(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
     |&a, &b| {
         let ta = &tasks[a];
         let tb = &tasks[b];
-        let pa = ta.priority.unwrap_or('Z');
-        let pb = tb.priority.unwrap_or('Z');
-        pa.cmp(&pb).then_with(|| {
+        cmp_prio(ta.priority, tb.priority).then_with(|| {
             ta.due
                 .as_deref()
                 .unwrap_or("z")
@@ -224,8 +228,7 @@ fn cmp_due(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
         let tb = &tasks[b];
         let da = ta.due.as_deref().unwrap_or("z");
         let db = tb.due.as_deref().unwrap_or("z");
-        da.cmp(db)
-            .then_with(|| ta.priority.unwrap_or('Z').cmp(&tb.priority.unwrap_or('Z')))
+        da.cmp(db).then_with(|| cmp_prio(ta.priority, tb.priority))
     }
 }
 
@@ -277,6 +280,33 @@ mod tests {
                 "(B) b due:2026-06-01",
                 "c due:2026-06-01",
                 "(A) none",
+            ]
+        );
+    }
+
+    #[test]
+    fn cmp_priority_ranks_unprioritized_after_z() {
+        let raw = "none a\n(Z) z1\n(A) a\nnone b\n(Z) z2\n";
+        let tasks = crate::todo::parse_file(raw);
+        let mut idxs: Vec<usize> = (0..tasks.len()).collect();
+        idxs.sort_by(cmp_priority(&tasks));
+        let order: Vec<&str> = idxs.iter().map(|&i| tasks[i].raw.as_str()).collect();
+        assert_eq!(order, ["(A) a", "(Z) z1", "(Z) z2", "none a", "none b"]);
+    }
+
+    #[test]
+    fn cmp_due_breaks_date_ties_with_z_before_unprioritized() {
+        let raw = "none due:2026-06-01\n(Z) z due:2026-06-01\nnone2 due:2026-06-01\n";
+        let tasks = crate::todo::parse_file(raw);
+        let mut idxs: Vec<usize> = (0..tasks.len()).collect();
+        idxs.sort_by(cmp_due(&tasks));
+        let order: Vec<&str> = idxs.iter().map(|&i| tasks[i].raw.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "(Z) z due:2026-06-01",
+                "none due:2026-06-01",
+                "none2 due:2026-06-01"
             ]
         );
     }

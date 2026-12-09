@@ -65,9 +65,15 @@ pub enum CompleteOutcome {
 
 #[derive(Debug)]
 pub enum PriorityOutcome {
-    Changed { abs: usize, priority: Option<char> },
+    Changed {
+        abs: usize,
+        priority: Option<char>,
+    },
     Aborted(Reconcile),
     OutOfRange,
+    /// The task is completed; its priority lives in a `pri:` tag until it is
+    /// reactivated, so it can't be changed.
+    TaskDone,
     Error(StoreError),
 }
 

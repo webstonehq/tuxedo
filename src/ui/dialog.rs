@@ -8,7 +8,7 @@ use crate::app::{
     App, BuilderField, CalendarTarget, DraftOverlay, Mode, REC_UNIT_ORDER, SlashEntry, SlashKind,
     TokenKind, WeekStart,
 };
-use crate::theme::Theme;
+use crate::theme::{InkStyle, Theme};
 
 /// Classifier output: byte range + what kind of token lives there. Segments
 /// cover the input contiguously and don't overlap.
@@ -189,8 +189,8 @@ pub(crate) fn highlighted_draft_spans<'a>(
                 out.push(Span::styled(before, style));
             }
             // Invert: glyph fg = panel bg, glyph bg = segment colour.
-            let fg = style.fg.unwrap_or(theme.fg);
-            let inv = Style::default().fg(theme.panel).bg(fg);
+            let fg = style.fg.unwrap_or(theme.fg.color);
+            let inv = Style::default().ink(theme.panel).bg(fg);
             out.push(Span::styled(cursor_char, inv));
             if !after.is_empty() {
                 out.push(Span::styled(after, style));
@@ -201,7 +201,7 @@ pub(crate) fn highlighted_draft_spans<'a>(
     }
 
     if cursor == draft.len() {
-        out.push(Span::styled("█", Style::default().fg(theme.fg)));
+        out.push(Span::styled("█", Style::default().ink(theme.fg)));
     }
     out
 }
@@ -216,7 +216,7 @@ fn segment_style(kind: SegmentKind, theme: &Theme) -> Style {
         SegmentKind::Due => (theme.due, false),
         SegmentKind::KeyValue => (theme.dim, false),
     };
-    let s = Style::default().fg(color);
+    let s = Style::default().ink(color);
     if bold {
         s.add_modifier(Modifier::BOLD)
     } else {
@@ -276,14 +276,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(vec![Span::styled(
             title,
             Style::default()
-                .fg(theme.dialog_title())
+                .ink(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )]))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -311,13 +315,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             "› ",
             Style::default()
-                .fg(theme.dialog_prompt())
+                .ink(theme.dialog_prompt())
                 .add_modifier(Modifier::BOLD),
         ),
     ])
-    .style(Style::default().bg(theme.panel));
+    .style(Style::default().bg(theme.panel.color));
     frame.render_widget(
-        Paragraph::new(prefix_line).style(Style::default().bg(theme.panel)),
+        Paragraph::new(prefix_line).style(Style::default().bg(theme.panel.color)),
         prefix_area,
     );
 
@@ -326,7 +330,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         app.draft.cursor(),
         theme,
     ))
-    .style(Style::default().bg(theme.panel));
+    .style(Style::default().bg(theme.panel.color));
     let cursor = app.draft.cursor().min(app.draft.text().len());
     let cursor_col = app.draft.text()[..cursor].chars().count();
     let avail = content_area.width as usize;
@@ -340,20 +344,20 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     };
     frame.render_widget(
         Paragraph::new(content_line)
-            .style(Style::default().bg(theme.panel))
+            .style(Style::default().bg(theme.panel.color))
             .scroll((0, scroll_x)),
         content_area,
     );
 
     let preview = preview_line(app);
     frame.render_widget(
-        Paragraph::new(preview).style(Style::default().bg(theme.panel)),
+        Paragraph::new(preview).style(Style::default().bg(theme.panel.color)),
         preview_area,
     );
 
     let hint = hint_line(theme);
     frame.render_widget(
-        Paragraph::new(hint).style(Style::default().bg(theme.panel)),
+        Paragraph::new(hint).style(Style::default().bg(theme.panel.color)),
         hint_area,
     );
 }
@@ -362,51 +366,51 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
     let theme = app.theme();
     let parsed = match app.preview_parse() {
         Some(r) => r,
-        None => return Line::raw("").style(Style::default().bg(theme.panel)),
+        None => return Line::raw("").style(Style::default().bg(theme.panel.color)),
     };
     let mut spans: Vec<Span<'a>> = vec![Span::raw("  ")];
     match parsed {
         Ok(t) => {
-            spans.push(Span::styled("ok ", Style::default().fg(theme.dim)));
+            spans.push(Span::styled("ok ", Style::default().ink(theme.dim)));
             if let Some(p) = t.priority {
-                spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
+                spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
                 spans.push(Span::styled(
                     format!("pri {p} "),
                     Style::default()
-                        .fg(theme.priority_color(p))
+                        .ink(theme.priority_color(p))
                         .add_modifier(Modifier::BOLD),
                 ));
             }
             if let Some(d) = t.due {
-                spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
+                spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
                 spans.push(Span::styled(
                     format!("due {d} "),
-                    Style::default().fg(theme.due),
+                    Style::default().ink(theme.due),
                 ));
             }
             let np = t.projects.len();
             let nc = t.contexts.len();
             if np + nc > 0 {
-                spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
+                spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
             }
             if np > 0 {
                 spans.push(Span::styled(
                     format!("{np} +"),
-                    Style::default().fg(theme.dim),
+                    Style::default().ink(theme.dim),
                 ));
                 spans.push(Span::styled(
                     if np == 1 { "project " } else { "projects " },
-                    Style::default().fg(theme.project),
+                    Style::default().ink(theme.project),
                 ));
             }
             if nc > 0 {
                 spans.push(Span::styled(
                     format!("{nc} @"),
-                    Style::default().fg(theme.dim),
+                    Style::default().ink(theme.dim),
                 ));
                 spans.push(Span::styled(
                     if nc == 1 { "context" } else { "contexts" },
-                    Style::default().fg(theme.context),
+                    Style::default().ink(theme.context),
                 ));
             }
         }
@@ -414,19 +418,22 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
             spans.push(Span::styled(
                 "err ",
                 Style::default()
-                    .fg(theme.overdue)
+                    .ink(theme.overdue)
                     .add_modifier(Modifier::BOLD),
             ));
-            spans.push(Span::styled(format!("{e}"), Style::default().fg(theme.dim)));
+            spans.push(Span::styled(
+                format!("{e}"),
+                Style::default().ink(theme.dim),
+            ));
         }
     }
-    Line::from(spans).style(Style::default().bg(theme.panel))
+    Line::from(spans).style(Style::default().bg(theme.panel.color))
 }
 
 pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let (sigil, label) = match app.mode {
-        Mode::PromptProject => ("+", " ADD PROJECT "),
+        Mode::PromptProject => ("+", " TOGGLE PROJECT "),
         Mode::PromptContext => ("@", " TOGGLE CONTEXT "),
         Mode::PromptSaveFilter => ("✦", " SAVE FILTER AS "),
         Mode::PromptRenameProject => ("✦", " RENAME PROJECT "),
@@ -436,14 +443,18 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(Span::styled(
             label,
             Style::default()
-                .fg(theme.dialog_title())
+                .ink(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -460,9 +471,9 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
             sigil,
             Style::default()
                 .fg(if sigil == "+" {
-                    theme.project
+                    theme.project.color
                 } else {
-                    theme.context
+                    theme.context.color
                 })
                 .add_modifier(Modifier::BOLD),
         ),
@@ -470,12 +481,12 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
     spans.extend(draft_cursor_spans(
         app.draft.text(),
         app.draft.cursor(),
-        theme.fg,
-        theme.panel,
+        theme.fg.color,
+        theme.panel.color,
     ));
-    let line = Line::from(spans).style(Style::default().bg(theme.panel));
+    let line = Line::from(spans).style(Style::default().bg(theme.panel.color));
     frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme.panel)),
+        Paragraph::new(line).style(Style::default().bg(theme.panel.color)),
         input_area,
     );
 }
@@ -488,13 +499,13 @@ pub fn format_hint_spans<'a>(theme: &Theme) -> Vec<Span<'a>> {
         Span::styled(
             "(A) ",
             Style::default()
-                .fg(theme.pri_a)
+                .ink(theme.pri_a)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("Buy milk ", Style::default().fg(theme.fg)),
-        Span::styled("+shop ", Style::default().fg(theme.project)),
-        Span::styled("@home ", Style::default().fg(theme.context)),
-        Span::styled("due:2026-05-12", Style::default().fg(theme.due)),
+        Span::styled("Buy milk ", Style::default().ink(theme.fg)),
+        Span::styled("+shop ", Style::default().ink(theme.project)),
+        Span::styled("@home ", Style::default().ink(theme.context)),
+        Span::styled("due:2026-05-12", Style::default().ink(theme.due)),
     ]
 }
 
@@ -567,21 +578,21 @@ pub fn render_autocomplete(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
                     format!(" {}", sigil),
                     Style::default()
                         .fg(if is_sel {
-                            theme.autocomplete_sigil_sel()
+                            theme.autocomplete_sigil_sel().color
                         } else {
-                            sigil_color
+                            sigil_color.color
                         })
-                        .bg(bg)
+                        .bg(bg.color)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("{} ", s), Style::default().fg(fg).bg(bg)),
+                Span::styled(format!("{} ", s), Style::default().ink(fg).bg(bg.color)),
             ])
-            .style(Style::default().bg(bg))
+            .style(Style::default().bg(bg.color))
         })
         .collect();
 
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.autocomplete_bg())),
+        Paragraph::new(lines).style(Style::default().bg(theme.autocomplete_bg().color)),
         area,
     );
 }
@@ -678,8 +689,12 @@ fn render_slash_menu(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
-        .style(Style::default().bg(theme.panel));
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -689,24 +704,24 @@ fn render_slash_menu(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
             Span::raw(" "),
             Span::styled(
                 "ATTACH METADATA",
-                Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+                Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
             ),
         ])
-        .style(Style::default().bg(theme.panel)),
+        .style(Style::default().bg(theme.panel.color)),
     );
     for (i, entry) in matches.iter().enumerate() {
         let is_sel = i == selected;
         let bg = if is_sel { theme.cursor } else { theme.panel };
         let label_style = if is_sel {
             Style::default()
-                .fg(theme.fg)
-                .bg(bg)
+                .ink(theme.fg)
+                .bg(bg.color)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(theme.fg).bg(bg)
+            Style::default().ink(theme.fg).bg(bg.color)
         };
-        let desc_style = Style::default().fg(theme.dim).bg(bg);
-        let cmd_style = Style::default().fg(theme.dim).bg(bg);
+        let desc_style = Style::default().ink(theme.dim).bg(bg.color);
+        let cmd_style = Style::default().ink(theme.dim).bg(bg.color);
 
         // Right-align the /cmd by padding between description and cmd.
         let label_w_pad = label_w + 2;
@@ -719,21 +734,21 @@ fn render_slash_menu(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
         let desc_padded = pad_to(&describe(entry), desc_w_pad);
         lines.push(
             Line::from(vec![
-                Span::styled("  ", Style::default().bg(bg)),
+                Span::styled("  ", Style::default().bg(bg.color)),
                 Span::styled(label_padded, label_style),
                 Span::styled(desc_padded, desc_style),
-                Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+                Span::styled(" ".repeat(pad), Style::default().bg(bg.color)),
                 Span::styled(entry.cmd.to_string(), cmd_style),
-                Span::styled(" ", Style::default().bg(bg)),
+                Span::styled(" ", Style::default().bg(bg.color)),
             ])
-            .style(Style::default().bg(bg)),
+            .style(Style::default().bg(bg.color)),
         );
     }
-    lines.push(Line::raw("").style(Style::default().bg(theme.panel)));
+    lines.push(Line::raw("").style(Style::default().bg(theme.panel.color)));
     lines.push(slash_footer(theme));
 
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.panel)),
+        Paragraph::new(lines).style(Style::default().bg(theme.panel.color)),
         inner,
     );
 }
@@ -773,21 +788,21 @@ fn slash_footer<'a>(theme: &Theme) -> Line<'a> {
         Span::raw("  "),
         Span::styled(
             "↑↓",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" pick · ", Style::default().fg(theme.dim)),
+        Span::styled(" pick · ", Style::default().ink(theme.dim)),
         Span::styled(
             "Enter",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" insert · ", Style::default().fg(theme.dim)),
+        Span::styled(" insert · ", Style::default().ink(theme.dim)),
         Span::styled(
             "Esc",
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" dismiss · type to filter", Style::default().fg(theme.dim)),
+        Span::styled(" dismiss · type to filter", Style::default().ink(theme.dim)),
     ])
-    .style(Style::default().bg(theme.panel))
+    .style(Style::default().bg(theme.panel.color))
 }
 
 fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
@@ -805,14 +820,18 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(Span::styled(
             format!(" {label} "),
             Style::default()
-                .fg(theme.dialog_title())
+                .ink(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -826,69 +845,73 @@ fn render_calendar(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
     // Header: « Month YYYY »
     let header = Line::from(vec![
         Span::raw("  "),
-        Span::styled("‹  ", Style::default().fg(theme.dim)),
+        Span::styled("‹  ", Style::default().ink(theme.dim)),
         Span::styled(
             format!("{} {}", month_name(focused.month()), focused.year()),
-            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.fg).add_modifier(Modifier::BOLD),
         ),
-        Span::styled("  ›", Style::default().fg(theme.dim)),
+        Span::styled("  ›", Style::default().ink(theme.dim)),
     ])
-    .style(Style::default().bg(theme.panel));
+    .style(Style::default().bg(theme.panel.color));
     lines.push(header);
     // Weekday row. Each label occupies a 4-char column ("  X ") so it lines up
     // with the day numbers below, which render as ` {:>2} `.
     let dow_header = if app.prefs.week_start == WeekStart::Sunday {
         Span::styled(
             "  S   M   T   W   T   F   S ",
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         )
     } else {
         Span::styled(
             "  M   T   W   T   F   S   S ",
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         )
     };
-    let dow = Line::from(vec![Span::raw("  "), dow_header]).style(Style::default().bg(theme.panel));
+    let dow =
+        Line::from(vec![Span::raw("  "), dow_header]).style(Style::default().bg(theme.panel.color));
     lines.push(dow);
     // Up to 6 week rows; `calendar_cells` stops before any all-blank trailing row.
     for row in calendar_cells(first_of_month, app.prefs.week_start) {
         let mut spans: Vec<Span> = vec![Span::raw("  ")];
         for cell in row {
             match cell {
-                None => spans.push(Span::styled("    ", Style::default().bg(theme.panel))),
+                None => spans.push(Span::styled("    ", Style::default().bg(theme.panel.color))),
                 Some(n) => {
                     let date = NaiveDate::from_ymd_opt(focused.year(), focused.month(), n);
                     let is_today = today == date;
                     let is_focus = focused.day() == n;
-                    let mut style = Style::default().fg(theme.fg).bg(theme.panel);
+                    let mut style = Style::default().ink(theme.fg).bg(theme.panel.color);
                     if is_today {
-                        style = style.fg(theme.today);
+                        style = style.ink(theme.today);
                     }
                     if is_focus {
-                        style = style.bg(theme.cursor).add_modifier(Modifier::BOLD);
+                        style = style.bg(theme.cursor.color).add_modifier(Modifier::BOLD);
+                        if let Some(fg) = theme.el.list_cursor_fg {
+                            style = style.ink(fg);
+                        }
                     }
                     spans.push(Span::styled(format!(" {:>2} ", n), style));
                 }
             }
         }
-        lines.push(Line::from(spans).style(Style::default().bg(theme.panel)));
+        lines.push(Line::from(spans).style(Style::default().bg(theme.panel.color)));
     }
     // Spacer + focused-date label.
-    lines.push(Line::raw("").style(Style::default().bg(theme.panel)));
+    lines.push(Line::raw("").style(Style::default().bg(theme.panel.color)));
     lines.push(
         Line::from(vec![
             Span::raw("  "),
             Span::styled(
                 format_focused(focused),
-                Style::default().fg(theme.due).add_modifier(Modifier::BOLD),
+                Style::default().ink(theme.due).add_modifier(Modifier::BOLD),
             ),
         ])
-        .style(Style::default().bg(theme.panel)),
+        .style(Style::default().bg(theme.panel.color)),
     );
     lines.push(calendar_footer(theme));
 
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.panel)),
+        Paragraph::new(lines).style(Style::default().bg(theme.panel.color)),
         inner,
     );
 }
@@ -898,22 +921,22 @@ fn calendar_footer<'a>(theme: &Theme) -> Line<'a> {
         vec![
             Span::styled(
                 k,
-                Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+                Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!(" {label} "), Style::default().fg(theme.dim)),
+            Span::styled(format!(" {label} "), Style::default().ink(theme.dim)),
         ]
     };
     let mut spans = vec![Span::raw("  ")];
     spans.extend(chip("t", "today"));
-    spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
+    spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
     spans.extend(chip("T", "tmw"));
-    spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
-    spans.extend(chip("w", "+1w"));
-    spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
-    spans.extend(chip("m", "+1mo"));
-    spans.push(Span::styled("· ", Style::default().fg(theme.dim)));
+    spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
+    spans.extend(chip("w/W", "±1w"));
+    spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
+    spans.extend(chip("m/M", "±1m"));
+    spans.push(Span::styled("· ", Style::default().ink(theme.dim)));
     spans.extend(chip("x", "clear"));
-    Line::from(spans).style(Style::default().bg(theme.panel))
+    Line::from(spans).style(Style::default().bg(theme.panel.color))
 }
 
 fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
@@ -929,14 +952,18 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(Span::styled(
             " ↻ REPEAT ",
             Style::default()
-                .fg(theme.dialog_title())
+                .ink(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -950,7 +977,7 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
         };
         Span::styled(
             format!(" {label} "),
-            Style::default().fg(fg).bg(bg).add_modifier(m),
+            Style::default().ink(fg).bg(bg.color).add_modifier(m),
         )
     };
 
@@ -962,7 +989,7 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
     // REC_UNIT_ORDER so the cycle and render can't drift apart.
     let mut every_spans: Vec<Span> = vec![
         Span::raw("  "),
-        Span::styled("every ", Style::default().fg(theme.dim)),
+        Span::styled("every ", Style::default().ink(theme.dim)),
         pill(&state.interval.to_string(), interval_focus, theme),
         Span::raw("  "),
     ];
@@ -978,15 +1005,19 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
         let focused = unit_focus && sel;
         let style = if sel {
             Style::default()
-                .fg(theme.fg)
-                .bg(if focused { theme.accent } else { theme.cursor })
+                .ink(theme.fg)
+                .bg(if focused {
+                    theme.accent.color
+                } else {
+                    theme.cursor.color
+                })
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(theme.dim).bg(theme.panel)
+            Style::default().ink(theme.dim).bg(theme.panel.color)
         };
         every_spans.push(Span::styled(format!(" {label} "), style));
     }
-    let line1 = Line::from(every_spans).style(Style::default().bg(theme.panel));
+    let line1 = Line::from(every_spans).style(Style::default().bg(theme.panel.color));
 
     // mode  strict / after-complete    next: ...
     let strict_label = " strict ";
@@ -1013,12 +1044,12 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
     };
     let mut line2_spans: Vec<Span> = vec![
         Span::raw("  "),
-        Span::styled("mode  ", Style::default().fg(theme.dim)),
+        Span::styled("mode  ", Style::default().ink(theme.dim)),
         Span::styled(
             strict_label,
             Style::default()
-                .fg(theme.fg)
-                .bg(mode_emph_strict)
+                .ink(theme.fg)
+                .bg(mode_emph_strict.color)
                 .add_modifier(if state.strict {
                     Modifier::BOLD
                 } else {
@@ -1029,8 +1060,8 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
         Span::styled(
             after_label,
             Style::default()
-                .fg(theme.fg)
-                .bg(mode_emph_after)
+                .ink(theme.fg)
+                .bg(mode_emph_after.color)
                 .add_modifier(if !state.strict {
                     Modifier::BOLD
                 } else {
@@ -1050,35 +1081,35 @@ fn render_recurrence_builder(frame: &mut Frame, dlg: Rect, screen: Rect, app: &A
         (inner.width as usize).saturating_sub(left_width + next_label.chars().count() + 2);
     line2_spans.push(Span::styled(
         " ".repeat(next_pad),
-        Style::default().bg(theme.panel),
+        Style::default().bg(theme.panel.color),
     ));
-    line2_spans.push(Span::styled(next_label, Style::default().fg(theme.dim)));
-    let line2 = Line::from(line2_spans).style(Style::default().bg(theme.panel));
+    line2_spans.push(Span::styled(next_label, Style::default().ink(theme.dim)));
+    let line2 = Line::from(line2_spans).style(Style::default().bg(theme.panel.color));
 
     let value = crate::app::format_rec_value(state);
     let line_preview = Line::from(vec![
         Span::raw("  "),
-        Span::styled("→ writes ", Style::default().fg(theme.dim)),
+        Span::styled("→ writes ", Style::default().ink(theme.dim)),
         Span::styled(
             format!("rec:{value}"),
-            Style::default().fg(theme.due).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.due).add_modifier(Modifier::BOLD),
         ),
     ])
-    .style(Style::default().bg(theme.panel));
+    .style(Style::default().bg(theme.panel.color));
 
     let lines = vec![
-        Line::raw("").style(Style::default().bg(theme.panel)),
+        Line::raw("").style(Style::default().bg(theme.panel.color)),
         line1,
-        Line::raw("").style(Style::default().bg(theme.panel)),
+        Line::raw("").style(Style::default().bg(theme.panel.color)),
         line2,
-        Line::raw("").style(Style::default().bg(theme.panel)),
+        Line::raw("").style(Style::default().bg(theme.panel.color)),
         line_preview,
-        Line::raw("").style(Style::default().bg(theme.panel)),
+        Line::raw("").style(Style::default().bg(theme.panel.color)),
         rec_footer(theme, app),
     ];
 
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.panel)),
+        Paragraph::new(lines).style(Style::default().bg(theme.panel.color)),
         inner,
     );
 }
@@ -1107,18 +1138,18 @@ fn rec_footer<'a>(theme: &Theme, app: &App) -> Line<'a> {
             continue;
         }
         if spans.len() > 1 {
-            spans.push(Span::styled(" · ", Style::default().fg(theme.dim)));
+            spans.push(Span::styled(" · ", Style::default().ink(theme.dim)));
         }
         spans.push(Span::styled(
             keys.join("/"),
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             format!(" {label}"),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ));
     }
-    Line::from(spans).style(Style::default().bg(theme.panel))
+    Line::from(spans).style(Style::default().bg(theme.panel.color))
 }
 
 fn render_priority_chooser(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App) {
@@ -1140,14 +1171,18 @@ fn render_priority_chooser(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dialog_border()).bg(theme.panel))
+        .border_style(
+            Style::default()
+                .ink(theme.dialog_border())
+                .bg(theme.panel.color),
+        )
         .title(Line::from(Span::styled(
             " PRIORITY ",
             Style::default()
-                .fg(theme.dialog_title())
+                .ink(theme.dialog_title())
                 .add_modifier(Modifier::BOLD),
         )))
-        .style(Style::default().bg(theme.panel));
+        .style(Style::default().bg(theme.panel.color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1173,39 +1208,39 @@ fn render_priority_chooser(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
         };
         lines.push(
             Line::from(vec![
-                Span::styled("  ", Style::default().bg(bg)),
+                Span::styled("  ", Style::default().bg(bg.color)),
                 Span::styled(
                     label.clone(),
-                    Style::default().fg(color).bg(bg).add_modifier(m),
+                    Style::default().ink(color).bg(bg.color).add_modifier(m),
                 ),
                 Span::styled(
                     " ".repeat((inner.width as usize).saturating_sub(2 + label.chars().count())),
-                    Style::default().bg(bg),
+                    Style::default().bg(bg.color),
                 ),
             ])
-            .style(Style::default().bg(bg)),
+            .style(Style::default().bg(bg.color)),
         );
     }
-    lines.push(Line::raw("").style(Style::default().bg(theme.panel)));
+    lines.push(Line::raw("").style(Style::default().bg(theme.panel.color)));
     lines.push(
         Line::from(vec![
             Span::raw("  "),
             Span::styled(
                 "jk",
-                Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+                Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" move · ", Style::default().fg(theme.dim)),
+            Span::styled(" move · ", Style::default().ink(theme.dim)),
             Span::styled(
                 "Enter",
-                Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+                Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" set", Style::default().fg(theme.dim)),
+            Span::styled(" set", Style::default().ink(theme.dim)),
         ])
-        .style(Style::default().bg(theme.panel)),
+        .style(Style::default().bg(theme.panel.color)),
     );
 
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.panel)),
+        Paragraph::new(lines).style(Style::default().bg(theme.panel.color)),
         inner,
     );
 }
@@ -1308,10 +1343,10 @@ fn format_focused(d: chrono::NaiveDate) -> String {
 fn hint_line<'a>(theme: &Theme) -> Line<'a> {
     let mut spans = vec![
         Span::raw("  "),
-        Span::styled("format: ", Style::default().fg(theme.dim)),
+        Span::styled("format: ", Style::default().ink(theme.dim)),
     ];
     spans.extend(format_hint_spans(theme));
-    Line::from(spans).style(Style::default().bg(theme.panel))
+    Line::from(spans).style(Style::default().bg(theme.panel.color))
 }
 
 #[cfg(test)]

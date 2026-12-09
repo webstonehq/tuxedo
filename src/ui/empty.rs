@@ -1,3 +1,4 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -14,18 +15,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border).bg(theme.bg))
+        .border_style(Style::default().ink(theme.border).bg(theme.bg.color))
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "tuxedo",
                 Style::default()
-                    .fg(theme.accent)
+                    .ink(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
         ]))
-        .style(Style::default().bg(theme.bg));
+        .style(Style::default().bg(theme.bg.color));
     let inner = block.inner(r);
     frame.render_widget(block, r);
 
@@ -44,7 +45,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::from(Span::styled(
         "  no tasks yet — let's get started".to_string(),
-        Style::default().fg(theme.fg),
+        Style::default().ink(theme.fg),
     )));
     lines.push(Line::raw(""));
     for (action, label) in shortcuts {
@@ -59,21 +60,21 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled(
                 pad_key(&key, 4),
                 Style::default()
-                    .fg(theme.context)
+                    .ink(theme.context)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(label.to_string(), Style::default().fg(theme.fg)),
+            Span::styled(label.to_string(), Style::default().ink(theme.fg)),
         ]));
     }
     lines.push(Line::raw(""));
     let mut hint_spans = vec![
         Span::raw("   "),
-        Span::styled("format: ".to_string(), Style::default().fg(theme.dim)),
+        Span::styled("format: ".to_string(), Style::default().ink(theme.dim)),
     ];
     hint_spans.extend(super::dialog::format_hint_spans(theme));
     lines.push(Line::from(hint_spans));
 
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.bg).fg(theme.fg));
+    let para = Paragraph::new(lines).style(Style::default().bg(theme.bg.color).ink(theme.fg));
     frame.render_widget(para, inner);
 }
 

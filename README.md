@@ -559,7 +559,11 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   *strict* recurrence anchored to the previous due date (e.g.
   `rec:+1m` for monthly rent on the 15th); without it, the new due is
   computed from the completion date (e.g. `rec:1w` for "water plants
-  one week after I last did").
+  one week after I last did"). An absolute threshold (`t:YYYY-MM-DD`) moves
+  with it: it keeps its distance to `due:`, or, when the task has no
+  `due:`, advances by the same interval (from the old threshold for strict
+  recurrence, from the completion date otherwise). Relative thresholds
+  like `t:-3d` already follow `due:` and are copied unchanged.
 
 Completed tasks are prefixed with `x ` and a completion date:
 

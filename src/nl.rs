@@ -224,11 +224,15 @@ fn contains_trigger(text: &str) -> bool {
         }
     }
 
-    // Multi-word: "of (the|next) month", as in "the first of the month" or
-    // "the 15th of next month". None of these words is a trigger alone.
-    words
-        .windows(3)
-        .any(|w| w[0] == "of" && matches!(w[1], "the" | "next") && w[2] == "month")
+    // Multi-word: "<day> of (the|next) month", as in "the first of the month"
+    // or "the 15th of next month". None of these words is a trigger alone,
+    // and the day must be there: "employee of the month" is not a date.
+    words.windows(4).any(|w| {
+        parse_day_ordinal(w[0]).is_some()
+            && w[1] == "of"
+            && matches!(w[2], "the" | "next")
+            && w[3] == "month"
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1220,8 +1224,15 @@ mod tests {
             let parsed = try_parse(input, today).unwrap();
             assert_eq!(format_as_todo_txt(&parsed), want, "{input}");
         }
-        // Detected but nothing to extract: still saved as typed.
-        assert!(try_parse("Review end of the month numbers", today).is_none());
+        // "of the month" without a day before it is not a date. Detection
+        // must stay off, or `the <N>` elsewhere in the text becomes one.
+        for input in [
+            "Review end of the month numbers",
+            "Announce the 3 winners of employee of the month",
+            "Read the second chapter of book of the month",
+        ] {
+            assert!(!looks_like_natural_language(input), "{input}");
+        }
     }
 
     #[test]

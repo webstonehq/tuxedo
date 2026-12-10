@@ -33,4 +33,4 @@ expression: buffer_to_text(&buf)
                                                                                                     
                                                                                                     
                                                                                                     
- NORMAL   h/l navigate · w/b/e word · 0/$ line · i/a/I/A inse15 open · 2026-05-06 · tuxedo 2026.8.1
+ NORMAL   h/l navigate · w/b/e word · 0/$ line · i/a/I/A ins15 open · 2026-05-06 · tuxedo 2026.12.1

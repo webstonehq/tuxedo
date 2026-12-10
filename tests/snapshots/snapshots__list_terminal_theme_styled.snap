@@ -33,4 +33,4 @@ expression: buffer_to_styled(&buf)
 {fg=#dcdcdc}                                                                                                    {/}
 {fg=#dcdcdc}                                                                                                    {/}
 {fg=#dcdcdc}                                                                                                    {/}
-{fg=black bg=cyan mod=bold} NORMAL {/}  j/k · n new · r reschedule · x done · / search · ? {fg=darkgray}15 open · 2026-05-06 · tuxedo 2026.8.1 {/}
+{fg=black bg=cyan mod=bold} NORMAL {/}  j/k · n new · r reschedule · x done · / search · ?{fg=darkgray}15 open · 2026-05-06 · tuxedo 2026.12.1 {/}

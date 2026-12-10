@@ -33,4 +33,4 @@ expression: buffer_to_styled(&buf)
 {bg=#1a1d23}                                                                                                    {/}
 {bg=#1a1d23}                                                                                                    {/}
 {bg=#1a1d23}                                                                                                    {/}
-{fg=#1a1d23 bg=#8aa9c9 mod=bold} CALENDAR {/}{bg=#252a33}  {/}{fg=#a8b0bc bg=#252a33}hjkl day · </> month · t today · Enter list{/}{bg=#252a33}      {/}{fg=#6b7280 bg=#252a33}16 open · 2026-05-06 · tuxedo 2026.8.1 {/}
+{fg=#1a1d23 bg=#8aa9c9 mod=bold} CALENDAR {/}{bg=#252a33}  {/}{fg=#a8b0bc bg=#252a33}hjkl day · </> month · t today · Enter list{/}{bg=#252a33}     {/}{fg=#6b7280 bg=#252a33}16 open · 2026-05-06 · tuxedo 2026.12.1 {/}

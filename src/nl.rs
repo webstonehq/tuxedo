@@ -224,7 +224,15 @@ fn contains_trigger(text: &str) -> bool {
         }
     }
 
-    false
+    // Multi-word: "<day> of (the|next) month", as in "the first of the month"
+    // or "the 15th of next month". None of these words is a trigger alone,
+    // and the day must be there: "employee of the month" is not a date.
+    words.windows(4).any(|w| {
+        parse_day_ordinal(w[0]).is_some()
+            && w[1] == "of"
+            && matches!(w[2], "the" | "next")
+            && w[3] == "month"
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1198,6 +1206,33 @@ mod tests {
         assert!(looks_like_natural_language("Submit timesheet every friday"));
         assert!(looks_like_natural_language("Meeting in 3 days"));
         assert!(looks_like_natural_language("Call mom on tuesday"));
+    }
+
+    #[test]
+    fn detection_fires_on_day_of_month_phrases() {
+        // No single word here is a trigger, but the parser resolves each
+        // phrase to a date. The add prompt only parses what detection lets
+        // through, so these were saved verbatim with no due date.
+        let today = d("2026-05-11");
+        let cases = [
+            ("Rent on the first of the month", "Rent due:2026-06-01"),
+            ("Rent on the 15th of next month", "Rent due:2026-06-15"),
+            ("Report first of next month", "Report due:2026-06-01"),
+        ];
+        for (input, want) in cases {
+            assert!(looks_like_natural_language(input), "{input}");
+            let parsed = try_parse(input, today).unwrap();
+            assert_eq!(format_as_todo_txt(&parsed), want, "{input}");
+        }
+        // "of the month" without a day before it is not a date. Detection
+        // must stay off, or `the <N>` elsewhere in the text becomes one.
+        for input in [
+            "Review end of the month numbers",
+            "Announce the 3 winners of employee of the month",
+            "Read the second chapter of book of the month",
+        ] {
+            assert!(!looks_like_natural_language(input), "{input}");
+        }
     }
 
     #[test]

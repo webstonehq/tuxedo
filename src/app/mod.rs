@@ -160,6 +160,13 @@ pub struct App {
     pub grouping_pick_idx: usize,
     /// Mode to return to when the grouping picker closes (Normal or Settings).
     grouping_pick_prior: Mode,
+    /// Links offered by the `Ctrl-O` picker, in token order. Empty outside
+    /// `Mode::PickLink`.
+    pub(crate) link_pick: Vec<crate::link::Link>,
+    /// Highlighted row in the `Ctrl-O` link picker.
+    pub(crate) link_pick_idx: usize,
+    /// Mode to return to when the link picker closes (Normal or Visual).
+    link_pick_prior: Mode,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `CARGO_PKG_VERSION` to
@@ -314,6 +321,9 @@ impl App {
             collapsed_parents: Vec::new(),
             grouping_pick_idx: 0,
             grouping_pick_prior: Mode::Normal,
+            link_pick: Vec::new(),
+            link_pick_idx: 0,
+            link_pick_prior: Mode::Normal,
             latest_version: None,
             update_check: None,
             saved_filters,

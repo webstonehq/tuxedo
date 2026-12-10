@@ -1498,12 +1498,16 @@ hidden characters just aren't drawn.
 ### Links
 
 `Ctrl-O` opens the current task's link with the system opener (`open` on
-macOS, `xdg-open` on Linux, `start` on Windows). The link is the first of
-these in the task, in the order they appear:
+macOS, `xdg-open` on Linux, `start` on Windows). A link is any of these in the
+task:
 
 - a bare `http://` or `https://` URL
 - a `link:<url>` tag, e.g. `link:https://example.com/spec`
 - a `<key>:<value>` tag whose key has a `link.<key>` template in `config.toml`
+
+When a task has more than one, `Ctrl-O` lists them in the order they appear:
+`j` / `k` and `Enter` (or `1`–`9`) open one, `Esc` cancels. Tokens that lead
+to the same URL are listed once.
 
 A template is a URL with `{}` where the tag's value goes. With
 
@@ -1515,9 +1519,9 @@ link.jira = "https://example.atlassian.net/browse/{}"
 `github:123` opens `https://github.com/webstonehq/tuxedo/issues/123` and
 `jira:OPS-7` opens the matching Jira ticket. Templates without `{}` are
 ignored. `#` prompts for an issue number and appends a `github:<n>` tag;
-pressing `Ctrl-O` on a `github:` tag before `link.github` is set flashes a
-reminder to add it. If the opener can't be started or reports an error, the
-status bar says so and tuxedo keeps running.
+pressing `Ctrl-O` on a task with a `github:` tag and no other link, before
+`link.github` is set, flashes a reminder to add it. If the opener can't be
+started or reports an error, the status bar says so and tuxedo keeps running.
 
 ### Blocked tasks
 

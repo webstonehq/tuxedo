@@ -562,6 +562,7 @@ fn dispatch_key(app: &mut App, key: KeyEvent) {
         | Mode::PickSavedFilter => handle_pick(app, key),
         Mode::PickTheme => handle_pick_theme(app, key),
         Mode::PickGrouping => handle_pick_grouping(app, key),
+        Mode::PickLink => handle_pick_link(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
         Mode::Share => handle_share(app, key),
         Mode::Welcome => handle_welcome(app, key),
@@ -1123,6 +1124,17 @@ fn handle_pick_grouping(app: &mut App, key: KeyEvent) {
         KeyCode::Char('k') | KeyCode::Up => app.pick_grouping_step(false),
         KeyCode::Enter => app.pick_grouping_accept(),
         KeyCode::Esc => app.pick_grouping_cancel(),
+        _ => {}
+    }
+}
+
+fn handle_pick_link(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => app.pick_link_step(true),
+        KeyCode::Char('k') | KeyCode::Up => app.pick_link_step(false),
+        KeyCode::Char(c @ '1'..='9') => app.pick_link_open(usize::from(c as u8 - b'1')),
+        KeyCode::Enter => app.pick_link_accept(),
+        KeyCode::Esc => app.pick_link_cancel(),
         _ => {}
     }
 }
@@ -2070,6 +2082,25 @@ mod tests {
         handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Normal);
         assert_eq!(app.cur_task().map(|t| t.raw.as_str()), Some("a github:17"));
+    }
+
+    #[test]
+    fn ctrl_o_on_several_links_picks_one_by_digit() {
+        let raw = "read https://a.example link:https://b.example\n";
+        let path = mktempcfg("links");
+        let _ = std::fs::write(&path, raw);
+        let mut app = App::new(path, raw.into(), "2026-05-07".into(), Config::default());
+        app.config_path = Some(mktempcfg("links-config"));
+        handle_key(&mut app, ctrl('o'));
+        assert_eq!(app.mode, Mode::PickLink);
+        handle_key(&mut app, key('3'));
+        assert_eq!(app.mode, Mode::PickLink, "no third link: stay open");
+        handle_key(&mut app, key('2'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://b.example")
+        );
     }
 
     fn type_keys(app: &mut App, keys: &str) {

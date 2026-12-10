@@ -356,6 +356,39 @@ fn grouping_picker() {
     snapshot_app("grouping_picker", &app);
 }
 
+/// A task carrying a templated tag, a `link:` tag and a bare URL long enough
+/// to be clipped: pins the row layout, the expansion column and the ellipsis.
+#[test]
+fn link_picker() {
+    let body = "Ship release github:245 jira:OPS-7 link:https://example.com/spec \
+                https://example.com/a/very/long/path/that/runs/well/past/the/dialog/edge/and/then/some/more/still\n\
+                Unrelated task\n";
+    let cfg = Config {
+        link_templates: vec![
+            (
+                "github".into(),
+                "https://github.com/webstonehq/tuxedo/issues/{}".into(),
+            ),
+            (
+                "jira".into(),
+                "https://example.atlassian.net/browse/{}".into(),
+            ),
+        ],
+        ..Config::default()
+    };
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        body.to_string(),
+        "2026-05-06".to_string(),
+        cfg,
+    );
+    app.config_path = Some(scratch_config_path());
+    app.prefs.density = Density::Compact;
+    app.open_link_for_current();
+    app.pick_link_step(true);
+    snapshot_app("link_picker", &app);
+}
+
 #[test]
 fn archive_view() {
     let mut app = make_app();

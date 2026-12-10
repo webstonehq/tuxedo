@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::io;
 use std::path::Path;
 
 use super::types::{Density, FilterOrder, FilterSection, GroupBy, Sort};
 use crate::app::WeekStart;
-use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT, StatusMarkers};
+use crate::config::{ArchiveAutocomplete, Config, DEFAULT_DATE_FORMAT, DirConfig, StatusMarkers};
 use crate::core::filter::Statuses;
 use crate::search::SearchMode;
 use crate::theme::{self, Theme};
@@ -55,9 +56,12 @@ pub struct Prefs {
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
     /// `Config::recurrence_builder`.
     pub recurrence_builder: bool,
-    /// `link.<key>` URL templates for `Ctrl-O`. Config-only (no in-app
-    /// toggle); see `Config::link_templates`.
+    /// Global `link.<key>` URL templates for `Ctrl-O`. Config-only (no
+    /// in-app toggle); see `Config::link_templates` and
+    /// [`Prefs::link_templates_for`], which applies `dirs`.
     pub link_templates: Vec<(String, String)>,
+    /// `[dir."<path>"]` overrides; see `Config::dirs`.
+    pub dirs: Vec<DirConfig>,
     /// Whether the TUI captures the mouse. Config-only (no in-app toggle);
     /// see `Config::mouse`.
     pub mouse: bool,
@@ -139,6 +143,7 @@ impl Prefs {
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
             link_templates: cfg.link_templates,
+            dirs: cfg.dirs,
             mouse: cfg.mouse.unwrap_or(true),
             priority_presets: if cfg.priorities.is_empty() {
                 DEFAULT_PRIORITIES.to_vec()
@@ -161,6 +166,13 @@ impl Prefs {
             },
             done_status,
         }
+    }
+
+    /// The `Ctrl-O` link templates for the todo file at `todo`: the global
+    /// ones with the matching `dirs` entries applied (see
+    /// [`crate::config::links_for`]).
+    pub fn link_templates_for(&self, todo: &Path) -> Cow<'_, [(String, String)]> {
+        crate::config::links_for(&self.link_templates, &self.dirs, todo)
     }
 
     /// Append a status the board doesn't know yet as its last configured

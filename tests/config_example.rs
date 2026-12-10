@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use tuxedo::app::{Density, FilterOrder, FilterSection, GroupBy, Sort, WeekStart};
-use tuxedo::config::{ArchiveAutocomplete, Config, StatusMarkers};
+use tuxedo::config::{ArchiveAutocomplete, Config, DirConfig, StatusMarkers};
 use tuxedo::hooks::HookConfig;
 use tuxedo::search::SearchMode;
 use tuxedo::theme::ColorMode;
@@ -56,6 +56,7 @@ fn defaults() -> Config {
         default_status: None,
         done_status: Some("done".into()),
         vdir: None,
+        dirs: Vec::new(),
         search_parent_dirs: Some(false),
     }
 }
@@ -81,9 +82,10 @@ fn example_config_commented_keys_parse_when_uncommented() {
         .lines()
         .map(|l| match l.strip_prefix("# ") {
             Some(rest)
-                if rest
-                    .split_once(" = ")
-                    .is_some_and(|(k, _)| !k.is_empty() && !k.contains(' ')) =>
+                if rest.starts_with('[')
+                    || rest
+                        .split_once(" = ")
+                        .is_some_and(|(k, _)| !k.is_empty() && !k.contains(' ')) =>
             {
                 rest
             }
@@ -120,6 +122,16 @@ fn example_config_commented_keys_parse_when_uncommented() {
             "github".into(),
             "https://github.com/webstonehq/tuxedo/issues/{}".into(),
         )],
+        dirs: vec![DirConfig {
+            path: "~/code/project_a".into(),
+            link_templates: vec![
+                (
+                    "github".into(),
+                    "https://github.com/org/project_a/issues/{}".into(),
+                ),
+                ("jira".into(), "https://jira.example.com/browse/{}".into()),
+            ],
+        }],
         ..defaults()
     };
     assert_eq!(cfg, expected);

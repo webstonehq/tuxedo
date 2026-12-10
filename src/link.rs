@@ -4,7 +4,8 @@
 //! - a bare `http://` / `https://` URL token,
 //! - a `link:<url>` tag,
 //! - a `<key>:<value>` tag whose key has a `link.<key> = <template>` entry in
-//!   `config.toml`; `{}` in the template is replaced by the value.
+//!   `config.toml`, or in the `[dir."<path>"]` table covering the todo file;
+//!   `{}` in the template is replaced by the value.
 
 /// Tag key the `#` prompt writes (`github:123`).
 pub const GITHUB_KEY: &str = "github";

@@ -1113,8 +1113,12 @@ all update the file. It is standard TOML, and tuxedo's writes update it in
 place: your comments, key order, and keys tuxedo doesn't know are kept. Unknown
 keys are ignored, so older binaries don't break on newer files. A config from
 an older tuxedo that isn't valid TOML (e.g. `theme = Muted Slate` without
-quotes) still loads, and is rewritten as TOML the next time tuxedo saves it. `vdir` sets the default directory for
-[`tuxedo sync-vdir`](#caldav-sync).
+quotes) still loads. tuxedo then rewrites it as TOML on load, quoting only the
+keys and values that need it, and keeps the original as `config.toml.bak`
+(`config.toml.bak.1`, … if that name is taken). A file that can't be converted
+without changing what it means (e.g. a repeated key) is left as is, and
+settings changed in the app aren't saved to it until you fix it. `vdir` sets
+the default directory for [`tuxedo sync-vdir`](#caldav-sync).
 
 [`docs/config.example.toml`](docs/config.example.toml) lists every key with
 its meaning and default — copy the lines you want to change. Which todo file to
@@ -1522,6 +1526,25 @@ ignored. `#` prompts for an issue number and appends a `github:<n>` tag;
 pressing `Ctrl-O` on a task with a `github:` tag and no other link, before
 `link.github` is set, flashes a reminder to add it. If the opener can't be
 started or reports an error, the status bar says so and tuxedo keeps running.
+
+Templates can differ per project. A `[dir."<path>"]` table applies to todo
+files in that directory or anywhere below it, and its `link.<key>` templates
+replace the global ones of the same key:
+
+```toml
+[dir."~/code/project_a"]
+link.github = "https://github.com/org/project_a/issues/{}"
+link.jira = "https://jira.example.com/browse/{}"
+```
+
+With this, `github:42` in `~/code/project_a/todo.txt` or
+`~/code/project_a/main/todo.txt` opens `project_a`'s issue 42, while todo files
+elsewhere keep the global `link.github`. The path is absolute or starts with
+`~`; on Windows, quote it as `'C:\code\project_a'` so the backslashes aren't
+read as escapes. Tables stack: when several match, each deeper one applies on
+top of the shallower ones, so a `[dir."~/code/project_a/main"]` table that
+only sets `link.github` keeps `project_a`'s `link.jira`. Like all tables,
+these go after the top-level keys.
 
 ### Blocked tasks
 

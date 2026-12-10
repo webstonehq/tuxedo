@@ -66,6 +66,14 @@ fn sibling_done(todo_path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("done.txt"))
 }
 
+/// `path` canonicalized, else made absolute, else as given, so two
+/// spellings of one file or directory compare equal where possible.
+pub fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Create `pb` (and any missing parent directories) if it doesn't exist, then
 /// return it. `create_new` avoids the TOCTOU window where a concurrently-created
 /// file would otherwise be truncated.

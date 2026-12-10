@@ -676,7 +676,8 @@ impl App {
         let Some(task) = self.cur_task() else {
             return;
         };
-        let mut links = link::all(&task.raw, &self.prefs.link_templates);
+        let templates = self.prefs.link_templates_for(&self.file_path);
+        let mut links = link::all(&task.raw, &templates);
         if links.len() > 1 {
             self.link_pick = links;
             self.link_pick_idx = 0;
@@ -1147,6 +1148,32 @@ mod tests {
         assert_eq!(
             app.take_pending_link().as_deref(),
             Some("https://github.com/webstonehq/tuxedo/issues/123")
+        );
+    }
+
+    #[test]
+    fn open_link_uses_the_dir_entry_covering_the_todo_file() {
+        let dir = |path: String, url: &str| crate::config::DirConfig {
+            path,
+            link_templates: vec![("github".into(), url.into())],
+        };
+        // Test todo files live directly in the temp dir.
+        let cfg = Config {
+            link_templates: vec![("github".into(), "https://g/global/{}".into())],
+            dirs: vec![
+                dir(
+                    std::env::temp_dir().to_string_lossy().into_owned(),
+                    "https://g/tmp/{}",
+                ),
+                dir("/nonexistent-tuxedo-dir".into(), "https://g/other/{}"),
+            ],
+            ..Config::default()
+        };
+        let mut app = build_app_with_config("fix crash github:123\n", cfg);
+        app.open_link_for_current();
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://g/tmp/123")
         );
     }
 

@@ -108,16 +108,10 @@ pub fn share_for(todo_path: &Path) -> Option<ShareInfo> {
 
 fn share_for_in(dir: &Path, todo_path: &Path) -> Option<ShareInfo> {
     let state = running_in(dir)?;
-    if canonical(&state.todo) != canonical(todo_path) {
+    if cli::canonical(&state.todo) != cli::canonical(todo_path) {
         return None;
     }
     state.share_info().ok()
-}
-
-fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path)
-        .or_else(|_| std::path::absolute(path))
-        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The live server recorded in `dir`'s pidfile. A pidfile whose port doesn't

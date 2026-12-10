@@ -122,7 +122,7 @@ pub fn run(event: HookEvent, script: &Path, context: &HookContext) -> HookReport
 /// [`run`] with an explicit timeout. stdin, stdout and stderr are all null, so
 /// the hook can never read the TUI's terminal, and a job it backgrounds
 /// (`cmd &`) holds no pipe tuxedo waits on: only the hook process itself is
-/// awaited. On timeout the hook process is killed.
+/// awaited. On timeout the hook's whole process group is killed.
 pub fn run_with_timeout(
     event: HookEvent,
     script: &Path,
@@ -149,16 +149,39 @@ pub fn run_with_timeout(
     }
 }
 
+/// Why a `before_mutation` hook stopped a mutation. [`Display`] prints just
+/// the reason: the hook's first non-empty stderr line, or a description of
+/// what went wrong.
+///
+/// [`Display`]: std::fmt::Display
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeforeHookError {
+    /// The hook ran and exited with a non-zero status: a deliberate veto.
+    Vetoed(String),
+    /// The hook could not be run to completion: not an absolute path,
+    /// stderr couldn't be captured, spawn or wait failed, it was killed by a
+    /// signal, or it timed out.
+    Failed(String),
+}
+
+impl std::fmt::Display for BeforeHookError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Vetoed(reason) | Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Run the `before_mutation` hook for a pending `event`, feeding `stdin` (the
-/// affected task lines) to it. `Ok(())` means proceed; `Err` carries a short
-/// reason for the veto: the hook's first non-empty stderr line, or a
-/// description of why it could not run. Waits at most [`HOOK_TIMEOUT`].
+/// affected task lines) to it. `Ok(())` means proceed; `Err` says whether the
+/// hook vetoed or failed to run, see [`BeforeHookError`]. Waits at most
+/// [`HOOK_TIMEOUT`].
 pub fn run_before(
     event: HookEvent,
     script: &Path,
     context: &HookContext,
     stdin: String,
-) -> Result<(), String> {
+) -> Result<(), BeforeHookError> {
     run_before_with_timeout(event, script, context, stdin, HOOK_TIMEOUT)
 }
 
@@ -172,66 +195,92 @@ pub fn run_before_with_timeout(
     context: &HookContext,
     stdin: String,
     timeout: Duration,
-) -> Result<(), String> {
+) -> Result<(), BeforeHookError> {
+    run_before_tracked(event, script, context, stdin, timeout).0
+}
+
+/// [`run_before_with_timeout`], also returning the stdin writer thread so
+/// tests can check it doesn't outlive a killed hook.
+fn run_before_tracked(
+    event: HookEvent,
+    script: &Path,
+    context: &HookContext,
+    stdin: String,
+    timeout: Duration,
+) -> (
+    Result<(), BeforeHookError>,
+    Option<std::thread::JoinHandle<()>>,
+) {
     use std::io::{Read, Seek, Write};
 
     if !script.is_absolute() {
-        return Err(format!("{} is not an absolute path", script.display()));
+        let reason = format!("{} is not an absolute path", script.display());
+        return (Err(BeforeHookError::Failed(reason)), None);
     }
-    let err_path = std::env::temp_dir().join(format!(
-        "tuxedo-hook-stderr-{}-{}",
-        std::process::id(),
-        STDERR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let mut err_file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&err_path)
-        .map_err(|e| format!("could not capture hook stderr: {e}"))?;
+    let capture_failed =
+        |e: std::io::Error| BeforeHookError::Failed(format!("could not capture hook stderr: {e}"));
+    let (err_path, mut err_file) =
+        match crate::editor::create_private_temp("tuxedo-hook-stderr-", "") {
+            Ok(created) => created,
+            Err(e) => return (Err(capture_failed(e)), None),
+        };
     // Unlink right away: the open handles keep the file alive.
     let _ = std::fs::remove_file(&err_path);
-    let child_err = err_file
-        .try_clone()
-        .map_err(|e| format!("could not capture hook stderr: {e}"))?;
-    let mut child = command(event, script, context)
+    let child_err = match err_file.try_clone() {
+        Ok(f) => f,
+        Err(e) => return (Err(capture_failed(e)), None),
+    };
+    let spawned = command(event, script, context)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::from(child_err))
-        .spawn()
-        .map_err(|_| format!("could not start {}", script.display()))?;
-    if let Some(mut pipe) = child.stdin.take() {
-        // A hook that exits without reading closes the pipe; the write error
-        // is expected and harmless.
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(_) => {
+            let reason = format!("could not start {}", script.display());
+            return (Err(BeforeHookError::Failed(reason)), None);
+        }
+    };
+    // A hook that exits without reading closes the pipe; the write error is
+    // expected and harmless. On timeout the hook's whole process group is
+    // killed, so no leftover reader keeps this thread blocked.
+    let writer = child.stdin.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let _ = pipe.write_all(stdin.as_bytes());
-        });
-    }
+        })
+    });
     let execution = wait_with_timeout(child, timeout);
     if execution == HookExecution::Succeeded {
-        return Ok(());
+        return (Ok(()), writer);
     }
     let mut captured = String::new();
     let _ = err_file.rewind();
     let _ = err_file.read_to_string(&mut captured);
-    if let Some(line) = captured.lines().map(str::trim).find(|l| !l.is_empty()) {
-        return Err(line.to_string());
-    }
-    let script = script.display();
-    Err(match execution {
-        HookExecution::Exited(code) => format!("{script} exited with status {code}"),
-        HookExecution::TimedOut(limit) => {
-            format!("{script} killed after {}s timeout", limit.as_secs_f32())
+    let reason = match captured.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => line.to_string(),
+        None => {
+            let script = script.display();
+            match execution {
+                HookExecution::Exited(code) => format!("{script} exited with status {code}"),
+                HookExecution::TimedOut(limit) => {
+                    format!("{script} killed after {}s timeout", limit.as_secs_f32())
+                }
+                HookExecution::Signaled => format!("{script} terminated by signal"),
+                _ => format!("could not wait for {script}"),
+            }
         }
-        HookExecution::Signaled => format!("{script} terminated by signal"),
-        _ => format!("could not wait for {script}"),
-    })
+    };
+    let err = match execution {
+        HookExecution::Exited(_) => BeforeHookError::Vetoed(reason),
+        _ => BeforeHookError::Failed(reason),
+    };
+    (Err(err), writer)
 }
 
-static STDERR_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 /// Shell-free command with the documented working directory and environment.
+/// On Unix the hook leads a new process group, so a timeout can kill
+/// everything it started (see [`kill_hook`]).
 fn command(event: HookEvent, script: &Path, context: &HookContext) -> Command {
     let mut cmd = Command::new(script);
     cmd.current_dir(&context.root)
@@ -239,6 +288,8 @@ fn command(event: HookEvent, script: &Path, context: &HookContext) -> Command {
         .env("TUXEDO_ROOT", &context.root)
         .env("TUXEDO_TODO_FILE", &context.todo_file)
         .env("TUXEDO_DONE_FILE", &context.done_file);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd
 }
 
@@ -261,13 +312,35 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> HookExecution {
         }
         let now = Instant::now();
         if now >= deadline {
-            let _ = child.kill();
+            kill_hook(&mut child);
             let _ = child.wait();
             return HookExecution::TimedOut(timeout);
         }
         std::thread::sleep(backoff.min(deadline - now));
         backoff = (backoff * 2).min(Duration::from_millis(50));
     }
+}
+
+/// Kill a timed-out hook. On Unix that's its whole process group (the hook
+/// is the group leader, see [`command`]): a `#!/bin/sh` hook's children would
+/// otherwise outlive it and keep its stdin pipe open.
+fn kill_hook(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        // The child isn't reaped yet, so its pid (= its group id) can't have
+        // been reused.
+        if let Ok(pgid) = i32::try_from(child.id())
+            // SAFETY: kill(2) takes plain integers and touches no memory.
+            && unsafe { kill(-pgid, SIGKILL) } == 0
+        {
+            return;
+        }
+    }
+    let _ = child.kill();
 }
 
 /// Fresh, canonicalized (`/var` → `/private/var` on macOS) temp directory so
@@ -438,7 +511,10 @@ mod tests {
             &context_for(&dir),
             String::new(),
         );
-        assert_eq!(result, Err("locked task".to_string()));
+        assert_eq!(
+            result,
+            Err(BeforeHookError::Vetoed("locked task".to_string()))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -455,11 +531,9 @@ mod tests {
             String::new(),
             limit,
         );
-        assert!(
-            result
-                .expect_err("vetoed")
-                .contains("killed after 0.2s timeout")
-        );
+        let err = result.expect_err("vetoed");
+        assert!(matches!(err, BeforeHookError::Failed(_)), "{err:?}");
+        assert!(err.to_string().contains("killed after 0.2s timeout"));
         let missing = dir.join("missing");
         let result = run_before(
             HookEvent::Create,
@@ -467,7 +541,89 @@ mod tests {
             &context_for(&dir),
             String::new(),
         );
-        assert!(result.expect_err("vetoed").contains("could not start"));
+        let err = result.expect_err("vetoed");
+        assert!(matches!(err, BeforeHookError::Failed(_)), "{err:?}");
+        assert!(err.to_string().contains("could not start"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_before_hook_fails_without_vetoing() {
+        let context = HookContext {
+            root: PathBuf::from("/tmp"),
+            todo_file: PathBuf::from("/tmp/todo.txt"),
+            done_file: PathBuf::from("/tmp/done.txt"),
+        };
+        let err = run_before(
+            HookEvent::Create,
+            Path::new("hooks/x"),
+            &context,
+            String::new(),
+        )
+        .expect_err("refused");
+        assert_eq!(
+            err,
+            BeforeHookError::Failed("hooks/x is not an absolute path".into())
+        );
+        assert_eq!(err.to_string(), "hooks/x is not an absolute path");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_before_hook_takes_its_children_and_frees_the_stdin_writer() {
+        let dir = test_dir("before-grandchild");
+        // `sleep` is a child of the shell that inherits the stdin pipe and
+        // never reads it; `; :` keeps the shell from exec'ing it.
+        let script = write_test_script(&dir, "sleep 30; :");
+        // Far beyond a pipe buffer, so the writer blocks until no reader
+        // is left.
+        let payload = "x".repeat(1 << 20);
+        let (result, writer) = run_before_tracked(
+            HookEvent::Create,
+            &script,
+            &context_for(&dir),
+            payload,
+            Duration::from_millis(200),
+        );
+        assert!(
+            matches!(result, Err(BeforeHookError::Failed(_))),
+            "{result:?}"
+        );
+        let writer = writer.expect("stdin writer");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = writer.join();
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "stdin writer still blocked: the hook's child survived the timeout"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_hook_takes_its_background_jobs() {
+        let dir = test_dir("timeout-group");
+        let script = write_test_script(&dir, "sleep 30 &\necho $! > pid\nwait");
+        let limit = Duration::from_millis(300);
+        let report = run_with_timeout(HookEvent::Update, &script, &context_for(&dir), limit);
+        assert_eq!(report.execution, HookExecution::TimedOut(limit));
+        let pid = std::fs::read_to_string(dir.join("pid")).expect("pid written");
+        let pid = pid.trim();
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "background job {pid} outlived the killed hook");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

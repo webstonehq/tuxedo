@@ -540,9 +540,11 @@ fn migrate_line(line: &str) -> Option<String> {
     };
     let text = unquote(v);
     let value = match v.parse::<Value>() {
-        // A non-string TOML value stays as written, even where the legacy
-        // reader saw something else; `migrate_legacy` then refuses.
-        Ok(parsed) if !parsed.is_str() || toml_text(&parsed).as_deref() == Some(&*text) => {
+        // A TOML array stays as written, even where the legacy reader saw
+        // something else; `migrate_legacy` then refuses. Any other value
+        // stays only when TOML reads it as the same text (`+2026` reads as
+        // 2026 and `2026-05-12` as a date, so those get quoted).
+        Ok(parsed) if parsed.is_array() || toml_text(&parsed).as_deref() == Some(&*text) => {
             v.to_string()
         }
         _ => quote(&text),
@@ -879,7 +881,7 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
 /// spacing and trailing comment.
 fn set(table: &mut dyn TableLike, key: &str, new: Option<Value>) {
     let Some(mut new) = new else {
-        table.remove(key);
+        remove(table, key);
         return;
     };
     if let Some(Item::Value(old)) = table.get_mut(key) {
@@ -890,6 +892,34 @@ fn set(table: &mut dyn TableLike, key: &str, new: Option<Value>) {
         return;
     }
     table.insert(key, Item::Value(new));
+}
+
+/// Remove `key`, handing the comments above it to the value that follows
+/// in the same table so removing e.g. `hide_keys = ""` keeps its comment.
+fn remove(table: &mut dyn TableLike, key: &str) {
+    let Some(prefix) = table
+        .get_key_value(key)
+        .and_then(|(k, _)| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .filter(|p| p.contains('#'))
+        .map(str::to_string)
+    else {
+        table.remove(key);
+        return;
+    };
+    let next = table
+        .iter()
+        .skip_while(|(k, _)| *k != key)
+        .nth(1)
+        .filter(|(_, item)| item.is_value())
+        .map(|(k, _)| k.to_string());
+    table.remove(key);
+    if let Some(mut next) = next.as_deref().and_then(|n| table.key_mut(n)) {
+        let decor = next.leaf_decor_mut();
+        let rest = decor.prefix().and_then(|p| p.as_str()).unwrap_or("");
+        let merged = format!("{prefix}{rest}");
+        decor.set_prefix(merged);
+    }
 }
 
 /// [`set`] `name.key`, creating the `name` section when needed and
@@ -934,12 +964,25 @@ fn section<'a>(root: &'a mut Table, name: &str) -> &'a mut dyn TableLike {
         .expect("ensured above")
 }
 
+/// Remove section `name` once it holds no keys, unless it is a `[name]`
+/// header table decorated with comments (as the example config ships its
+/// commented-out sections): dropping it would drop those comments too.
 fn drop_if_empty(root: &mut Table, name: &str) {
-    if root
-        .get(name)
-        .and_then(Item::as_table_like)
-        .is_some_and(|t| t.is_empty())
-    {
+    let drop = match root.get(name) {
+        Some(Item::Table(t)) => {
+            t.is_empty()
+                && (t.is_implicit()
+                    || t.is_dotted()
+                    || !t
+                        .decor()
+                        .prefix()
+                        .and_then(|p| p.as_str())
+                        .is_some_and(|p| p.contains('#')))
+        }
+        Some(item) => item.as_table_like().is_some_and(|t| t.is_empty()),
+        None => false,
+    };
+    if drop {
         root.remove(name);
     }
 }
@@ -1075,6 +1118,56 @@ fn parse_bool(s: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_into_example_config_keeps_every_comment() {
+        let example = include_str!("../docs/config.example.toml");
+        let dir = std::env::temp_dir().join(format!(
+            "tuxedo-example-save-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp config");
+        let path = dir.join("config.toml");
+        fs::write(&path, example).expect("temp config");
+        let mut c = Config::load_from(&path);
+        c.relative_dates = Some(true);
+        c.save_to(&path).expect("temp config");
+        let saved = fs::read_to_string(&path).expect("temp config");
+        let _ = fs::remove_dir_all(&dir);
+        for line in example.lines().filter(|l| l.trim_start().starts_with('#')) {
+            assert!(saved.lines().any(|s| s == line), "lost {line:?}");
+        }
+        for header in ["[hook]", "[filter]", "[link]"] {
+            assert!(saved.lines().any(|s| s == header), "lost {header}");
+        }
+    }
+
+    #[test]
+    fn legacy_values_toml_reads_differently_get_quoted() {
+        assert_eq!(
+            migrate_line("filter.y = +2026").as_deref(),
+            Some("filter.y = \"+2026\"")
+        );
+        assert_eq!(
+            migrate_line("filter.d = 2026-05-12").as_deref(),
+            Some("filter.d = \"2026-05-12\"")
+        );
+        assert_eq!(migrate_line("x = 1.5").as_deref(), Some("x = \"1.5\""));
+        assert_eq!(migrate_line("share_port = 18080"), None);
+        assert_eq!(migrate_line("color_mode = 256"), None);
+        assert_eq!(migrate_line("search_parent_dirs = true"), None);
+        let s = "filter.y = +2026\nfilter.d = 2026-05-12\nshare_port = 18080\n";
+        let (_, c) = migrate_legacy(s, &parse_legacy(s)).expect("migrates");
+        assert_eq!(
+            c.filters,
+            vec![
+                ("y".to_string(), "+2026".to_string()),
+                ("d".to_string(), "2026-05-12".to_string())
+            ]
+        );
+    }
 
     #[test]
     fn mouse_key_parses_and_defaults_to_capture_on() {

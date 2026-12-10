@@ -2,10 +2,19 @@
 //!
 //! A task's links are these tokens, in token order:
 //! - a bare `http://` / `https://` URL token,
-//! - a `link:<url>` tag,
+//! - a `link:<url>` tag whose value is an `http://`, `https://` or `mailto:`
+//!   URL,
 //! - a `<key>:<value>` tag whose key has a `link.<key> = <template>` entry in
 //!   `config.toml`, or in the `[dir."<path>"]` table covering the todo file;
-//!   `{}` in the template is replaced by the value.
+//!   `{}` in the template is replaced by the percent-encoded value.
+//!
+//! Task text is untrusted (it may come from a synced or shared file) and the
+//! result goes to the system opener, which launches apps and runs scripts
+//! for paths and `file:` URLs. So a `link:` value must be a web or mail URL,
+//! a templated value can't change the template's scheme, host or path
+//! structure, and nothing starting with `-` (an opener option) or carrying
+//! control characters is ever opened. Refused tokens are reported by
+//! [`refusal`].
 
 /// Tag key the `#` prompt writes (`github:123`).
 pub const GITHUB_KEY: &str = "github";
@@ -17,10 +26,29 @@ pub fn is_url(token: &str) -> bool {
     token.starts_with("http://") || token.starts_with("https://")
 }
 
-/// Substitute `value` for every `{}` in `template`.
+/// Substitute `value`, percent-encoded, for every `{}` in `template`. The
+/// template comes from the user's config; the value from task text, so every
+/// byte outside the URL-unreserved set (`A-Z a-z 0-9 - . _ ~`) is encoded:
+/// a value can't add a `/`, `?`, `#`, `@` or `:` to the URL.
 pub fn expand(template: &str, value: &str) -> String {
-    template.replace(PLACEHOLDER, value)
+    template.replace(PLACEHOLDER, &percent_encode(value))
 }
+
+fn percent_encode(value: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// Schemes a `link:` tag may open.
+const LINK_SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
 
 /// One openable link on a task line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +65,7 @@ pub struct Link {
 pub fn all(raw: &str, templates: &[(String, String)]) -> Vec<Link> {
     let mut links: Vec<Link> = Vec::new();
     for token in raw.split_whitespace() {
-        let Some(url) = resolve(token, templates) else {
+        let Some(Ok(url)) = resolve(token, templates) else {
             continue;
         };
         if links.iter().all(|l| l.url != url) {
@@ -50,22 +78,54 @@ pub fn all(raw: &str, templates: &[(String, String)]) -> Vec<Link> {
     links
 }
 
-/// The URL `token` opens, or `None` when it isn't a link.
-fn resolve(token: &str, templates: &[(String, String)]) -> Option<String> {
-    if is_url(token) {
-        return Some(token.to_string());
+/// Why the first link-like token on `raw` that [`all`] skipped was refused,
+/// ready to flash; `None` when nothing was refused.
+pub fn refusal(raw: &str, templates: &[(String, String)]) -> Option<String> {
+    raw.split_whitespace()
+        .find_map(|token| resolve(token, templates)?.err())
+}
+
+/// The URL `token` opens: `None` when it isn't a link, `Err` with a
+/// flashable reason when it is one tuxedo refuses to open.
+fn resolve(token: &str, templates: &[(String, String)]) -> Option<Result<String, String>> {
+    let url = if is_url(token) {
+        token.to_string()
+    } else {
+        let (key, value) = token.split_once(':')?;
+        if value.is_empty() {
+            return None;
+        }
+        if key == "link" {
+            let allowed = LINK_SCHEMES.iter().any(|scheme| {
+                value
+                    .get(..scheme.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+            });
+            if !allowed {
+                return Some(Err(format!(
+                    "refusing {}: link: only opens http://, https:// and mailto: URLs",
+                    token.escape_debug()
+                )));
+            }
+            value.to_string()
+        } else {
+            let (_, template) = templates.iter().find(|(k, _)| k == key)?;
+            expand(template, value)
+        }
+    };
+    if url.starts_with('-') {
+        return Some(Err(format!(
+            "refusing {}: a link can't start with '-'",
+            token.escape_debug()
+        )));
     }
-    let (key, value) = token.split_once(':')?;
-    if value.is_empty() {
-        return None;
+    if url.chars().any(char::is_control) {
+        return Some(Err(format!(
+            "refusing {}: control characters in link",
+            token.escape_debug()
+        )));
     }
-    if key == "link" {
-        return Some(value.to_string());
-    }
-    templates
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, template)| expand(template, value))
+    Some(Ok(url))
 }
 
 /// True when `raw` carries a non-empty `<key>:<value>` tag. Used to hint at
@@ -190,5 +250,62 @@ mod tests {
         for bad in ["", "   ", "#", "##1", "1 2", "12a", "-1", "#abc"] {
             assert_eq!(issue_number(bad), None, "{bad:?} must be rejected");
         }
+    }
+
+    #[test]
+    fn template_value_is_percent_encoded() {
+        assert_eq!(
+            expand("https://h/browse/{}", "a/b?c#d@e:f%g"),
+            "https://h/browse/a%2Fb%3Fc%23d%40e%3Af%25g"
+        );
+        assert_eq!(expand("https://h/{}", "é"), "https://h/%C3%A9");
+        // `@evil.example` can't move the host either.
+        let t = vec![("j".to_string(), "https://jira{}/x".to_string())];
+        assert_eq!(
+            urls("x j:@evil.example", &t),
+            ["https://jira%40evil.example/x"]
+        );
+    }
+
+    #[test]
+    fn link_tag_accepts_web_and_mail_urls_only() {
+        assert_eq!(
+            urls("x link:HTTPS://a.example link:mailto:me@a.example", &[]),
+            ["HTTPS://a.example", "mailto:me@a.example"]
+        );
+        for bad in [
+            "link:/Applications/Calculator.app",
+            "link:file:///tmp/run.command",
+            "link:C:\\evil.exe",
+            "link:javascript:alert(1)",
+            "link:ftp://a.example",
+        ] {
+            assert!(all(bad, &[]).is_empty(), "{bad} must not open");
+            let msg = refusal(bad, &[]).expect("refused");
+            assert!(msg.contains("only opens http://"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn option_like_and_control_char_links_are_refused() {
+        let t = vec![("k".to_string(), "{}".to_string())];
+        assert!(all("x k:-psn", &t).is_empty());
+        assert!(refusal("x k:-psn", &t).expect("refused").contains("'-'"));
+        let raw = "x https://a.example/\u{7}b";
+        assert!(all(raw, &[]).is_empty());
+        assert!(refusal(raw, &[]).expect("refused").contains("control"));
+    }
+
+    #[test]
+    fn refusal_is_none_for_openable_and_non_link_tokens() {
+        assert_eq!(
+            refusal("x https://a.example due:2026-01-01 github:5", &[]),
+            None
+        );
+        // A refused token doesn't hide the valid links next to it.
+        assert_eq!(
+            urls("link:/bin/sh https://a.example", &[]),
+            ["https://a.example"]
+        );
     }
 }

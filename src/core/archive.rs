@@ -287,13 +287,18 @@ impl Store {
             .map(|(_, t)| t.clone())
             .collect();
         let archive_body = todo::serialize(&new_archive);
-        if let Err(e) = todo::write_atomic(&self.archive.path, &archive_body) {
-            return ArchiveDeleteOutcome::Error(StoreError::ArchiveIo(e));
+        let written = self.with_write_lock(|store| {
+            todo::write_atomic(&store.archive.path, &archive_body)
+                .map_err(StoreError::ArchiveIo)?;
+            store.archive.tasks = new_archive;
+            store.archive.last_disk = archive_body;
+            store.post_commit(crate::hooks::HookEvent::Delete);
+            Ok(())
+        });
+        match written {
+            Ok(()) => ArchiveDeleteOutcome::Deleted,
+            Err(e) => ArchiveDeleteOutcome::Error(e),
         }
-        self.archive.tasks = new_archive;
-        self.archive.last_disk = archive_body;
-        self.post_commit(crate::hooks::HookEvent::Delete);
-        ArchiveDeleteOutcome::Deleted
     }
 
     pub(crate) fn persist(&mut self) -> Result<(), StoreError> {

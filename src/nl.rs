@@ -840,66 +840,69 @@ fn match_date_at(
     }
 
     // "D[ord] (of)? MONTH(, YYYY)?"
-    if let Some(day) = parse_day_ordinal(w) {
-        let mut j = i + 1;
-        if j < words.len() && scratch.word_lc(words[j]) == "of" {
-            j += 1;
-        }
-        if j < words.len()
-            && let Some(month) = parse_month(scratch.word_lc(words[j]))
-        {
-            let (year, year_extra) = match try_parse_year(scratch, words, j + 1) {
-                Some(y) => (y, 1),
-                None => (today.year(), 0),
-            };
-            let consumed = j - i + 1 + year_extra;
-            if let Some(d) = NaiveDate::from_ymd_opt(year, month, day) {
-                let rolled = if year_extra == 0 && d < today {
-                    NaiveDate::from_ymd_opt(year + 1, month, day).unwrap_or(d)
-                } else {
-                    d
-                };
-                return Some((rolled, consumed));
-            }
-        }
+    if let Some(found) = match_day_of_month_name(scratch, words, i, today) {
+        return Some(found);
     }
 
-    // "the (Nth|first|...) (of (the|next) month)?"
     if w == "the"
         && i + 1 < words.len()
         && let Some(day) = parse_day_ordinal(scratch.word_lc(words[i + 1]))
     {
+        // "the 15th of June": the named month wins over the bare ordinal.
+        if let Some((d, count)) = match_day_of_month_name(scratch, words, i + 1, today) {
+            return Some((d, 1 + count));
+        }
+        // "the (Nth|first|...) (of (the|next) month)?". A bare cardinal
+        // needs the month tail: "the 15 of the month" is a date, "the 2
+        // drafts" is not.
         let (date, consumed) = resolve_ordinal_month_phrase(scratch, words, i + 2, today, day);
-        return Some((date, 2 + consumed));
+        let cardinal = scratch.word_lc(words[i + 1]).parse::<u32>().is_ok();
+        if consumed > 0 || !cardinal {
+            return Some((date, 2 + consumed));
+        }
     }
 
-    // "(first|1st) of (the|next) month"
-    if (w == "first" || w == "1st") && i + 3 < words.len() {
-        let w1 = scratch.word_lc(words[i + 1]);
-        let w2 = scratch.word_lc(words[i + 2]);
-        let w3 = scratch.word_lc(words[i + 3]);
-        if w1 == "of" && (w2 == "the" || w2 == "next") && w3 == "month" {
-            let next_month = w2 == "next";
-            let target = if next_month {
-                today.checked_add_months(Months::new(1))?
-            } else {
-                today
-            };
-            if let Some(d) = NaiveDate::from_ymd_opt(target.year(), target.month(), 1) {
-                let rolled = if !next_month && d < today {
-                    today
-                        .checked_add_months(Months::new(1))
-                        .and_then(|n| NaiveDate::from_ymd_opt(n.year(), n.month(), 1))
-                        .unwrap_or(d)
-                } else {
-                    d
-                };
-                return Some((rolled, 4));
-            }
+    // "D[ord] of (the|next) month", as in "first of next month" or "15th of
+    // the month": the phrase detection triggers on, without a leading "the".
+    if let Some(day) = parse_day_ordinal(w) {
+        let (date, consumed) = resolve_ordinal_month_phrase(scratch, words, i + 1, today, day);
+        if consumed > 0 {
+            return Some((date, 1 + consumed));
         }
     }
 
     None
+}
+
+/// "D[ord] (of)? MONTH(, YYYY)?" starting at `words[i]`, as in "15th of
+/// June" or "3 May 2027". Without a year, a date already past this year
+/// rolls to next year.
+fn match_day_of_month_name(
+    scratch: &Scratch,
+    words: &[(usize, usize)],
+    i: usize,
+    today: NaiveDate,
+) -> Option<(NaiveDate, usize)> {
+    let day = parse_day_ordinal(scratch.word_lc(words[i]))?;
+    let mut j = i + 1;
+    if j < words.len() && scratch.word_lc(words[j]) == "of" {
+        j += 1;
+    }
+    if j >= words.len() {
+        return None;
+    }
+    let month = parse_month(scratch.word_lc(words[j]))?;
+    let (year, year_extra) = match try_parse_year(scratch, words, j + 1) {
+        Some(y) => (y, 1),
+        None => (today.year(), 0),
+    };
+    let d = NaiveDate::from_ymd_opt(year, month, day)?;
+    let rolled = if year_extra == 0 && d < today {
+        NaiveDate::from_ymd_opt(year + 1, month, day).unwrap_or(d)
+    } else {
+        d
+    };
+    Some((rolled, j - i + 1 + year_extra))
 }
 
 /// Recurse into the date matcher at `i`, skipping over any consumed words.
@@ -1233,6 +1236,52 @@ mod tests {
         ] {
             assert!(!looks_like_natural_language(input), "{input}");
         }
+    }
+
+    #[test]
+    fn day_of_month_parses_what_detection_fires_on() {
+        let today = d("2026-05-11");
+        let cases = [
+            // A bare cardinal after "the" is not a date by itself.
+            (
+                "Review the 2 drafts, 10th of the month deadline",
+                "Review the 2 drafts, deadline due:2026-06-10",
+            ),
+            ("Rent 15th of the month", "Rent due:2026-05-15"),
+            ("Rent 5 of next month", "Rent due:2026-06-05"),
+            ("Rent the 15 of the month", "Rent due:2026-05-15"),
+        ];
+        for (input, want) in cases {
+            assert!(looks_like_natural_language(input), "{input}");
+            let parsed = try_parse(input, today).unwrap();
+            assert_eq!(format_as_todo_txt(&parsed), want, "{input}");
+        }
+        // "the <cardinal>" with no month tail stays text.
+        let parsed = try_parse("Read the 2 drafts tomorrow", today).unwrap();
+        assert_eq!(
+            format_as_todo_txt(&parsed),
+            "Read the 2 drafts due:2026-05-12"
+        );
+    }
+
+    #[test]
+    fn the_ordinal_of_a_named_month_uses_that_month() {
+        let today = d("2026-05-11");
+        for input in [
+            "Party the 15th of June",
+            "Party on the 15th of June",
+            "Party by the 15th of June",
+            "Party the 15th June",
+        ] {
+            let parsed = try_parse(input, today).unwrap();
+            assert_eq!(
+                format_as_todo_txt(&parsed),
+                "Party due:2026-06-15",
+                "{input}"
+            );
+        }
+        let parsed = try_parse("Party the 15th of June 2027", today).unwrap();
+        assert_eq!(format_as_todo_txt(&parsed), "Party due:2027-06-15");
     }
 
     #[test]

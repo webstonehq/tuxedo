@@ -210,7 +210,9 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
 /// grapheme, so wide CJK/emoji count as two cells and are never split; a wide
 /// grapheme that doesn't fit is dropped whole. Lines that fit (and a zero
 /// width) come back untouched. Hidden `key:value` tokens are already absent
-/// from the spans, so they never count against the budget.
+/// from the spans, so they never count against the budget. A cut URL loses
+/// its underline (and so does the ellipsis copying its style): the OSC 8
+/// overlay links underlined URL text, and a clipped URL is no valid target.
 pub fn ellipsize(mut line: Line<'_>, width: u16) -> Line<'_> {
     let width = usize::from(width);
     let cells = |s: &str| s.graphemes(true).map(UnicodeWidthStr::width).sum::<usize>();
@@ -227,6 +229,9 @@ pub fn ellipsize(mut line: Line<'_>, width: u16) -> Line<'_> {
         if used + w <= budget {
             used += w;
             continue;
+        }
+        if link::is_url(&span.content) {
+            span.style = span.style.remove_modifier(Modifier::UNDERLINED);
         }
         ellipsis_style = span.style;
         let mut end = 0;
@@ -750,9 +755,9 @@ mod tests {
 
     #[test]
     fn url_token_is_underlined_and_accented() {
-        // The underline modifier is the sentinel `ui::hyperlinks::linkify`
-        // looks for. If this test fails, OSC 8 hyperlinks silently stop being
-        // emitted — break it intentionally only when changing the marker.
+        // `ui::hyperlinks::collect` links underlined URL text. If this test
+        // fails, OSC 8 hyperlinks silently stop being emitted — break it
+        // intentionally only when changing the marker.
         let task = parse_line("See https://example.com for details").unwrap();
         let opts = RowOpts {
             idx_label: 0,
@@ -1382,5 +1387,36 @@ mod ellipsize_tests {
             due,
             due_token_style(false, "2026-05-07", "2026-05-06", "", &MUTED)
         );
+    }
+
+    #[test]
+    fn cut_url_is_not_left_as_a_hyperlink() {
+        let task = parse_line("read https://example.com/some/path").unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            ..RowOpts::default()
+        };
+        let line = build_line(&task, opts, &MUTED);
+        let full = text(&line);
+        let before = &full[..full.find("/some").unwrap()];
+        let width = u16::try_from(before.width() + 1).unwrap();
+        let cut = ellipsize(line, width);
+        assert!(
+            text(&cut).ends_with("https://example.com…"),
+            "{}",
+            text(&cut)
+        );
+        let area = ratatui::layout::Rect::new(0, 0, width, 1);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        buf.set_line(0, 0, &cut, width);
+        // The visible prefix keeps the URL color but no underline, so the
+        // OSC 8 overlay never links the clipped `https://example.com…`.
+        assert!(crate::ui::hyperlinks::collect(&buf).is_empty());
+        let url = cut
+            .spans
+            .iter()
+            .find(|s| s.content.starts_with("https"))
+            .unwrap();
+        assert_eq!(url.style.fg, Some(MUTED.accent.color));
     }
 }

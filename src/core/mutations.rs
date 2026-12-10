@@ -885,15 +885,18 @@ fn set_done_status(task: &mut todo::Task, done_status: Option<&str>) {
 }
 
 /// Identity of a recurring task for duplicate-spawn detection: the body with
-/// the `due:`, `t:` and `status:` tokens removed and whitespace normalized.
-/// Two occurrences of the same recurrence share this identity regardless of
-/// their due and threshold dates or the board column the live one sits in
-/// (successors are spawned without `status:`).
+/// the `due:`, `t:`, `status:` and `updated:` tokens removed and whitespace
+/// normalized. Two occurrences of the same recurrence share this identity
+/// regardless of their due and threshold dates, the board column the live
+/// one sits in, or when it was last rewritten (successors are spawned
+/// without `status:` and `updated:`).
 fn recurrence_identity(raw: &str) -> String {
     todo::body_after_priority(raw)
         .split_whitespace()
         .filter(|tok| {
-            !tok.starts_with("due:") && !tok.starts_with("t:") && !tok.starts_with("status:")
+            !["due:", "t:", "status:", "updated:"]
+                .iter()
+                .any(|key| tok.starts_with(key))
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -1840,6 +1843,28 @@ mod tests {
         store.toggle_complete(0);
         assert!(store.tasks()[0].raw.ends_with("updated:2026-05-06 rec:1w"));
         assert!(!store.tasks()[1].raw.contains("updated:"));
+    }
+
+    #[test]
+    fn track_updated_stamp_on_successor_does_not_allow_a_second_spawn() {
+        let mut store = tracking_store("water plants due:2026-05-06 rec:1d\n");
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::CompletedSpawned { .. }
+        ));
+        // Moving the successor to a board column stamps it `updated:`.
+        assert!(matches!(
+            store.set_status_at(1, Some("doing")),
+            EditOutcome::Saved { abs: 1 }
+        ));
+        assert!(store.tasks()[1].raw.contains("updated:2026-05-06"));
+        store.toggle_complete(0);
+        assert!(!store.tasks()[0].done);
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::Completed { .. }
+        ));
+        assert_eq!(store.tasks().len(), 2);
     }
 
     #[test]

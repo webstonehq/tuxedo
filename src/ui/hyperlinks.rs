@@ -10,18 +10,23 @@
 //! Instead we keep every cell's symbol byte-identical to a normal render —
 //! URL tokens just carry [`Modifier::UNDERLINED`] (plus their accent fg) — and
 //! after `Terminal::draw` finishes we walk the rendered buffer, find each
-//! contiguous run of underlined cells, and write the OSC 8 wrapper directly to
-//! the backend. The URL text gets re-printed inside the wrapper so the
-//! terminal tags each cell with the link without us having to fight the diff.
-//! Terminals that don't understand OSC 8 ignore the sequences entirely and
-//! the underline stays as the visible affordance.
+//! underlined whitespace-free token that is a URL ([`link::is_url`]), and
+//! write the OSC 8 wrapper directly to the backend. Underline alone is not
+//! the marker: themes may underline any element (`project = "#hex underline"`),
+//! and those runs must stay plain text. The URL text gets re-printed inside
+//! the wrapper so the terminal tags each cell with the link without us having
+//! to fight the diff. Terminals that don't understand OSC 8 ignore the
+//! sequences entirely and the underline stays as the visible affordance.
 
 use std::io::{self, Write};
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
+use unicode_width::UnicodeWidthStr;
 
-/// One run of underlined cells, captured for re-emission with OSC 8.
+use crate::link;
+
+/// One underlined URL token, captured for re-emission with OSC 8.
 #[derive(Debug, Clone)]
 pub struct UrlRun {
     pub x: u16,
@@ -32,51 +37,45 @@ pub struct UrlRun {
     pub modifier: Modifier,
 }
 
-/// Scan `buf` for horizontal runs of cells carrying [`Modifier::UNDERLINED`].
-/// The visible text of each run is used as its link target — URL tokens are
-/// the only thing that carries the underline modifier in this codebase, so the
-/// run text *is* the URL. Style comes from the run's first cell; spans of one
-/// URL token share a single style by construction.
+/// Scan `buf` for horizontal runs of non-blank cells carrying
+/// [`Modifier::UNDERLINED`] and keep those whose text is a URL; the text is
+/// the link target. A run ends at the first blank or non-underlined cell, so
+/// a theme that underlines a whole row still yields only its URL tokens.
+/// Cells hidden behind a wide grapheme are skipped, so a run's text is
+/// exactly as wide as the cells it covers. Style comes from the run's first
+/// cell; the cells of one URL token share a single style by construction.
 pub fn collect(buf: &Buffer) -> Vec<UrlRun> {
     let area = buf.area;
     let mut runs = Vec::new();
+    let mut finish = |run: Option<UrlRun>| {
+        if let Some(run) = run.filter(|r| link::is_url(&r.text)) {
+            runs.push(run);
+        }
+    };
     for y in area.top()..area.bottom() {
+        let mut run: Option<UrlRun> = None;
         let mut x = area.left();
         while x < area.right() {
-            let underlined = buf
-                .cell((x, y))
-                .is_some_and(|c| c.modifier.contains(Modifier::UNDERLINED));
-            if !underlined {
-                x += 1;
-                continue;
+            let cell = &buf[(x, y)];
+            let symbol = cell.symbol();
+            if cell.modifier.contains(Modifier::UNDERLINED) && !symbol.trim().is_empty() {
+                run.get_or_insert_with(|| UrlRun {
+                    x,
+                    y,
+                    text: String::new(),
+                    fg: cell.fg,
+                    bg: cell.bg,
+                    modifier: cell.modifier,
+                })
+                .text
+                .push_str(symbol);
+            } else {
+                finish(run.take());
             }
-            let start = x;
-            // Style fields come from the run head — adjacent underlined cells
-            // belong to the same span, so they share fg/bg/modifier.
-            let (fg, bg, modifier) = buf
-                .cell((start, y))
-                .map(|c| (c.fg, c.bg, c.modifier))
-                .unwrap_or((Color::Reset, Color::Reset, Modifier::empty()));
-            let mut text = String::new();
-            while x < area.right()
-                && buf
-                    .cell((x, y))
-                    .is_some_and(|c| c.modifier.contains(Modifier::UNDERLINED))
-            {
-                if let Some(c) = buf.cell((x, y)) {
-                    text.push_str(c.symbol());
-                }
-                x += 1;
-            }
-            runs.push(UrlRun {
-                x: start,
-                y,
-                text,
-                fg,
-                bg,
-                modifier,
-            });
+            let w = u16::try_from(symbol.width()).unwrap_or(u16::MAX).max(1);
+            x = x.saturating_add(w);
         }
+        finish(run);
     }
     runs
 }
@@ -228,6 +227,48 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].text, "http://x");
         assert_eq!(runs[1].text, "http://y");
+    }
+
+    #[test]
+    fn underlined_non_url_text_is_not_a_link() {
+        // A theme like `project = "#88c0d0 underline"` underlines `+project`;
+        // that must not become an OSC 8 link whose target is `+project`.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        let underlined = Style::default().add_modifier(Modifier::UNDERLINED);
+        paint(&mut buf, 0, 0, "+project", underlined);
+        paint(&mut buf, 9, 0, "@home", underlined);
+        assert!(collect(&buf).is_empty());
+    }
+
+    #[test]
+    fn fully_underlined_row_links_only_its_url_token() {
+        // `fg = "… underline"` underlines the whole row, spaces included.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        paint(&mut buf, 0, 0, "read https://a.io +x", Style::default());
+        buf.set_style(
+            Rect::new(0, 0, 40, 1),
+            Style::default().add_modifier(Modifier::UNDERLINED),
+        );
+        let runs = collect(&buf);
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].x, runs[0].text.as_str()), (5, "https://a.io"));
+    }
+
+    #[test]
+    fn wide_graphemes_are_collected_at_their_true_width() {
+        // Underlining the whole area also styles the cell hidden behind each
+        // wide glyph (ratatui resets it to " "); collecting it would make the
+        // re-printed text wider than the run and shift the rest of the row.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        paint(&mut buf, 0, 0, "https://例え.jp/漢字 x", Style::default());
+        buf.set_style(
+            Rect::new(0, 0, 40, 1),
+            Style::default().add_modifier(Modifier::UNDERLINED),
+        );
+        let runs = collect(&buf);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "https://例え.jp/漢字");
+        assert_eq!(runs[0].text.width(), 20);
     }
 
     #[test]

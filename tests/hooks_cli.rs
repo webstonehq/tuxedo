@@ -38,13 +38,46 @@ fn hook_fixture(key: &str, seed: &str, script_body: &str) -> (PathBuf, PathBuf) 
 }
 
 fn run_cli(dir: &Path, todo: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_tuxedo"))
-        .args(args)
+    run_cli_with(dir, todo, args, &[])
+}
+
+/// [`run_cli`] with extra environment variables.
+fn run_cli_with(
+    dir: &Path,
+    todo: &Path,
+    args: &[&str],
+    env: &[(&str, &Path)],
+) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
+    cmd.args(args)
         .env("TODO_FILE", todo)
         .env("DONE_FILE", dir.join("done.txt"))
+        .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
-        .output()
-        .expect("run tuxedo")
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("TODO_ACTIONS_DIR", dir.join("actions"))
+        .env("TUXEDO_NO_UPDATE_CHECK", "1")
+        .env_remove("VISUAL")
+        .env_remove("EDITOR");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("run tuxedo")
+}
+
+/// An executable `editor` script in `dir` that replaces the edited file's
+/// contents with `line`.
+fn scripted_editor(dir: &Path, line: &str) -> PathBuf {
+    let editor = dir.join("editor");
+    std::fs::write(
+        &editor,
+        format!("#!/bin/sh\nprintf '%s\\n' '{line}' > \"$1\"\n"),
+    )
+    .expect("write editor");
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755))
+        .expect("make editor executable");
+    editor
 }
 
 fn run_add(dir: &Path, todo: &Path) -> std::process::Output {
@@ -174,6 +207,45 @@ fn before_hook_that_allows_lets_the_command_write() {
     assert_eq!(
         std::fs::read_to_string(dir.join("stdin")).expect("hook ran"),
         "a\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn before_hook_veto_blocks_edit() {
+    let (dir, todo) = hook_fixture("before_mutation", "a lock:yes\n", GUARD);
+    let editor = scripted_editor(&dir, "edited lock:yes");
+    let output = run_cli_with(&dir, &todo, &["edit", "1"], &[("EDITOR", &editor)]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("blocked by hook: refusing update"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&todo).expect("read todo"),
+        "a lock:yes\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("events")).expect("events"),
+        "update\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn edit_runs_the_after_mutation_hook() {
+    let (dir, todo) = seeded_fixture(
+        "a\n",
+        r#"echo "$TUXEDO_HOOK_EVENT" >> "$TUXEDO_ROOT/events""#,
+    );
+    let editor = scripted_editor(&dir, "b");
+    let output = run_cli_with(&dir, &todo, &["edit", "1"], &[("EDITOR", &editor)]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&todo).expect("read todo"), "b\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("events")).expect("hook ran"),
+        "update\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -105,16 +105,16 @@ pub fn sync(store: &mut Store, vdir: &Path, state_file: &Path, dry_run: bool) ->
     let today = NaiveDate::parse_from_str(store.today(), "%Y-%m-%d")
         .unwrap_or_else(|_| chrono::Local::now().date_naive());
     let state = State::load(state_file)?;
+    // Read done.txt afresh, failing on an unreadable one: an empty archive
+    // would delete every archived task's `.ics`.
+    let archived = store
+        .read_archive_body()
+        .with_context(|| format!("reading {}", store.archive().path().display()))?;
+    let archived = todo::parse_file(&archived);
     let mut warnings = Vec::new();
-    let remote = scan(vdir, &mut warnings)?;
-    let mut plan = plan(
-        store.tasks(),
-        store.archive().tasks(),
-        &remote,
-        &state,
-        today,
-        Utc::now(),
-    )?;
+    let scanned = scan(vdir, &mut warnings)?;
+    let mut plan = plan(store.tasks(), &archived, scanned, &state, today, Utc::now())?;
+    warnings.append(&mut plan.report.warnings);
     plan.report.warnings = warnings;
     if dry_run {
         return Ok(plan.report);
@@ -154,9 +154,20 @@ struct Remote {
     fields: Fields,
 }
 
+/// The `.ics` files of a vdir.
+struct Scan {
+    /// The VTODOs, keyed by UID.
+    remote: BTreeMap<String, Remote>,
+    /// Every `*.ics` file name, lowercased: file systems may ignore case.
+    names: HashSet<String>,
+    /// Files present but not in `remote` (skipped, or without a complete
+    /// VTODO).
+    unparsed: HashSet<String>,
+}
+
 /// Read every `*.ics` in `dir`, keyed by UID. Files without a VTODO are
 /// ignored; ones that can't be synced are skipped with a warning.
-fn scan(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<String, Remote>> {
+fn scan(dir: &Path, warnings: &mut Vec<String>) -> Result<Scan> {
     let entries = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for entry in entries {
@@ -168,6 +179,8 @@ fn scan(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<String, Remot
         files.push((name, entry.path()));
     }
     files.sort();
+    let names = files.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let mut unparsed: HashSet<String> = files.iter().map(|(n, _)| n.clone()).collect();
     let mut out = BTreeMap::new();
     for (name, path) in files {
         if name.contains(['\t', '\n', '\r']) {
@@ -200,6 +213,7 @@ fn scan(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<String, Remot
             continue;
         }
         let fields = vtodo.fields();
+        unparsed.remove(&name);
         out.insert(
             uid,
             Remote {
@@ -210,7 +224,11 @@ fn scan(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<String, Remot
             },
         );
     }
-    Ok(out)
+    Ok(Scan {
+        remote: out,
+        names,
+        unparsed,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,6 +306,7 @@ struct Plan {
 struct Builder<'a> {
     remote: &'a BTreeMap<String, Remote>,
     now: DateTime<Utc>,
+    /// Lowercased names of every `.ics` present or planned.
     used_files: HashSet<String>,
     writes: Vec<(String, String)>,
     removes: Vec<String>,
@@ -344,11 +363,11 @@ impl Builder<'_> {
             format!("{:016x}.ics", fnv(uid.as_bytes()))
         };
         let mut n = 1;
-        while self.used_files.contains(&name) {
+        while self.used_files.contains(&name.to_lowercase()) {
             name = format!("{:016x}-{n}.ics", fnv(uid.as_bytes()));
             n += 1;
         }
-        self.used_files.insert(name.clone());
+        self.used_files.insert(name.to_lowercase());
         name
     }
 }
@@ -356,17 +375,23 @@ impl Builder<'_> {
 fn plan(
     tasks: &[Task],
     archived: &[Task],
-    remote: &BTreeMap<String, Remote>,
+    scanned: Scan,
     state: &State,
     today: NaiveDate,
     now: DateTime<Utc>,
 ) -> Result<Plan> {
+    let Scan {
+        remote,
+        names,
+        unparsed,
+    } = scanned;
+    let remote = &remote;
     let original: Vec<&str> = tasks.iter().map(|t| t.raw.as_str()).collect();
     let mut lines: Vec<String> = original.iter().map(|s| s.to_string()).collect();
     let mut b = Builder {
         remote,
         now,
-        used_files: remote.values().map(|r| r.file.clone()).collect(),
+        used_files: names,
         writes: Vec::new(),
         removes: Vec::new(),
         state: State::default(),
@@ -418,7 +443,8 @@ fn plan(
         if let Some(uid) = mapping::uid_of(&t.raw)
             && !todo_index.contains_key(uid)
         {
-            done_lines.entry(uid.to_string()).or_insert(&t.raw);
+            // done.txt is appended to: the last line for a uid is the newest.
+            done_lines.insert(uid.to_string(), &t.raw);
         }
     }
 
@@ -439,6 +465,17 @@ fn plan(
     for uid in &order {
         let v = remote.get(uid);
         let s = state.entries.get(uid);
+        if let Some(s) = s
+            && unparsed.contains(&s.file)
+        {
+            // Its file is there but unreadable: touching either side would
+            // lose data, so wait until it parses again.
+            b.report
+                .warnings
+                .push(format!("not syncing {uid}: {} can't be read", s.file));
+            b.state.entries.insert(uid.clone(), s.clone());
+            continue;
+        }
         if let Some(&i) = todo_index.get(uid) {
             let line = lines[i].clone();
             let line_changed = s.is_none_or(|s| fnv(line.as_bytes()) != s.line);
@@ -564,11 +601,15 @@ mod tests {
         }
 
         fn run(&self, dry_run: bool) -> Report {
+            self.try_run(dry_run).unwrap()
+        }
+
+        fn try_run(&self, dry_run: bool) -> Result<Report> {
             let todo = self.root.join("todo.txt");
             let body = std::fs::read_to_string(&todo).unwrap();
             let done = self.root.join("done.txt");
             let mut store = Store::open_sync_with_done(todo, done, body, "2026-05-06".into());
-            sync(&mut store, &self.vdir(), &self.root.join("state"), dry_run).unwrap()
+            sync(&mut store, &self.vdir(), &self.root.join("state"), dry_run)
         }
 
         fn sync(&self) -> Vec<ChangeKind> {
@@ -865,5 +906,121 @@ mod tests {
         assert_eq!(fx.lines(), ["Plan trip"]);
         assert!(fx.files().is_empty(), "no .ics written");
         assert!(!fx.root.join("state").exists(), "no state written");
+    }
+
+    #[test]
+    fn summary_url_from_another_client_round_trips() {
+        let fx = Fixture::new("");
+        std::fs::write(
+            fx.vdir().join("r.ics"),
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:r\r\n\
+             SUMMARY:Read https://example.com/a\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        assert_eq!(fx.sync(), [ChangeKind::CreateTodo]);
+        assert_eq!(fx.lines(), ["2026-05-06 Read https://example.com/a uid:r"]);
+        fx.edit_ics("r", "END:VTODO", "PRIORITY:1\r\nEND:VTODO");
+        assert_eq!(fx.sync(), [ChangeKind::UpdateTodo]);
+        fx.edit_ics("r", "PRIORITY:1", "PRIORITY:5");
+        assert_eq!(fx.sync(), [ChangeKind::UpdateTodo]);
+        let line = "(B) 2026-05-06 Read https://example.com/a uid:r";
+        assert_eq!(fx.lines(), [line]);
+        fx.write_todo(&[&line.replace("(B)", "(A)")]);
+        assert_eq!(fx.sync(), [ChangeKind::UpdateVdir]);
+        let ics = fx.ics("r");
+        assert!(
+            ics.contains("SUMMARY:Read https://example.com/a\r\n"),
+            "{ics}"
+        );
+        assert!(ics.contains("PRIORITY:1\r\n"), "{ics}");
+        assert!(fx.sync().is_empty());
+    }
+
+    #[test]
+    fn unreadable_done_txt_fails_and_keeps_archived_ics() {
+        let fx = Fixture::new("2026-05-01 Ship it\n");
+        fx.sync();
+        let line = fx.lines()[0].clone();
+        let u = uid(&line);
+        fx.write_todo(&[]);
+        std::fs::write(fx.root.join("done.txt"), format!("x 2026-05-06 {line}\n")).unwrap();
+        assert_eq!(fx.sync(), [ChangeKind::UpdateVdir]);
+        let mut bytes = std::fs::read(fx.root.join("done.txt")).unwrap();
+        bytes.push(0xE9);
+        std::fs::write(fx.root.join("done.txt"), bytes).unwrap();
+        assert!(fx.try_run(false).is_err());
+        assert_eq!(fx.files(), [format!("{u}.ics")]);
+    }
+
+    #[test]
+    fn unreadable_ics_keeps_its_task_and_is_never_overwritten() {
+        let fx = Fixture::new("One\nTwo\n");
+        fx.sync();
+        let lines = fx.lines();
+        let (one, two) = (uid(&lines[0]), uid(&lines[1]));
+        let one_path = fx.vdir().join(format!("{one}.ics"));
+        let two_path = fx.vdir().join(format!("{two}.ics"));
+        let one_body = std::fs::read(&one_path).unwrap();
+        let mut broken_one = one_body.clone();
+        broken_one.push(0xE9);
+        std::fs::write(&one_path, &broken_one).unwrap();
+        let broken_two = format!("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:{two}\r\nSUMMARY:Two\r\n");
+        std::fs::write(&two_path, &broken_two).unwrap();
+
+        let report = fx.run(false);
+        assert!(report.changes.is_empty(), "{:?}", report.changes);
+        assert_eq!(fx.lines(), lines);
+        // Edited lines don't overwrite the files either.
+        let edited: Vec<String> = lines.iter().map(|l| format!("(B) {l}")).collect();
+        fx.write_todo(&[&edited[0], &edited[1]]);
+        assert!(fx.sync().is_empty());
+        assert_eq!(std::fs::read(&one_path).unwrap(), broken_one);
+        assert_eq!(std::fs::read_to_string(&two_path).unwrap(), broken_two);
+        assert_eq!(fx.files().len(), 2);
+
+        // Once readable again, the edit made meanwhile is pushed.
+        std::fs::write(&one_path, &one_body).unwrap();
+        assert_eq!(fx.sync(), [ChangeKind::UpdateVdir]);
+        assert!(fx.ics(&one).contains("PRIORITY:5\r\n"));
+    }
+
+    #[test]
+    fn new_ics_never_overwrites_a_file_without_a_vtodo() {
+        let fx = Fixture::new("Three uid:abc\n");
+        let event = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:ev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        std::fs::write(fx.vdir().join("abc.ics"), event).unwrap();
+        assert_eq!(fx.sync(), [ChangeKind::CreateVdir]);
+        assert_eq!(fx.ics("abc"), event);
+        assert_eq!(fx.files().len(), 2);
+    }
+
+    #[test]
+    fn uids_differing_in_case_get_distinct_files() {
+        let fx = Fixture::new("One uid:Abc\nTwo uid:abc\n");
+        assert_eq!(fx.sync(), [ChangeKind::CreateVdir, ChangeKind::CreateVdir]);
+        let files = fx.files();
+        assert_eq!(files.len(), 2, "{files:?}");
+        let lower: HashSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
+        assert_eq!(lower.len(), 2, "{files:?}");
+        assert!(fx.sync().is_empty());
+    }
+
+    #[test]
+    fn newest_archived_line_wins_for_a_repeated_uid() {
+        let fx = Fixture::new("Water uid:abc\n");
+        fx.sync();
+        fx.write_todo(&[]);
+        std::fs::write(
+            fx.root.join("done.txt"),
+            "x 2026-05-05 Water uid:abc\nx 2026-05-06 Water uid:abc\n",
+        )
+        .unwrap();
+        assert_eq!(fx.sync(), [ChangeKind::UpdateVdir]);
+        let ics = fx.ics("abc");
+        assert!(
+            ics.contains("X-TUXEDO-LINE:x 2026-05-06 Water uid:abc\r\n"),
+            "{ics}"
+        );
+        assert!(fx.sync().is_empty());
     }
 }

@@ -3,3 +3,7 @@
 target
 # Nix build output
 /result
+# tuxedo runtime files beside a todo.txt
+*.tuxedo-lock
+inbox.txt.tuxedo-staging
+inbox.rejected.txt

@@ -159,7 +159,9 @@ impl App {
                 Repeatable::CyclePriority => self.cycle_priority_selected(),
                 Repeatable::ToggleComplete => self.complete_selected(),
                 Repeatable::Delete => self.delete_selected(),
-                Repeatable::Status(mv) => self.move_status_selected(mv),
+                Repeatable::Status(mv) => {
+                    self.move_status_selected(mv);
+                }
             }
             return;
         }
@@ -171,7 +173,9 @@ impl App {
             Repeatable::CyclePriority => self.cycle_priority(abs),
             Repeatable::ToggleComplete => self.toggle_complete(abs),
             Repeatable::Delete => self.delete(abs),
-            Repeatable::Status(mv) => self.move_status(abs, mv),
+            Repeatable::Status(mv) => {
+                self.move_status(abs, mv);
+            }
         }
     }
 

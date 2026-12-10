@@ -11,6 +11,7 @@ use crate::todo::{self, Task};
 mod archive;
 mod external;
 mod history;
+mod lock;
 mod mutations;
 
 pub mod filter;
@@ -43,6 +44,11 @@ pub struct Store {
     /// Event of the latest committed mutation whose hook hasn't run yet. See
     /// [`Store::run_pending_hook`].
     pending_hook: Option<HookEvent>,
+    /// The cross-process write lock while this store holds it: during a
+    /// write, and from a write that queued an after hook until
+    /// [`Store::run_pending_hook`] has adopted the hook's rewrite. See
+    /// [`Store::with_write_lock`].
+    write_lock: Option<lock::FileLock>,
     /// `complete_parent_with_subtasks`: completing the last open subtask
     /// also completes its parent. Off unless the caller opts in.
     complete_parent_with_subtasks: bool,
@@ -101,6 +107,7 @@ impl Store {
             today,
             hooks: HookConfig::default(),
             pending_hook: None,
+            write_lock: None,
             complete_parent_with_subtasks: false,
             track_updated: false,
         }
@@ -155,16 +162,26 @@ impl Store {
     /// Run the configured hook once for everything committed since the last
     /// call, then adopt any rewrite it made to `todo.txt` / `done.txt` as the
     /// new on-disk baseline. Unlike an external edit, adopting keeps undo
-    /// history (undo restores the pre-mutation tasks) because the rewrite is
-    /// the hook's reaction to our own write. Returns `None` when no mutation
-    /// committed or no hook is configured.
+    /// history (undo restores the pre-mutation tasks, and `done.txt` as it was
+    /// before an archive or unarchive) because the rewrite is the hook's
+    /// reaction to our own write. Returns `None` when no mutation committed or
+    /// no hook is configured. Releases the write lock the pending hook kept,
+    /// so other tuxedo processes can write again.
     ///
     /// Callers run this once per unit of work — the CLI after the whole
     /// command, the TUI after each key — so a multi-task command fires a
     /// single hook, and a hook that rewrites the file can't make the next
     /// mutation in the same command abort as "file changed on disk".
     pub fn run_pending_hook(&mut self) -> Option<HookRun> {
-        let event = self.pending_hook.take()?;
+        let run = self
+            .pending_hook
+            .take()
+            .and_then(|event| self.run_after_hook(event));
+        self.write_lock = None;
+        run
+    }
+
+    fn run_after_hook(&mut self, event: HookEvent) -> Option<HookRun> {
         let script = self.hooks.after_mutation.clone()?;
         let report = match hook_context(&self.file_path, self.archive.path()) {
             Some(context) => hooks::run(event, &script, &context),
@@ -176,6 +193,34 @@ impl Store {
         };
         let adopted = self.adopt_hook_rewrite();
         Some(HookRun { report, adopted })
+    }
+
+    /// Run `write` holding the cross-process write lock on the todo file,
+    /// so tuxedo processes writing the same file take turns. Re-entrant: a
+    /// store that already holds the lock just runs `write`. When `write`
+    /// queues an after hook the lock stays held until
+    /// [`Store::run_pending_hook`] has adopted the hook's rewrite; otherwise
+    /// another process writing while the hook runs would have its change
+    /// taken for the hook's, and a later undo would silently erase it.
+    ///
+    /// Every store write goes through here. A caller that also takes the
+    /// inbox lock must take this one first, so the two are always acquired
+    /// in the same order.
+    pub(crate) fn with_write_lock<T>(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let outermost = self.write_lock.is_none();
+        if outermost && !lock::inside_hook_for(&self.file_path) {
+            let lock = lock::FileLock::acquire(lock::path_for(&self.file_path))
+                .map_err(StoreError::Write)?;
+            self.write_lock = Some(lock);
+        }
+        let result = write(self);
+        if outermost && self.pending_hook.is_none() {
+            self.write_lock = None;
+        }
+        result
     }
 
     /// Cloned `raw` for the task at `abs`, or `None` if out of range.
@@ -222,7 +267,8 @@ impl Store {
             stdin.push_str(line);
             stdin.push('\n');
         }
-        hooks::run_before(event, script, &context, stdin).map_err(StoreError::Vetoed)
+        hooks::run_before(event, script, &context, stdin)
+            .map_err(|e| StoreError::Vetoed(e.to_string()))
     }
 
     /// Note a committed mutation for the next [`Store::run_pending_hook`].
@@ -249,7 +295,14 @@ impl Store {
         // While the startup loader is still reading done.txt it owns the
         // archive; `poll_archive` picks the rewrite up once it lands.
         if self.archive.loader.is_none() {
-            let read = std::fs::read_to_string(self.archive.path());
+            let read = self.read_archive_body();
+            if let Ok(body) = &read
+                && *body != self.archive.last_disk
+            {
+                // Undo/redo of the step that wrote done.txt must expect the
+                // hook's rewrite, not report it as an external edit.
+                self.history.retarget_done(&self.archive.last_disk, body);
+            }
             adopted |= self.apply_archive_read(read);
         }
         adopted
@@ -358,6 +411,70 @@ mod hook_tests {
             store.archive().tasks()[0].raw,
             "x 2026-05-06 2026-05-01 filed by hook"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_and_redo_of_archive_take_the_hooks_done_rewrite_along() {
+        let (mut store, dir) = store_with_hook(
+            "open\nx 2026-05-05 2026-05-01 finished\n",
+            r#"printf 'x 2026-05-06 2026-05-01 filed by hook\n' >> "$TUXEDO_DONE_FILE""#,
+        );
+        let done = dir.join("done.txt");
+        assert!(matches!(
+            store.archive_completed(),
+            ArchiveOutcome::Archived { count: 1 }
+        ));
+        assert!(store.run_pending_hook().expect("hook ran").adopted);
+
+        // The hook's append is part of the archive step, not an outside edit.
+        assert!(matches!(store.undo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["open", "x 2026-05-05 2026-05-01 finished"]);
+        assert_eq!(std::fs::read_to_string(&done).unwrap(), "");
+        // The hook appends again after the undo; redo takes that along too.
+        assert!(store.run_pending_hook().expect("hook ran").adopted);
+        assert!(matches!(store.redo(), UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["open"]);
+        assert_eq!(
+            std::fs::read_to_string(&done).unwrap(),
+            "x 2026-05-05 2026-05-01 finished\nx 2026-05-06 2026-05-01 filed by hook\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn another_store_waits_for_the_pending_hook_before_writing() {
+        let (mut store, dir) = store_with_hook("a\n", "true");
+        let todo = dir.join("todo.txt");
+        assert!(matches!(store.add_finalized("b"), AddOutcome::Added { .. }));
+        // A second tuxedo writes the same file while our hook is pending.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = std::thread::spawn({
+            let todo = todo.clone();
+            move || {
+                let body = std::fs::read_to_string(&todo).unwrap();
+                let mut other = Store::open_sync(todo, body, "2026-05-06".into());
+                let added = matches!(other.add_finalized("c"), AddOutcome::Added { .. });
+                tx.send(()).unwrap();
+                added
+            }
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "the other write waits until the hook's rewrite is adopted"
+        );
+        let run = store.run_pending_hook().expect("hook ran");
+        assert!(!run.adopted, "nothing but our own write on disk");
+        assert!(other.join().unwrap());
+        // The other write is an external edit: undo reloads instead of
+        // silently erasing it.
+        assert!(matches!(
+            store.undo(),
+            UndoOutcome::Aborted(Reconcile::Reloaded)
+        ));
+        assert_eq!(raws(&store), ["a", "2026-05-06 b", "2026-05-06 c"]);
+        assert!(!lock::path_for(&todo).exists(), "no lock file left behind");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

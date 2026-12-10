@@ -42,6 +42,8 @@ fn run_with(dir: &Path, actions: Option<&std::ffi::OsStr>, args: &[&str]) -> Out
         .current_dir(dir.join("cwd"))
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("home/.config"))
+        .env("XDG_CACHE_HOME", dir.join("home/.cache"))
+        .env("XDG_STATE_HOME", dir.join("home/.local/state"))
         .env("TODO_DIR", dir.join("todo"))
         .env_remove("TODO_FILE")
         .env_remove("DONE_FILE")

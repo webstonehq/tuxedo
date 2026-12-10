@@ -315,8 +315,13 @@ pub fn serialize(tasks: &[Task]) -> String {
 
 /// Atomically write `body` to `path` (write to .tmp sibling, rename).
 /// If `path` is a symlink, resolves it to its real target first, so the
-/// write stays atomic while preserving the link.
+/// write stays atomic while preserving the link. The replaced file's
+/// permissions carry over to the new one, and the data is flushed to disk
+/// before the rename so a crash can't leave an empty or partial file
+/// behind.
 pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     let target = if path.is_symlink() {
         match std::fs::canonicalize(path) {
             Ok(target) => target,
@@ -331,9 +336,35 @@ pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
         path.to_path_buf()
     };
     let tmp = target.with_extension("tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, target)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(body.as_bytes())?;
+    match std::fs::metadata(&target) {
+        Ok(meta) => file.set_permissions(meta.permissions())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, &target)?;
+    sync_parent_dir(&target);
     Ok(())
+}
+
+/// Best-effort fsync of `path`'s directory so a completed rename survives a
+/// crash. Windows can't open a directory as a file; there it's a no-op.
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        if let Ok(dir) = std::fs::File::open(dir) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 impl Task {
@@ -719,6 +750,33 @@ mod tests {
 
         assert!(link.is_symlink(), "link must survive the write");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "x done\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_the_replaced_files_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = symlink_scratch("mode");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        // 0o700: a mode a freshly created file never gets (no x bits).
+        let plain = dir.join("todo.txt");
+        std::fs::write(&plain, "old\n").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_atomic(&plain, "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "new\n");
+        assert_eq!(mode(&plain), 0o700);
+
+        // Through a symlink the link target's mode is the one kept.
+        let target = dir.join("real.txt");
+        let link = dir.join("done.txt");
+        std::fs::write(&target, "old\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&target, &link).unwrap();
+        write_atomic(&link, "new\n").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        assert_eq!(mode(&target), 0o700);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,19 +1,22 @@
 //! Headless capture server. `tuxedo serve` runs it in the foreground until
 //! interrupted; `tuxedo serve start|stop|status` manage a detached copy.
 //!
-//! Every headless server records itself in a pidfile,
-//! `${XDG_STATE_HOME:-$HOME/.local/state}/tuxedo/serve.pid`, holding its pid,
-//! port, token, URL, and todo file; a detached server logs to `serve.log`
-//! beside it. The pidfile is trusted only while the server on its port
-//! answers the token-gated `/pid` route with the recorded pid, so a stale
-//! file (crashed server, reused pid) is discarded instead of leading `stop`
-//! to signal an unrelated process.
+//! Every headless server holds an exclusive lock on `serve.lock` in
+//! `${XDG_STATE_HOME:-$HOME/.local/state}/tuxedo` for its whole life, taken
+//! before it binds, and records itself in `serve.pid` beside it (pid, port,
+//! token, URL, todo file); a detached server logs to `serve.log` there too.
+//! The lock is the liveness test: the OS releases it when the process exits,
+//! however it exits, so a pidfile nobody holds the lock for is stale and is
+//! discarded (`stop` never signals a reused pid), while a busy server that
+//! doesn't answer the token-gated `/pid` probe in time is still reported, as
+//! not responding, instead of being forgotten. The lock also makes a second
+//! concurrent start fail fast.
 //!
 //! Without a TUI to drain `inbox.txt`, the headless server merges it itself
 //! every second through [`Store::drain_inbox`] — the same pipeline, inbox
 //! lock, and after-mutation hook as the TUI.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -30,11 +33,16 @@ use crate::{cli, inbox};
 
 const PIDFILE: &str = "serve.pid";
 const LOGFILE: &str = "serve.log";
+const LOCKFILE: &str = "serve.lock";
 const DRAIN_INTERVAL: Duration = Duration::from_secs(1);
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(50);
+/// A starting server retries the lifetime lock this often, this many times,
+/// so a status check holding it for an instant isn't taken for a server.
+const LOCK_RETRY: Duration = Duration::from_millis(25);
+const LOCK_ATTEMPTS: usize = 10;
 
 const USAGE: &str = "usage: tuxedo serve           run the phone capture server in the foreground
        tuxedo serve start     run it in the background
@@ -107,26 +115,94 @@ pub fn share_for(todo_path: &Path) -> Option<ShareInfo> {
 }
 
 fn share_for_in(dir: &Path, todo_path: &Path) -> Option<ShareInfo> {
-    let state = running_in(dir)?;
+    let (Server::Running(state) | Server::NotResponding(state)) = lookup(dir) else {
+        return None;
+    };
     if cli::canonical(&state.todo) != cli::canonical(todo_path) {
         return None;
     }
     state.share_info().ok()
 }
 
-/// The live server recorded in `dir`'s pidfile. A pidfile whose port doesn't
-/// answer with its pid (or that can't be parsed) is stale: it's removed and
-/// `None` returned.
-fn running_in(dir: &Path) -> Option<ServerState> {
-    let path = dir.join(PIDFILE);
-    let body = fs::read_to_string(&path).ok()?;
-    match ServerState::parse(&body) {
-        Some(state) if probe_pid(state.port, &state.token) == Some(state.pid) => Some(state),
-        _ => {
-            let _ = fs::remove_file(&path);
-            None
+/// What the state directory says about the headless server.
+#[derive(Debug)]
+enum Server {
+    /// No process holds the lifetime lock.
+    Stopped,
+    /// A process holds the lock but hasn't written its pidfile yet.
+    Starting,
+    /// The server answered `/pid` with its recorded pid.
+    Running(ServerState),
+    /// The server is alive (it holds the lock) but its `/pid` didn't answer
+    /// in time: busy or wedged.
+    NotResponding(ServerState),
+}
+
+/// Look up the headless server recorded in `dir`. A pidfile no process
+/// holds the lifetime lock for is stale: it's removed.
+fn lookup(dir: &Path) -> Server {
+    let pidfile = dir.join(PIDFILE);
+    let recorded = || {
+        fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|body| ServerState::parse(&body))
+    };
+    match lock_held(dir) {
+        Ok(false) => {
+            let _ = fs::remove_file(&pidfile);
+            Server::Stopped
+        }
+        Ok(true) => match recorded() {
+            None => Server::Starting,
+            Some(state) if probe_pid(state.port, &state.token) == Some(state.pid) => {
+                Server::Running(state)
+            }
+            Some(state) => Server::NotResponding(state),
+        },
+        // The lock can't be checked: trust only a server that proves itself,
+        // and leave the pidfile alone.
+        Err(_) => match recorded() {
+            Some(state) if probe_pid(state.port, &state.token) == Some(state.pid) => {
+                Server::Running(state)
+            }
+            _ => Server::Stopped,
+        },
+    }
+}
+
+/// Whether some process holds `dir`'s lifetime lock. Never creates the lock
+/// file; holds the lock only for the instant it takes to test it.
+fn lock_held(dir: &Path) -> io::Result<bool> {
+    let file = match OpenOptions::new().read(true).open(dir.join(LOCKFILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        // Released when `file` drops.
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Take `dir`'s lifetime lock; it's held as long as the returned file stays
+/// open. `None` when another server holds it.
+fn acquire_lifetime_lock(dir: &Path) -> io::Result<Option<File>> {
+    fs::create_dir_all(dir)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(LOCKFILE))?;
+    for _ in 0..LOCK_ATTEMPTS {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => thread::sleep(LOCK_RETRY),
+            Err(TryLockError::Error(e)) => return Err(e),
         }
     }
+    Ok(None)
 }
 
 /// Ask the server on local `port` for its pid via the token-gated `/pid`
@@ -164,45 +240,70 @@ fn write_state(dir: &Path, state: &ServerState) -> io::Result<()> {
     fs::rename(&tmp, dir.join(PIDFILE))
 }
 
+/// What one headless drain tick has to report.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Drained {
+    /// Why the drain failed. Most failures recur every tick until fixed.
+    pub error: Option<String>,
+    /// What happened: merges, unparseable lines, a failed after hook.
+    pub events: Vec<String>,
+}
+
 /// One headless drain tick: merge `inbox.txt` (or a staging file left by an
 /// interrupted drain) into `todo` through [`Store::drain_inbox`], like the
-/// TUI drain: the `before_mutation` hook from `config` may veto the merge,
+/// TUI drain: the `before_mutation` hook from `config` guards each capture,
 /// `track_updated` applies, and the after-mutation hook runs afterwards.
 /// `config` is only called when there is something to drain, so an idle
-/// server doesn't re-read config every tick. Returns a log line when
-/// something happened.
-pub fn drain_once(todo: &Path, done: &Path, config: impl FnOnce() -> Config) -> Option<String> {
+/// server doesn't re-read config every tick.
+pub fn drain_once(todo: &Path, done: &Path, config: impl FnOnce() -> Config) -> Drained {
     if !inbox::path_for(todo).exists() && !inbox::staging_path_for(todo).exists() {
-        return None;
+        return Drained::default();
     }
-    let body = match fs::read_to_string(todo) {
-        Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Some(format!("reading {}: {e}", todo.display())),
-    };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let mut store = Store::open_sync_with_done(todo.to_path_buf(), done.to_path_buf(), body, today);
+    // No need to read todo.txt here: `drain_inbox` reconciles with disk under
+    // the inbox lock right before it writes, so the captures are appended to
+    // whatever the file holds then, edits made while hooks ran included.
+    let mut store =
+        Store::open_sync_with_done(todo.to_path_buf(), done.to_path_buf(), String::new(), today);
     let cfg = config();
     store.set_hooks(cfg.hooks);
     store.set_track_updated(cfg.track_updated.unwrap_or(false));
     store.set_complete_parent_with_subtasks(cfg.complete_parent_with_subtasks.unwrap_or(false));
     let report = store.drain_inbox();
-    let mut lines = Vec::new();
-    if let Some(err) = report.error {
-        lines.push(err);
-    }
+    let mut events = Vec::new();
     match (report.merged, report.skipped) {
         (0, 0) => {}
-        (0, skipped) => lines.push(format!("inbox: {skipped} unparseable, nothing merged")),
-        (merged, 0) => lines.push(format!("merged {merged} from inbox")),
-        (merged, skipped) => lines.push(format!("merged {merged} from inbox ({skipped} skipped)")),
+        (0, skipped) => events.push(format!("inbox: {skipped} unparseable, nothing merged")),
+        (merged, 0) => events.push(format!("merged {merged} from inbox")),
+        (merged, skipped) => events.push(format!("merged {merged} from inbox ({skipped} skipped)")),
     }
     if let Some(run) = store.run_pending_hook()
         && run.report.failed()
     {
-        lines.push(run.report.diagnostic());
+        events.push(run.report.diagnostic());
     }
-    (!lines.is_empty()).then(|| lines.join("; "))
+    Drained {
+        error: report.error,
+        events,
+    }
+}
+
+/// Logs a drain error once rather than on every tick it recurs: an error is
+/// fresh when it differs from the previous tick's.
+#[derive(Debug, Default)]
+struct ErrorLog {
+    last: Option<String>,
+}
+
+impl ErrorLog {
+    /// `error`, unless the previous tick reported the same one.
+    fn fresh(&mut self, error: Option<String>) -> Option<String> {
+        if error == self.last {
+            return None;
+        }
+        self.last.clone_from(&error);
+        error
+    }
 }
 
 /// `tuxedo serve [start|stop|status]` (`args` excludes `serve` and the global
@@ -264,16 +365,26 @@ fn print_share(info: &ShareInfo, todo: &Path) {
     println!("{}", info.url);
 }
 
-/// Bind, record the pidfile, and drain the inbox until the process is killed.
+/// Take the lifetime lock, bind, record the pidfile, and drain the inbox
+/// until the process is killed.
 fn foreground(search_up: bool) -> Result<i32> {
     let dir = require_state_dir()?;
-    if let Some(state) = running_in(&dir) {
-        eprintln!(
-            "tuxedo: a capture server is already running (pid {}): {}",
-            state.pid, state.url
-        );
+    let Some(_lock) = acquire_lifetime_lock(&dir)
+        .with_context(|| format!("locking {}", dir.join(LOCKFILE).display()))?
+    else {
+        match lookup(&dir) {
+            Server::Running(state) | Server::NotResponding(state) => eprintln!(
+                "tuxedo: a capture server is already running (pid {}): {}",
+                state.pid, state.url
+            ),
+            Server::Starting | Server::Stopped => {
+                eprintln!("tuxedo: a capture server is already running");
+            }
+        }
         return Ok(1);
-    }
+    };
+    // Holding the lock means no other server is alive: any pidfile is stale.
+    let _ = fs::remove_file(dir.join(PIDFILE));
     let cli::Resolved { todo, done } = resolve_todo(search_up)?;
     let info = super::start_with_config(todo.clone())?;
     if let Err(e) = super::persist(&info) {
@@ -291,10 +402,15 @@ fn foreground(search_up: bool) -> Result<i32> {
     println!();
     println!("Serving until interrupted (Ctrl-C).");
     let _ = io::stdout().flush();
+    let mut errors = ErrorLog::default();
     loop {
         thread::sleep(DRAIN_INTERVAL);
-        if let Some(msg) = drain_once(&todo, &done, Config::load) {
-            eprintln!("tuxedo serve: {msg}");
+        let tick = drain_once(&todo, &done, Config::load);
+        if let Some(err) = errors.fresh(tick.error) {
+            eprintln!("tuxedo serve: {err}");
+        }
+        for event in tick.events {
+            eprintln!("tuxedo serve: {event}");
         }
     }
 }
@@ -302,10 +418,26 @@ fn foreground(search_up: bool) -> Result<i32> {
 /// Spawn a detached `tuxedo serve`, wait until it answers, print its QR.
 fn start_background(search_up: bool) -> Result<i32> {
     let dir = require_state_dir()?;
-    if let Some(state) = running_in(&dir) {
-        println!("tuxedo: capture server already running (pid {})", state.pid);
-        print_share(&state.share_info()?, &state.todo);
-        return Ok(0);
+    match lookup(&dir) {
+        Server::Running(state) => {
+            println!("tuxedo: capture server already running (pid {})", state.pid);
+            print_share(&state.share_info()?, &state.todo);
+            return Ok(0);
+        }
+        Server::NotResponding(state) => {
+            eprintln!(
+                "tuxedo: capture server already running (pid {}) but not responding on port {}; see {}",
+                state.pid,
+                state.port,
+                dir.join(LOGFILE).display()
+            );
+            return Ok(1);
+        }
+        Server::Starting => {
+            eprintln!("tuxedo: a capture server is already starting");
+            return Ok(1);
+        }
+        Server::Stopped => {}
     }
     let cli::Resolved { todo, done } = resolve_todo(search_up)?;
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -315,6 +447,9 @@ fn start_background(search_up: bool) -> Result<i32> {
         .append(true)
         .open(&log_path)
         .with_context(|| format!("opening {}", log_path.display()))?;
+    // Each run starts a fresh log, so it can't grow without bound.
+    log.set_len(0)
+        .with_context(|| format!("truncating {}", log_path.display()))?;
     let mut cmd = Command::new(std::env::current_exe().context("locating the tuxedo binary")?);
     cmd.arg("serve")
         // Pin the files this invocation resolved, whatever the child's env.
@@ -327,7 +462,7 @@ fn start_background(search_up: bool) -> Result<i32> {
     let mut child = cmd.spawn().context("spawning the capture server")?;
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
-        if let Some(state) = running_in(&dir)
+        if let Server::Running(state) = lookup(&dir)
             && state.pid == child.id()
         {
             println!("tuxedo: capture server started (pid {})", state.pid);
@@ -336,6 +471,12 @@ fn start_background(search_up: bool) -> Result<i32> {
             return Ok(0);
         }
         if let Some(status) = child.try_wait().context("checking the capture server")? {
+            // A concurrent start won the lifetime lock: report its server.
+            if let Server::Running(state) = lookup(&dir) {
+                println!("tuxedo: capture server already running (pid {})", state.pid);
+                print_share(&state.share_info()?, &state.todo);
+                return Ok(0);
+            }
             bail!(
                 "capture server exited ({status}); see {}",
                 log_path.display()
@@ -355,14 +496,33 @@ fn start_background(search_up: bool) -> Result<i32> {
 
 fn stop() -> Result<i32> {
     let dir = require_state_dir()?;
-    let Some(state) = running_in(&dir) else {
-        println!("tuxedo: capture server is not running");
-        return Ok(0);
+    let state = match lookup(&dir) {
+        Server::Running(state) => state,
+        Server::NotResponding(state) => {
+            println!(
+                "tuxedo: capture server (pid {}) is not responding; stopping it anyway",
+                state.pid
+            );
+            state
+        }
+        Server::Starting => {
+            println!("tuxedo: a capture server is starting; try again in a moment");
+            return Ok(1);
+        }
+        Server::Stopped => {
+            println!("tuxedo: capture server is not running");
+            return Ok(0);
+        }
     };
     sys::terminate(state.pid)
         .with_context(|| format!("stopping capture server (pid {})", state.pid))?;
     let deadline = Instant::now() + STOP_TIMEOUT;
-    while probe_pid(state.port, &state.token) == Some(state.pid) {
+    // The server is gone once its lifetime lock is free.
+    let alive = || match lock_held(&dir) {
+        Ok(held) => held,
+        Err(_) => probe_pid(state.port, &state.token) == Some(state.pid),
+    };
+    while alive() {
         if Instant::now() >= deadline {
             bail!("capture server (pid {}) did not stop", state.pid);
         }
@@ -375,8 +535,8 @@ fn stop() -> Result<i32> {
 
 fn status() -> Result<i32> {
     let dir = require_state_dir()?;
-    match running_in(&dir) {
-        Some(state) => {
+    match lookup(&dir) {
+        Server::Running(state) => {
             println!(
                 "tuxedo: capture server running (pid {}), capturing into {}",
                 state.pid,
@@ -385,7 +545,21 @@ fn status() -> Result<i32> {
             println!("{}", state.url);
             Ok(0)
         }
-        None => {
+        Server::NotResponding(state) => {
+            println!(
+                "tuxedo: capture server running (pid {}) but not responding on port {}, capturing into {}",
+                state.pid,
+                state.port,
+                state.todo.display()
+            );
+            println!("{}", state.url);
+            Ok(0)
+        }
+        Server::Starting => {
+            println!("tuxedo: capture server is starting");
+            Ok(0)
+        }
+        Server::Stopped => {
             println!("tuxedo: capture server is not running");
             Ok(1)
         }
@@ -472,8 +646,12 @@ mod tests {
     }
 
     /// Bind an in-process server for `todo` and record it in `state_dir`'s
-    /// pidfile under `pid`, as a headless `tuxedo serve` would.
-    fn record_server(state_dir: &Path, todo: &Path, pid: u32) -> ShareInfo {
+    /// pidfile under `pid`, holding the lifetime lock as a headless
+    /// `tuxedo serve` would. The lock is held while the returned file lives.
+    fn record_server(state_dir: &Path, todo: &Path, pid: u32) -> (ShareInfo, File) {
+        let lock = acquire_lifetime_lock(state_dir)
+            .unwrap()
+            .expect("lock free");
         let token = super::super::net::generate_token().unwrap();
         let info = super::super::start(todo.to_path_buf(), token, 0).unwrap();
         let state = ServerState {
@@ -484,7 +662,25 @@ mod tests {
             todo: todo.to_path_buf(),
         };
         write_state(state_dir, &state).unwrap();
-        info
+        (info, lock)
+    }
+
+    /// A pidfile for `todo` naming a port nothing listens on.
+    fn record_dead_port(dir: &Path, todo: &Path) -> ServerState {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let token = "a".repeat(64);
+        let state = ServerState {
+            pid: std::process::id(),
+            port,
+            url: format!("http://127.0.0.1:{port}/t/{token}/"),
+            token,
+            todo: todo.to_path_buf(),
+        };
+        write_state(dir, &state).unwrap();
+        state
     }
 
     #[test]
@@ -505,7 +701,7 @@ mod tests {
         let dir = temp_dir("share-same");
         let todo = dir.join("todo.txt");
         fs::write(&todo, "").unwrap();
-        let info = record_server(&dir, &todo, std::process::id());
+        let (info, _lock) = record_server(&dir, &todo, std::process::id());
         let shared = share_for_in(&dir, &todo).expect("running server is reused");
         assert_eq!(shared.url, info.url);
         assert_eq!(shared.port, info.port);
@@ -520,39 +716,78 @@ mod tests {
         let other = dir.join("other.txt");
         fs::write(&todo, "").unwrap();
         fs::write(&other, "").unwrap();
-        record_server(&dir, &todo, std::process::id());
+        let _server = record_server(&dir, &todo, std::process::id());
         assert!(share_for_in(&dir, &other).is_none());
     }
 
     #[test]
-    fn pidfile_with_a_reused_pid_is_stale() {
-        // The port answers, but with a different pid than recorded — the
-        // recorded process is gone and its pid may belong to anything now.
-        let dir = temp_dir("stale-pid");
+    fn pidfile_without_a_lock_holder_is_stale() {
+        // The port even answers with the recorded pid, but no process holds
+        // the lifetime lock: the recorded server is gone.
+        let dir = temp_dir("stale-lock");
         let todo = dir.join("todo.txt");
         fs::write(&todo, "").unwrap();
-        record_server(&dir, &todo, std::process::id().wrapping_add(1));
-        assert!(running_in(&dir).is_none());
+        let (_info, lock) = record_server(&dir, &todo, std::process::id());
+        drop(lock);
+        assert!(matches!(lookup(&dir), Server::Stopped));
         assert!(!dir.join(PIDFILE).exists(), "stale pidfile is removed");
     }
 
     #[test]
     fn pidfile_for_a_dead_port_is_stale() {
         let dir = temp_dir("stale-port");
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let state = ServerState {
-            pid: std::process::id(),
-            port,
-            token: "a".repeat(64),
-            url: "http://127.0.0.1/".into(),
-            todo: dir.join("todo.txt"),
-        };
-        write_state(&dir, &state).unwrap();
-        assert!(running_in(&dir).is_none());
+        record_dead_port(&dir, &dir.join("todo.txt"));
+        assert!(matches!(lookup(&dir), Server::Stopped));
         assert!(!dir.join(PIDFILE).exists());
+    }
+
+    #[test]
+    fn unresponsive_server_is_still_running() {
+        // A server holding the lifetime lock whose `/pid` doesn't answer
+        // (busy, wedged) must stay visible to status/stop and the TUI.
+        let dir = temp_dir("unresponsive");
+        let todo = dir.join("todo.txt");
+        fs::write(&todo, "").unwrap();
+        let _lock = acquire_lifetime_lock(&dir).unwrap().expect("lock free");
+        let recorded = record_dead_port(&dir, &todo);
+        match lookup(&dir) {
+            Server::NotResponding(state) => assert_eq!(state, recorded),
+            other => panic!("expected NotResponding, got {other:?}"),
+        }
+        assert!(dir.join(PIDFILE).exists(), "live server's pidfile is kept");
+        let shared = share_for_in(&dir, &todo).expect("busy server is still shared");
+        assert_eq!(shared.url, recorded.url);
+    }
+
+    #[test]
+    fn lifetime_lock_is_exclusive_until_released() {
+        let dir = temp_dir("lifetime-lock");
+        assert!(!lock_held(&dir).unwrap(), "no lock file, no server");
+        let first = acquire_lifetime_lock(&dir).unwrap().expect("lock free");
+        assert!(lock_held(&dir).unwrap());
+        assert!(matches!(lookup(&dir), Server::Starting));
+        assert!(
+            acquire_lifetime_lock(&dir).unwrap().is_none(),
+            "a second server fails fast"
+        );
+        drop(first);
+        assert!(!lock_held(&dir).unwrap());
+        assert!(acquire_lifetime_lock(&dir).unwrap().is_some());
+    }
+
+    #[test]
+    fn repeated_drain_errors_are_logged_once() {
+        let mut log = ErrorLog::default();
+        let err = || Some("inbox write failed: denied".to_string());
+        assert_eq!(log.fresh(err()), err());
+        assert_eq!(log.fresh(err()), None);
+        assert_eq!(log.fresh(Some("other".into())), Some("other".into()));
+        assert_eq!(log.fresh(None), None);
+        assert_eq!(
+            log.fresh(err()),
+            err(),
+            "a recurrence after recovery is new"
+        );
     }
 
     #[test]
@@ -562,16 +797,45 @@ mod tests {
         fs::write(&todo, "existing\n").unwrap();
         assert_eq!(
             drain_once(&todo, &dir.join("done.txt"), Config::default),
-            None,
+            Drained::default(),
             "no inbox, nothing to do"
         );
         fs::write(dir.join("inbox.txt"), "buy milk\n").unwrap();
-        let msg = drain_once(&todo, &dir.join("done.txt"), Config::default).unwrap();
-        assert_eq!(msg, "merged 1 from inbox");
+        let tick = drain_once(&todo, &dir.join("done.txt"), Config::default);
+        assert_eq!(tick.error, None);
+        assert_eq!(tick.events, ["merged 1 from inbox"]);
         let body = fs::read_to_string(&todo).unwrap();
         assert!(body.starts_with("existing\n"));
         assert!(body.contains("buy milk"));
         assert!(!dir.join("inbox.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_once_keeps_a_todo_edit_made_while_the_guard_ran() {
+        use crate::hooks::HookConfig;
+        let dir = temp_dir("drain-race");
+        let todo = dir.join("todo.txt");
+        fs::write(&todo, "existing\n").unwrap();
+        // The guard stands in for a TUI/CLI write landing mid-drain.
+        let guard = dir.join("guard.sh");
+        crate::hooks::write_executable(
+            &guard,
+            "#!/bin/sh\necho 'edited meanwhile' >> \"$TUXEDO_TODO_FILE\"\n",
+        );
+        let cfg = || Config {
+            hooks: HookConfig {
+                before_mutation: Some(guard.clone()),
+                ..HookConfig::default()
+            },
+            ..Config::default()
+        };
+        fs::write(dir.join("inbox.txt"), "buy milk\n").unwrap();
+        let tick = drain_once(&todo, &dir.join("done.txt"), cfg);
+        assert_eq!(tick.error, None);
+        let body = fs::read_to_string(&todo).unwrap();
+        assert!(body.starts_with("existing\nedited meanwhile\n"), "{body}");
+        assert!(body.contains("buy milk"), "{body}");
     }
 
     #[cfg(unix)]
@@ -596,16 +860,24 @@ mod tests {
         };
         fs::write(dir.join("deny"), "").unwrap();
         fs::write(dir.join("inbox.txt"), "buy milk\n").unwrap();
-        let msg = drain_once(&todo, &dir.join("done.txt"), cfg).unwrap();
-        assert!(msg.contains("no"), "{msg}");
+        let tick = drain_once(&todo, &dir.join("done.txt"), cfg);
+        let err = tick.error.unwrap();
+        assert!(err.contains("no"), "{err}");
         assert_eq!(fs::read_to_string(&todo).unwrap(), "existing\n");
 
-        // A vetoed batch is dropped, as in the TUI drain.
+        // A vetoed capture leaves the inbox for the rejected file.
         assert!(!dir.join("inbox.txt").exists());
+        assert!(!inbox::staging_path_for(&todo).exists());
+        assert!(
+            fs::read_to_string(inbox::rejected_path_for(&todo))
+                .unwrap()
+                .contains("buy milk")
+        );
         fs::remove_file(dir.join("deny")).unwrap();
         fs::write(dir.join("inbox.txt"), "buy milk\n").unwrap();
-        let msg = drain_once(&todo, &dir.join("done.txt"), cfg).unwrap();
-        assert_eq!(msg, "merged 1 from inbox");
+        let tick = drain_once(&todo, &dir.join("done.txt"), cfg);
+        assert_eq!(tick.error, None);
+        assert_eq!(tick.events, ["merged 1 from inbox"]);
         assert!(fs::read_to_string(&todo).unwrap().contains("buy milk"));
         assert_eq!(
             fs::read_to_string(dir.join("events")).unwrap(),

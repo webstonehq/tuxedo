@@ -271,11 +271,14 @@ pub struct DrainReport {
     pub skipped: usize,
     /// A lock/read/write/cleanup failure message, if any.
     pub error: Option<String>,
+    /// todo.txt changed on disk since the caller's last reconcile; the drain
+    /// adopted it before merging.
+    pub reloaded: bool,
 }
 
 impl DrainReport {
     /// True when nothing happened and there was no error — the common case.
     pub fn is_noop(&self) -> bool {
-        self.merged == 0 && self.skipped == 0 && self.error.is_none()
+        self.merged == 0 && self.skipped == 0 && self.error.is_none() && !self.reloaded
     }
 }

@@ -104,16 +104,29 @@ impl App {
 
     /// Visual `p`: step the cursor task's priority to the next in the ring
     /// and give every selected task that priority, so they move in lockstep.
+    /// Done tasks are skipped: a priority in front of `x` would turn the
+    /// line into an open task (the single-task `p` refuses them too).
     pub fn cycle_priority_selected(&mut self) {
+        let tasks = self.store.tasks();
+        let open = |i: usize| tasks.get(i).filter(|t| !t.done);
+        if self.selection.iter().all(|i| open(i).is_none()) {
+            self.flash("selection is all done: press x to reactivate first");
+            return;
+        }
         let current = self
             .cur_abs()
             .filter(|i| self.selection.is_selected(*i))
-            .or_else(|| self.selection.iter().next())
-            .and_then(|i| self.store.tasks().get(i))
+            .and_then(open)
+            .or_else(|| self.selection.iter().find_map(open))
             .and_then(|t| t.priority);
         let next = todo::next_in_cycle(current, &self.prefs.priority_presets);
         let label = next.map_or_else(|| "no priority".to_string(), |p| format!("({p})"));
-        if self.update_selected(&label, |t| t.set_priority(next).map_err(TagError::Parse)) {
+        if self.update_selected(&label, |t| {
+            if t.done {
+                return Ok(());
+            }
+            t.set_priority(next).map_err(TagError::Parse)
+        }) {
             self.record_change(Repeatable::CyclePriority);
         }
     }
@@ -138,8 +151,9 @@ impl App {
     /// (each from its own column; tasks at an edge stay put) or into one
     /// column, as one undo step. With a `done_status`, a move that would
     /// complete or reopen a selected task is refused: `x` completes a
-    /// selection with its recurrence and parent cascade.
-    pub(super) fn move_status_selected(&mut self, mv: StatusMove) {
+    /// selection with its recurrence and parent cascade. True when the move
+    /// went through (including when every task already had its column).
+    pub(super) fn move_status_selected(&mut self, mv: StatusMove) -> bool {
         let columns = self.status_columns();
         let statuses = self.prefs.statuses.clone();
         let flips = self
@@ -152,7 +166,7 @@ impl App {
             });
         if flips {
             self.flash("selection would complete or reopen tasks: use x");
-            return;
+            return false;
         }
         let edited = self.update_selected(&mv.label(), |t| {
             let Ok(value) = mv.target(&statuses, &columns, t) else {
@@ -165,6 +179,7 @@ impl App {
         if edited {
             self.record_change(Repeatable::Status(mv));
         }
+        edited
     }
 
     /// Bulk-complete every task in the selection that isn't already done.
@@ -298,5 +313,43 @@ mod tests {
         // An explicit time replaces the stored one.
         app.set_due_on_selected(Some("2026-06-02T08:00"));
         assert_eq!(app.tasks()[0].raw, "a due:2026-06-02T08:00");
+    }
+
+    const DONE: &str = "x 2026-05-06 2026-05-01 foo";
+
+    #[test]
+    fn bulk_priority_skips_done_tasks_and_dot_replay_too() {
+        let mut app = build_app(&format!("a\n{DONE}\nc\n"));
+        for i in 0..3 {
+            app.selection.toggle(i);
+        }
+        app.mode = Mode::Visual;
+        app.cycle_priority_selected();
+        let first = app.tasks()[0].priority;
+        assert!(first.is_some());
+        assert_eq!(app.tasks()[2].priority, first);
+        assert_eq!(app.tasks()[1].raw, DONE);
+        assert!(app.tasks()[1].done);
+        app.repeat_last();
+        assert_ne!(app.tasks()[0].priority, first);
+        assert_eq!(app.tasks()[1].raw, DONE);
+        assert!(app.tasks()[1].done);
+        let disk = std::fs::read_to_string(&app.file_path).expect("read todo file");
+        assert!(disk.lines().any(|l| l == DONE), "{disk}");
+    }
+
+    #[test]
+    fn bulk_priority_on_all_done_selection_flashes() {
+        let mut app = build_app(&format!("a\n{DONE}\n"));
+        app.selection.toggle(1);
+        app.mode = Mode::Visual;
+        app.cycle_priority_selected();
+        assert_eq!(app.tasks()[1].raw, DONE);
+        assert_eq!(
+            app.flash_active(),
+            Some("selection is all done: press x to reactivate first")
+        );
+        app.repeat_last();
+        assert_eq!(app.flash_active(), Some("nothing to repeat"));
     }
 }

@@ -17,6 +17,7 @@ use crate::{nl, todo};
 pub const FILENAME: &str = "inbox.txt";
 pub const STAGING_FILENAME: &str = "inbox.txt.tuxedo-staging";
 pub const LOCK_FILENAME: &str = "inbox.txt.tuxedo-lock";
+pub const REJECTED_FILENAME: &str = "inbox.rejected.txt";
 
 /// Sibling `inbox.txt` next to the given todo.txt path. Falls back to
 /// the current directory if `todo_path` has no parent.
@@ -44,6 +45,30 @@ pub fn staging_path_for(todo_path: &Path) -> PathBuf {
 /// reclaimed.
 pub fn lock_path_for(todo_path: &Path) -> PathBuf {
     sibling(todo_path, LOCK_FILENAME)
+}
+
+/// Where inbox captures the `before_mutation` hook vetoed are kept, one
+/// task line each, so a veto never silently drops what was captured.
+/// Append-only: tuxedo never reads it back; the user can move lines back
+/// into `inbox.txt` once the hook would accept them.
+pub fn rejected_path_for(todo_path: &Path) -> PathBuf {
+    sibling(todo_path, REJECTED_FILENAME)
+}
+
+/// Append `lines` to the rejected-captures file, creating it if needed.
+/// The drain calls this under the inbox lock.
+pub fn append_rejected(todo_path: &Path, lines: &[String]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut buf = String::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
+    for line in lines {
+        buf.push_str(line);
+        buf.push('\n');
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(rejected_path_for(todo_path))?
+        .write_all(buf.as_bytes())
 }
 
 /// Acquire the inbox lock. The returned guard holds an exclusive

@@ -16,13 +16,23 @@
 //! Access is gated by a 64-character token embedded in the URL path
 //! (`/t/<token>/...`). The token is generated once and persisted in
 //! the user's `config.toml` so a phone bookmark survives a relaunch.
+//!
+//! The HTTP/1.x server is hand-rolled on `std::net` and deliberately
+//! small: one request per connection, each connection on its own thread
+//! (at most [`MAX_CONNECTIONS`] at once), a deadline for the whole request,
+//! and hard caps on header and body size. Anything a LAN client sends can
+//! at worst occupy one connection slot until its deadline.
 
+use std::borrow::Cow;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::config::Config;
 use crate::inbox;
@@ -31,6 +41,21 @@ pub mod assets;
 pub mod daemon;
 pub mod net;
 pub mod qr;
+
+/// Connections served at once; further ones are closed unanswered until a
+/// slot frees up.
+const MAX_CONNECTIONS: usize = 32;
+/// Cap on the request line plus headers.
+const MAX_HEAD: usize = 8 * 1024;
+/// Cap on a request body. The only body is one captured line.
+const MAX_BODY: usize = 16 * 1024;
+/// Time a client gets to deliver its whole request (and per response write).
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// After responding, unread request bytes are drained for at most this long
+/// (and at most [`LINGER_MAX`] bytes) so closing doesn't reset the
+/// connection before the client has read the response.
+const LINGER: Duration = Duration::from_millis(500);
+const LINGER_MAX: usize = 64 * 1024;
 
 /// Public-facing handle returned to the TUI after a successful bind.
 /// Contains the rendered QR text and the URL so the share overlay can
@@ -52,30 +77,23 @@ pub struct ShareInfo {
 /// OS reaps it. There is no explicit shutdown — the server has no
 /// state to flush, and the TUI controls its own lifetime.
 pub fn start(todo_path: PathBuf, token: String, port: u16) -> Result<ShareInfo> {
-    let bind = format!("0.0.0.0:{port}");
-    let server = Server::http(bind.as_str()).map_err(|e| anyhow!("bind {bind} failed: {e}"))?;
-    let actual_port = match server.server_addr() {
-        tiny_http::ListenAddr::IP(addr) => addr.port(),
-        other => return Err(anyhow!("unexpected listen address: {other:?}")),
-    };
+    let listener = TcpListener::bind(("0.0.0.0", port))
+        .map_err(|e| anyhow!("bind 0.0.0.0:{port} failed: {e}"))?;
+    let actual_port = listener
+        .local_addr()
+        .context("reading bound address")?
+        .port();
     let lan_ip = net::discover_lan_ip();
     let url = format!("http://{lan_ip}:{actual_port}/t/{token}/");
     let qr = qr::render(&url).context("rendering QR")?;
 
-    // Move the token and path into the worker. Arc lets us hand
-    // immutable refs to per-connection handlers without cloning the
-    // 64-byte token / PathBuf each request.
+    // Arc lets every connection thread share the token and path without
+    // cloning them per request.
     let token_arc: Arc<str> = Arc::from(token.as_str());
     let path_arc: Arc<Path> = Arc::from(todo_path.as_path());
     thread::Builder::new()
         .name("tuxedo-capture-server".into())
-        .spawn(move || {
-            for request in server.incoming_requests() {
-                if let Err(e) = handle(request, &path_arc, &token_arc) {
-                    eprintln!("tuxedo capture: request error: {e}");
-                }
-            }
-        })
+        .spawn(move || accept_loop(&listener, &path_arc, &token_arc))
         .context("spawning capture-server thread")?;
 
     Ok(ShareInfo {
@@ -113,55 +131,332 @@ pub fn persist(info: &ShareInfo) -> std::io::Result<()> {
     cfg.save()
 }
 
-fn handle(req: Request, todo_path: &Path, token: &str) -> Result<()> {
+/// Accept connections forever, each on its own thread so one slow client
+/// can't hold up the rest. Over [`MAX_CONNECTIONS`] the new connection is
+/// dropped.
+fn accept_loop(listener: &TcpListener, todo_path: &Arc<Path>, token: &Arc<str>) {
+    let active = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            // Out of descriptors and the like: back off instead of spinning.
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        };
+        if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        let slot = ConnSlot(Arc::clone(&active));
+        let (todo_path, token) = (Arc::clone(todo_path), Arc::clone(token));
+        // A failed spawn drops the closure, which frees the slot and closes
+        // the connection.
+        let _ = thread::Builder::new()
+            .name("tuxedo-capture-conn".into())
+            .spawn(move || {
+                let _slot = slot;
+                serve_connection(stream, &todo_path, &token);
+            });
+    }
+}
+
+/// One occupied connection slot, released on drop.
+struct ConnSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A client connection with the deadline its request must arrive by.
+struct Conn {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Conn {
+    /// `read` bounded by the request deadline.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+
+    /// Read the request line and headers. Bytes read past the blank line
+    /// (the start of the body) are returned alongside.
+    fn read_head(&mut self) -> Result<(Vec<u8>, Vec<u8>), HeadError> {
+        let mut buf = Vec::with_capacity(1024);
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = self.read(&mut chunk).map_err(|_| HeadError::Gone)?;
+            if n == 0 {
+                return Err(HeadError::Gone);
+            }
+            let from = buf.len().saturating_sub(3);
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(at) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = from + at;
+                if end > MAX_HEAD {
+                    return Err(HeadError::Reject(431));
+                }
+                let rest = buf.split_off(end + 4);
+                buf.truncate(end);
+                return Ok((buf, rest));
+            }
+            if buf.len() > MAX_HEAD {
+                return Err(HeadError::Reject(431));
+            }
+        }
+    }
+
+    /// The request body: exactly `Content-Length` bytes (already capped at
+    /// [`MAX_BODY`]), answering `Expect: 100-continue` first.
+    fn read_body(&mut self, req: &mut Request) -> io::Result<Vec<u8>> {
+        let mut body = std::mem::take(&mut req.buffered);
+        body.truncate(req.content_length);
+        if body.len() < req.content_length && req.expect_continue {
+            self.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        }
+        let mut chunk = [0u8; 4096];
+        while body.len() < req.content_length {
+            let want = (req.content_length - body.len()).min(chunk.len());
+            let n = self.read(&mut chunk[..want])?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        Ok(body)
+    }
+
+    /// Send `resp`, then close: stop writing, drain whatever the client is
+    /// still sending for a moment, and drop the socket.
+    fn finish(mut self, resp: &Response, http10: bool) {
+        if self.stream.write_all(&resp.encode(http10)).is_err() {
+            return;
+        }
+        let _ = self.stream.flush();
+        let _ = self.stream.shutdown(Shutdown::Write);
+        self.deadline = Instant::now() + LINGER;
+        let mut sink = [0u8; 4096];
+        let mut drained = 0;
+        while drained < LINGER_MAX {
+            match self.read(&mut sink) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => drained += n,
+            }
+        }
+    }
+}
+
+/// Why no request could be read.
+enum HeadError {
+    /// The client closed, stalled past the deadline, or errored: there is
+    /// nobody worth answering.
+    Gone,
+    /// Answer with this status and close.
+    Reject(u16),
+}
+
+/// A parsed request head. The body stays on the socket until a route asks
+/// for it, so unauthenticated requests never make the server read one.
+#[derive(Debug)]
+struct Request {
+    method: String,
+    /// The raw request target, query string included.
+    url: String,
+    http10: bool,
+    content_length: usize,
+    expect_continue: bool,
+    /// Body bytes that arrived together with the head.
+    buffered: Vec<u8>,
+}
+
+impl Request {
+    /// Parse the head. `Err` carries the status to reject it with.
+    fn parse(head: &[u8], buffered: Vec<u8>) -> Result<Self, u16> {
+        let head = std::str::from_utf8(head).map_err(|_| 400u16)?;
+        let mut lines = head.split("\r\n");
+        let mut parts = lines.next().unwrap_or_default().split(' ');
+        let (Some(method), Some(url), Some(version), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(400);
+        };
+        if method.is_empty() || !url.starts_with('/') {
+            return Err(400);
+        }
+        if !version.starts_with("HTTP/1.") {
+            return Err(505);
+        }
+        let mut content_length: Option<usize> = None;
+        let mut expect_continue = false;
+        for line in lines {
+            let (name, value) = line.split_once(':').ok_or(400u16)?;
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                // Parsed as u64 so an absurd length is "too large", not
+                // "malformed".
+                let len: u64 = value.parse().map_err(|_| 400u16)?;
+                if content_length.is_some_and(|prev| prev as u64 != len) {
+                    return Err(400);
+                }
+                if len > MAX_BODY as u64 {
+                    return Err(413);
+                }
+                content_length = Some(len as usize);
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                return Err(411);
+            } else if name.eq_ignore_ascii_case("expect") {
+                expect_continue = value.eq_ignore_ascii_case("100-continue");
+            }
+        }
+        Ok(Self {
+            method: method.to_string(),
+            url: url.to_string(),
+            http10: version == "HTTP/1.0",
+            content_length: content_length.unwrap_or(0),
+            expect_continue,
+            buffered,
+        })
+    }
+}
+
+/// A response; always sent with `Connection: close`.
+struct Response {
+    status: u16,
+    headers: Vec<(&'static str, Cow<'static, str>)>,
+    body: Cow<'static, [u8]>,
+}
+
+impl Response {
+    fn new(status: u16, content_type: &'static str, body: impl Into<Cow<'static, [u8]>>) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type", Cow::Borrowed(content_type))],
+            body: body.into(),
+        }
+    }
+
+    fn text(status: u16, body: impl Into<Cow<'static, [u8]>>) -> Self {
+        Self::new(status, "text/plain; charset=utf-8", body)
+    }
+
+    fn not_found() -> Self {
+        Self::text(404, &b"not found"[..])
+    }
+
+    fn redirect(location: String) -> Self {
+        Self {
+            status: 308,
+            headers: vec![("Location", Cow::Owned(location))],
+            body: Cow::Borrowed(&[]),
+        }
+    }
+
+    /// Serialize with the status line in the request's HTTP version.
+    fn encode(&self, http10: bool) -> Vec<u8> {
+        let version = if http10 { "HTTP/1.0" } else { "HTTP/1.1" };
+        let mut out = Vec::with_capacity(160 + self.body.len());
+        let _ = write!(out, "{version} {} {}\r\n", self.status, reason(self.status));
+        for (name, value) in &self.headers {
+            let _ = write!(out, "{name}: {value}\r\n");
+        }
+        if self.status != 204 {
+            let _ = write!(out, "Content-Length: {}\r\n", self.body.len());
+        }
+        out.extend_from_slice(b"Connection: close\r\n\r\n");
+        out.extend_from_slice(&self.body);
+        out
+    }
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        404 => "Not Found",
+        408 => "Request Timeout",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        505 => "HTTP Version Not Supported",
+        _ => "",
+    }
+}
+
+/// Read one request off `stream`, answer it, and close the connection.
+fn serve_connection(stream: TcpStream, todo_path: &Path, token: &str) {
+    if stream.set_write_timeout(Some(IO_TIMEOUT)).is_err() {
+        return;
+    }
+    let mut conn = Conn {
+        stream,
+        deadline: Instant::now() + IO_TIMEOUT,
+    };
+    let (head, buffered) = match conn.read_head() {
+        Ok(read) => read,
+        Err(HeadError::Gone) => return,
+        Err(HeadError::Reject(status)) => return conn.finish(&reject(status), false),
+    };
+    let mut req = match Request::parse(&head, buffered) {
+        Ok(req) => req,
+        Err(status) => return conn.finish(&reject(status), false),
+    };
+    let resp = handle(&mut req, &mut conn, todo_path, token);
+    conn.finish(&resp, req.http10);
+}
+
+fn reject(status: u16) -> Response {
+    Response::text(status, reason(status).as_bytes())
+}
+
+fn handle(req: &mut Request, conn: &mut Conn, todo_path: &Path, token: &str) -> Response {
     // The icon is public: home-screen installers and favicon fetches may
     // request it outside the token context. Everything else, including the
     // manifest, lives under `/t/<token>/` so the manifest's relative
     // `start_url`/`scope` resolve back to the tokenized page.
-    if *req.method() == Method::Get && req.url() == "/icon.svg" {
-        return respond(
-            req,
+    if req.method == "GET" && req.url == "/icon.svg" {
+        return Response::new(
             200,
             "image/svg+xml; charset=utf-8",
-            assets::ICON_SVG.as_bytes().to_vec(),
+            assets::ICON_SVG.as_bytes(),
         );
     }
 
-    let path = req.url().to_string();
-    let Some(rest) = strip_token_prefix(&path, token) else {
-        return respond(req, 404, "text/plain; charset=utf-8", b"not found".to_vec());
+    let Some(rest) = strip_token_prefix(&req.url, token) else {
+        return Response::not_found();
     };
 
-    match (req.method().clone(), rest.as_str()) {
+    match (req.method.as_str(), rest.as_str()) {
         // Relative asset links (the manifest) only resolve under the
         // trailing-slash form, so normalize `/t/<token>` to it.
-        (Method::Get, "") => redirect(req, &format!("{path}/")),
-        (Method::Get, "/") => respond(
-            req,
+        ("GET", "") => Response::redirect(format!("{}/", req.url)),
+        ("GET", "/") => Response::new(
             200,
             "text/html; charset=utf-8",
-            assets::INDEX_HTML.as_bytes().to_vec(),
+            assets::INDEX_HTML.as_bytes(),
         ),
-        (Method::Get, "/manifest.webmanifest") => respond(
-            req,
+        ("GET", "/manifest.webmanifest") => Response::new(
             200,
             "application/manifest+json; charset=utf-8",
-            assets::MANIFEST.as_bytes().to_vec(),
+            assets::MANIFEST.as_bytes(),
         ),
-        (Method::Get, "/tasks") => {
-            let body = build_tasks_view(todo_path)?;
-            respond(req, 200, "text/plain; charset=utf-8", body.into_bytes())
-        }
-        (Method::Post, "/add") => handle_add(req, todo_path),
+        ("GET", "/tasks") => match build_tasks_view(todo_path) {
+            Ok(body) => Response::text(200, body.into_bytes()),
+            Err(e) => Response::text(500, format!("read failed: {e}").into_bytes()),
+        },
+        ("POST", "/add") => handle_add(req, conn, todo_path),
         // Identity probe for `tuxedo serve stop|status` and the TUI: a
         // pidfile is trusted only when its port answers with its pid.
-        (Method::Get, "/pid") => respond(
-            req,
-            200,
-            "text/plain; charset=utf-8",
-            std::process::id().to_string().into_bytes(),
-        ),
-        _ => respond(req, 404, "text/plain; charset=utf-8", b"not found".to_vec()),
+        ("GET", "/pid") => Response::text(200, std::process::id().to_string().into_bytes()),
+        _ => Response::not_found(),
     }
 }
 
@@ -183,35 +478,22 @@ fn strip_token_prefix(path: &str, token: &str) -> Option<String> {
     }
 }
 
-fn handle_add(mut req: Request, todo_path: &Path) -> Result<()> {
-    let mut body = String::new();
-    req.as_reader()
-        .read_to_string(&mut body)
-        .context("reading POST body")?;
+fn handle_add(req: &mut Request, conn: &mut Conn, todo_path: &Path) -> Response {
+    let Ok(body) = conn.read_body(req) else {
+        return reject(408);
+    };
+    let Ok(body) = String::from_utf8(body) else {
+        return Response::text(400, &b"body is not UTF-8"[..]);
+    };
     let Some(text) = net::parse_form_text(&body) else {
-        return respond(
-            req,
-            400,
-            "text/plain; charset=utf-8",
-            b"missing text".to_vec(),
-        );
+        return Response::text(400, &b"missing text"[..]);
     };
     if text.trim().is_empty() {
-        return respond(
-            req,
-            400,
-            "text/plain; charset=utf-8",
-            b"empty text".to_vec(),
-        );
+        return Response::text(400, &b"empty text"[..]);
     }
     match net::append_to_inbox(todo_path, &text) {
-        Ok(()) => respond(req, 204, "text/plain; charset=utf-8", Vec::new()),
-        Err(e) => respond(
-            req,
-            500,
-            "text/plain; charset=utf-8",
-            format!("write failed: {e}").into_bytes(),
-        ),
+        Ok(()) => Response::text(204, &b""[..]),
+        Err(e) => Response::text(500, format!("write failed: {e}").into_bytes()),
     }
 }
 
@@ -238,22 +520,6 @@ fn build_tasks_view(todo_path: &Path) -> Result<String> {
     out.push_str("--- inbox (pending) ---\n");
     out.push_str(&inbox_body);
     Ok(out)
-}
-
-fn respond(req: Request, status: u16, content_type: &str, body: Vec<u8>) -> Result<()> {
-    let header = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes())
-        .map_err(|_| anyhow!("invalid content-type header"))?;
-    let len = body.len();
-    let cursor = std::io::Cursor::new(body);
-    let resp = Response::new(StatusCode(status), vec![header], cursor, Some(len), None);
-    req.respond(resp).context("writing response")
-}
-
-fn redirect(req: Request, location: &str) -> Result<()> {
-    let header = Header::from_bytes(&b"Location"[..], location.as_bytes())
-        .map_err(|_| anyhow!("invalid location header"))?;
-    req.respond(Response::empty(StatusCode(308)).with_header(header))
-        .context("writing response")
 }
 
 #[cfg(test)]
@@ -397,5 +663,101 @@ mod tests {
         let resp = http_get(port, &format!("/t/{token}"));
         assert!(resp.starts_with("HTTP/1.0 308"), "{resp}");
         assert!(resp.contains(&format!("Location: /t/{token}/")), "{resp}");
+    }
+
+    /// Send `request` verbatim and return the whole response (the server
+    /// closes after one).
+    fn raw_request(port: u16, request: &[u8]) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(request).unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    fn serve_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("tuxedo-serve-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn absurd_content_length_is_rejected_and_the_server_keeps_serving() {
+        // tiny_http allocated `Content-Length` bytes to drain an unread body
+        // and aborted the process on this one.
+        let (port, token) = start_test_server("huge-length");
+        let resp = raw_request(
+            port,
+            b"POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 18446744073709551615\r\n\r\n",
+        );
+        assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+        let resp = http_get(port, &format!("/t/{token}/pid"));
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+        assert!(resp.ends_with(&std::process::id().to_string()), "{resp}");
+    }
+
+    #[test]
+    fn stalled_body_does_not_block_other_requests() {
+        use std::io::Write;
+        let (port, token) = start_test_server("stalled");
+        // Promise a body and never send it, on both an unauthenticated route
+        // and the one that reads bodies.
+        let mut stalled = Vec::new();
+        for path in ["/nope".to_string(), format!("/t/{token}/add")] {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "POST {path} HTTP/1.1\r\nContent-Length: 2000\r\n\r\n").unwrap();
+            stalled.push(s);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        let resp = http_get(port, &format!("/t/{token}/pid"));
+        assert!(resp.starts_with("HTTP/1.0 200"), "{resp}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(stalled);
+    }
+
+    #[test]
+    fn add_appends_and_caps_the_body() {
+        let (port, token) = start_test_server("add");
+        let inbox = serve_dir("add").join("inbox.txt");
+        let body = "text=buy+milk";
+        let resp = raw_request(
+            port,
+            format!(
+                "POST /t/{token}/add HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        assert!(resp.starts_with("HTTP/1.1 204"), "{resp}");
+        assert_eq!(std::fs::read_to_string(&inbox).unwrap(), "buy milk\n");
+
+        let big = format!("text={}", "a".repeat(MAX_BODY));
+        let resp = raw_request(
+            port,
+            format!(
+                "POST /t/{token}/add HTTP/1.1\r\nContent-Length: {}\r\n\r\n{big}",
+                big.len()
+            )
+            .as_bytes(),
+        );
+        assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+        assert_eq!(std::fs::read_to_string(&inbox).unwrap(), "buy milk\n");
+    }
+
+    #[test]
+    fn oversized_headers_are_rejected() {
+        let (port, token) = start_test_server("big-head");
+        let resp = raw_request(
+            port,
+            format!(
+                "GET /t/{token}/pid HTTP/1.1\r\nX-Pad: {}\r\n\r\n",
+                "a".repeat(MAX_HEAD)
+            )
+            .as_bytes(),
+        );
+        assert!(resp.starts_with("HTTP/1.1 431"), "{resp}");
     }
 }

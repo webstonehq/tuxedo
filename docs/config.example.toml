@@ -46,10 +46,10 @@ relative_dates = false
 
 # --- List ------------------------------------------------------------------
 
-# Task order: "priority", "due" or "file".
+# Task order: "priority", "due", "file" or "status".
 sort = "priority"
 
-# Grouping: "auto" (follows sort), "none", "priority" or "due". Set with `fg`.
+# Grouping: "auto" (follows sort), "none", "priority", "due" or "status". Set with `fg`.
 group_by = "auto"
 
 # Show completed tasks in the main list.

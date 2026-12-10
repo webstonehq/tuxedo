@@ -512,6 +512,44 @@ fn settings_overlay() {
     snapshot_app("settings_overlay", &app);
 }
 
+/// On an 80x24 terminal the settings rows fit once the spacer and blank
+/// separators drop, so the last rows aren't cut off.
+#[test]
+fn settings_fit_an_80x24_terminal() {
+    let mut app = make_app();
+    app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
+    app.mode = Mode::Settings;
+    let text = render_text(&app, 80, 24);
+    for row in [
+        "FILES",
+        "search mode",
+        "KEYBINDINGS",
+        "press ? for the full list",
+    ] {
+        assert!(text.contains(row), "{row:?} missing:\n{text}");
+    }
+    assert!(!text.contains("j/k scroll"), "{text}");
+}
+
+/// Shorter still, the settings scroll: a range hint shows, and scrolling to
+/// the end (clamped from an overshoot) reveals the last row.
+#[test]
+fn settings_scroll_on_a_short_terminal() {
+    let mut app = make_app();
+    app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
+    app.mode = Mode::Settings;
+    let top = render_text(&app, 80, 14);
+    assert!(top.contains("FILES"), "{top}");
+    assert!(top.contains("j/k scroll · 1–11 of 22"), "{top}");
+    assert!(!top.contains("press ? for the full list"), "{top}");
+
+    app.set_help_scroll(u16::MAX);
+    let end = render_text(&app, 80, 14);
+    assert_eq!(app.help_scroll(), 11, "clamped to the last full page");
+    assert!(end.contains("press ? for the full list"), "{end}");
+    assert!(end.contains("12–22 of 22"), "{end}");
+}
+
 #[test]
 fn command_palette_unfiltered() {
     let mut app = make_app();
@@ -565,6 +603,24 @@ fn insert_dialog_long_task_wraps() {
     );
     app.draft_home();
     snapshot_app("insert_dialog_long_task_wraps", &app);
+}
+
+/// Below the dialog's minimum width the dialog shrinks to the terminal, and
+/// its height follows the wrap at that real width: every draft row shows.
+#[test]
+fn insert_dialog_on_a_narrow_terminal_shows_every_wrapped_row() {
+    let mut app = make_app();
+    app.prefs.layout.left = false;
+    app.prefs.layout.right = false;
+    app.mode = Mode::Insert;
+    // 60 characters of distinct words.
+    let words: Vec<String> = (1..=15).map(|i| format!("w{i:02}")).collect();
+    app.draft_set(words.join(" ") + " ");
+    app.draft_home();
+    let text = render_text(&app, 30, 24);
+    for w in &words {
+        assert!(text.contains(w.as_str()), "{w} missing:\n{text}");
+    }
 }
 
 /// The autocomplete popup anchors below the grown dialog, not over the

@@ -158,9 +158,15 @@ pub fn sort_by_prefs(idxs: &mut [usize], tasks: &[Task], sort: Sort, statuses: &
         Sort::Priority => idxs.sort_by(cmp_priority(tasks)),
         Sort::Due => idxs.sort_by(cmp_due(tasks)),
         Sort::Status => {
-            // Stable: priority inside a column, file order on ties.
-            idxs.sort_by_key(|&i| tasks[i].priority.unwrap_or('Z'));
-            idxs.sort_by_key(|&i| statuses.rank(&tasks[i]));
+            // Stable: priority inside a column (unprioritized after `(Z)`),
+            // file order on ties.
+            idxs.sort_by(|&a, &b| {
+                let (ta, tb) = (&tasks[a], &tasks[b]);
+                statuses
+                    .rank(ta)
+                    .cmp(&statuses.rank(tb))
+                    .then_with(|| cmp_prio(ta.priority, tb.priority))
+            });
         }
         Sort::File => { /* preserve order */ }
     }
@@ -673,6 +679,16 @@ big rocks due:2026-08-01
         let mut indices: Vec<usize> = (0..tasks.len()).collect();
         sort_by_prefs(&mut indices, &tasks, Sort::Status, &board());
         assert_eq!(indices, [4, 3, 1, 5, 2, 0]);
+    }
+
+    #[test]
+    fn status_sort_ranks_unprioritized_after_z_within_a_column() {
+        let tasks = crate::todo::parse_file(
+            "none status:todo\n(Z) z status:todo\n(A) a status:todo\nnone2 status:todo\n",
+        );
+        let mut indices: Vec<usize> = (0..tasks.len()).collect();
+        sort_by_prefs(&mut indices, &tasks, Sort::Status, &board());
+        assert_eq!(indices, [2, 1, 0, 3]);
     }
 
     #[test]

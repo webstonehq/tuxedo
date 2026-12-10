@@ -127,6 +127,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let dlg_w: u16 = (u32::from(center_area.width) * 4 / 5)
                 .clamp(u32::from(DIALOG_MIN_W), u32::from(DIALOG_MAX_W))
                 as u16;
+            // `centered_in` shrinks the dialog to the frame on narrow
+            // terminals; wrap the draft at the width it is drawn at.
+            let dlg_w = dlg_w.min(area.width);
             let dlg = centered_in(area, dlg_w, dialog::height(app, dlg_w));
             frame.render_widget(Clear, dlg);
             dialog::render(frame, dlg, app);

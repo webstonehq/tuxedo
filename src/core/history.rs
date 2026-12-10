@@ -82,6 +82,21 @@ impl History {
     pub fn len(&self) -> usize {
         self.stack.len()
     }
+
+    /// A hook rewrote `done.txt` from `from` (what we last wrote) to `to`.
+    /// The newest `done.txt` step on each stack — the one undo or redo checks
+    /// against the disk next — that expects `from` now expects `to`, so the
+    /// rewrite is taken back along with the step rather than reported as an
+    /// external edit.
+    pub(crate) fn retarget_done(&mut self, from: &str, to: &str) {
+        for stack in [&mut self.stack, &mut self.redo] {
+            if let Some(d) = stack.iter_mut().rev().find_map(|s| s.done.as_mut())
+                && d.after == from
+            {
+                d.after = to.to_string();
+            }
+        }
+    }
 }
 
 impl Store {
@@ -120,28 +135,30 @@ impl Store {
         done: Option<DoneUndo>,
         mutate: impl FnOnce(&mut Self) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let previous = self.tasks.clone();
-        let written = mutate(self).and_then(|value| {
-            match &done {
-                None => self.persist()?,
-                Some(d) => self.write_pair(&d.after, &d.before, &previous)?,
-            }
-            Ok(value)
-        });
-        match written {
-            Ok(value) => {
-                self.history.push_step(Step {
-                    tasks: previous,
-                    done,
-                });
-                self.post_commit(event);
+        self.with_write_lock(|store| {
+            let previous = store.tasks.clone();
+            let written = mutate(store).and_then(|value| {
+                match &done {
+                    None => store.persist()?,
+                    Some(d) => store.write_pair(&d.after, &d.before, &previous)?,
+                }
                 Ok(value)
+            });
+            match written {
+                Ok(value) => {
+                    store.history.push_step(Step {
+                        tasks: previous,
+                        done,
+                    });
+                    store.post_commit(event);
+                    Ok(value)
+                }
+                Err(e) => {
+                    store.tasks = previous;
+                    Err(e)
+                }
             }
-            Err(e) => {
-                self.tasks = previous;
-                Err(e)
-            }
-        }
+        })
     }
 
     pub fn undo(&mut self) -> UndoOutcome {
@@ -200,7 +217,12 @@ impl Store {
             return UndoOutcome::Error(e);
         }
         let current = std::mem::replace(&mut self.tasks, tasks);
-        if let Err(e) = self.write_undo(done.as_ref(), &current) {
+        let written = self.with_write_lock(|store| {
+            store.write_undo(done.as_ref(), &current)?;
+            store.post_commit(event);
+            Ok(())
+        });
+        if let Err(e) = written {
             let tasks = std::mem::replace(&mut self.tasks, current);
             self.history.source(dir).push_back(Step { tasks, done });
             return UndoOutcome::Error(e);
@@ -213,7 +235,6 @@ impl Store {
             }),
         };
         push_bounded(self.history.target(dir), inverse);
-        self.post_commit(event);
         UndoOutcome::Undone
     }
 
@@ -244,16 +265,32 @@ impl Store {
                 return Err(e);
             }
         } else {
-            self.persist()?;
+            // `persist` moves the baseline to the new body; keep the old one
+            // in case the rollback can't put the file back.
+            let previous_disk = std::mem::take(&mut self.last_disk);
+            if let Err(e) = self.persist() {
+                self.last_disk = previous_disk;
+                return Err(e);
+            }
             if let Err(e) = self.write_done(done) {
-                let body = todo::serialize(todo_rollback);
-                if todo::write_atomic(&self.file_path, &body).is_ok() {
-                    self.last_disk = body;
-                }
+                self.roll_back_todo(todo_rollback, previous_disk);
                 return Err(e);
             }
         }
         Ok(())
+    }
+
+    /// Best effort: put `todo.txt` back to `tasks` after the paired
+    /// `done.txt` write failed. Should that write fail too, the file keeps
+    /// the new body while the caller restores `tasks` in memory; going back
+    /// to `previous_disk` as the baseline makes the next `reconcile` reload
+    /// the file instead of taking it for ours and overwriting it.
+    fn roll_back_todo(&mut self, tasks: &[Task], previous_disk: String) {
+        let body = todo::serialize(tasks);
+        self.last_disk = match todo::write_atomic(&self.file_path, &body) {
+            Ok(()) => body,
+            Err(_) => previous_disk,
+        };
     }
 
     /// Write `body` to `done.txt` and make it the in-memory archive.
@@ -269,7 +306,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::test_support::build_store;
+    use crate::core::test_support::{block_persist, build_store};
 
     #[test]
     fn history_evicts_fifo_at_undo_limit() {
@@ -285,6 +322,25 @@ mod tests {
 
     fn raws(store: &Store) -> Vec<&str> {
         store.tasks().iter().map(|t| t.raw.as_str()).collect()
+    }
+
+    #[test]
+    fn failed_todo_rollback_leaves_the_new_body_for_reconcile_to_reload() {
+        let mut store = build_store("a\n");
+        let previous = store.tasks.clone();
+        // As in `write_pair`: todo.txt gains a task, then done.txt fails.
+        let previous_disk = std::mem::take(&mut store.last_disk);
+        store.tasks.push(todo::parse_line("b").expect("parse"));
+        store.persist().expect("persist");
+        {
+            let _blocked = block_persist(&store);
+            store.roll_back_todo(&previous, previous_disk);
+        }
+        store.tasks = previous;
+        // The rollback failed, so todo.txt still has "b": reconcile must
+        // load it rather than let the next write drop it.
+        assert_eq!(store.reconcile(), Reconcile::Reloaded);
+        assert_eq!(raws(&store), ["a", "b"]);
     }
 
     #[test]

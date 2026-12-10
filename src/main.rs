@@ -464,22 +464,25 @@ fn set_mouse_capture(on: bool) {
 #[cfg(target_os = "macos")]
 const LINK_OPENER: &str = "open";
 #[cfg(windows)]
-const LINK_OPENER: &str = "start";
+const LINK_OPENER: &str = "rundll32";
 #[cfg(not(any(target_os = "macos", windows)))]
 const LINK_OPENER: &str = "xdg-open";
 
 /// Build the system-opener command for `url`. All stdio is detached so the
 /// opener (or a browser it starts) can't write over the TUI; failures are
-/// reported from the exit status by [`reap_link_openers`].
+/// reported from the exit status by [`reap_link_openers`]. No shell is
+/// involved: `url` (already vetted by [`tuxedo::link`], which refuses
+/// anything an opener could read as an option) is a single argv entry.
 fn link_opener(url: &str) -> Command {
     #[cfg(windows)]
     let mut cmd = {
-        use std::os::windows::process::CommandExt;
-        // `start` takes its first quoted argument as a window title, hence
-        // the empty `""`. The URL goes through raw and quoted so cmd doesn't
-        // split it at `&` in a query string.
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", ""]).raw_arg(format!("\"{url}\""));
+        // `url.dll,FileProtocolHandler` hands the rest of the command line to
+        // ShellExecute verbatim. Encoding `"` (never valid unescaped in a
+        // URL) leaves an argument std passes unquoted, so the handler sees
+        // exactly the URL.
+        let mut cmd = Command::new(LINK_OPENER);
+        cmd.arg("url.dll,FileProtocolHandler")
+            .arg(url.replace('"', "%22"));
         cmd
     };
     #[cfg(not(windows))]
@@ -1100,6 +1103,10 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    // The settings screen scrolls on short terminals, sharing the help
+    // overlay's offset (the renderer clamps overshoots).
+    let row = app.help_scroll();
     match key.code {
         KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
         KeyCode::Char('T') => apply_action(app, Action::CycleTheme),
@@ -1114,6 +1121,14 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
         KeyCode::Char('f') => app.chord.arm('f'),
         KeyCode::Char('g') if app.chord.consume('f') => app.enter_pick_grouping(),
+        KeyCode::Char('j') | KeyCode::Down => app.set_help_scroll(row.saturating_add(1)),
+        KeyCode::Char('k') | KeyCode::Up => app.set_help_scroll(row.saturating_sub(1)),
+        KeyCode::Char('d') if ctrl => app.set_help_scroll(row.saturating_add(HELP_PAGE)),
+        KeyCode::Char('u') if ctrl => app.set_help_scroll(row.saturating_sub(HELP_PAGE)),
+        KeyCode::PageDown => app.set_help_scroll(row.saturating_add(HELP_PAGE)),
+        KeyCode::PageUp => app.set_help_scroll(row.saturating_sub(HELP_PAGE)),
+        KeyCode::Char('g') | KeyCode::Home => app.set_help_scroll(0),
+        KeyCode::Char('G') | KeyCode::End => app.set_help_scroll(u16::MAX),
         _ => {}
     }
 }
@@ -1517,7 +1532,10 @@ fn apply_action(app: &mut App, action: Action) {
             app.set_help_scroll(0);
             app.mode = Mode::Help;
         }
-        Action::OpenSettings => app.mode = Mode::Settings,
+        Action::OpenSettings => {
+            app.set_help_scroll(0);
+            app.mode = Mode::Settings;
+        }
         Action::OpenCommandPalette => {
             // Snapshot the current mode (Normal or Visual) so cancel/run
             // can restore it — otherwise opening the palette from Visual
@@ -2529,6 +2547,26 @@ mod tests {
         handle_key(&mut app, key('T'));
         handle_key(&mut app, key('g'));
         assert_eq!(app.mode, Mode::Settings, "`f T g` is not `fg`");
+    }
+
+    #[test]
+    fn settings_scroll_keys_move_the_shared_offset() {
+        let mut app = build_app();
+        app.set_help_scroll(7);
+        apply_action(&mut app, Action::OpenSettings);
+        assert_eq!(app.help_scroll(), 0, "opening settings starts at the top");
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('k'));
+        assert_eq!(app.help_scroll(), 1);
+        handle_key(&mut app, key('G'));
+        assert_eq!(app.help_scroll(), u16::MAX);
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.help_scroll(), 0);
+        // `fg` still opens the grouping picker rather than jumping to the top.
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::PickGrouping);
     }
 
     #[test]

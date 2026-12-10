@@ -237,11 +237,28 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     }
 
     // Path resolution: ./todo.txt (or, with search-up, the nearest ancestor
-    // todo.txt), then $TODO_FILE / $TODO_DIR / $DONE_FILE.
+    // todo.txt), then $TODO_FILE / $TODO_DIR / $DONE_FILE. With none of
+    // those, read-only commands show the bundled sample; mutating ones
+    // refuse, since writes to the throwaway sample would be lost (and
+    // `sync-vdir` would sync the sample against a real calendar).
     let cfg = Config::load();
     let search_up = rest.iter().any(|a| a == "--search-up") || search_parent_dirs(&cfg);
-    let crate::cli::Resolved { todo: path, done } =
-        crate::cli::resolve_path(None, search_up).context("resolving todo file")?;
+    let target = crate::cli::resolve_target(None, search_up).context("resolving todo file")?;
+    let crate::cli::Resolved { todo: path, done } = match target {
+        crate::cli::Target::File(r) => r,
+        crate::cli::Target::FirstRun if is_mutating_command(&cmd) => {
+            return Ok(Some(store_error(
+                args.json,
+                &cmd,
+                "no todo.txt found; set TODO_FILE or TODO_DIR, or run from the directory holding todo.txt",
+            )));
+        }
+        crate::cli::Target::FirstRun => {
+            let todo = crate::cli::sample_path().context("writing the sample todo file")?;
+            let done = crate::cli::done_path(&todo);
+            crate::cli::Resolved { todo, done }
+        }
+    };
     let body = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -315,6 +332,8 @@ fn is_mutating_command(cmd: &str) -> bool {
             | "prepend"
             | "prep"
             | "replace"
+            | "edit"
+            | "e"
             | "pri"
             | "p"
             | "depri"

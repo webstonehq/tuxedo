@@ -227,12 +227,15 @@ Both the TUI and the CLI resolve the todo file the same way, in order:
 5. Otherwise the TUI shows a first-run prompt — press `c` to create
    `./todo.txt` here, or `s` to open a sample todo.txt in the system temp
    directory so you can poke around without committing to a path. (The
-   one-shot CLI is non-interactive and uses the sample directly.)
+   one-shot CLI is non-interactive: read-only commands such as `ls` list the
+   sample, while commands that change the list, `sync-vdir` included, exit
+   with an error instead of writing to a throwaway file.)
 
 The archive file is `$DONE_FILE` if set, otherwise a sibling `done.txt` next
 to the todo file. A local `./todo.txt` (or the ancestor `todo.txt` found by
-`--search-up`) always archives into its sibling `done.txt`; `$DONE_FILE` is
-ignored there because it belongs to the env-configured list. The file (and any missing parent directories) is created on
+`--search-up`) archives into its sibling `done.txt` and ignores `$DONE_FILE`,
+unless it is the same file `$TODO_FILE` / `$TODO_DIR` names, in which case
+`$DONE_FILE` applies. The file (and any missing parent directories) is created on
 first use. These are the same `TODO_DIR` / `TODO_FILE` / `DONE_FILE` variables
 todo.txt-cli uses, so an existing `todo.cfg` works as-is.
 
@@ -729,7 +732,7 @@ Task actions such as `x`, `e` or `.` are unavailable in the calendar: press
 | `:` / `Ctrl-P` | command palette |
 | `s` | share capture QR (phone PWA) |
 | `?` | help overlay (scrolls with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `g` / `G` when the terminal is too short) |
-| `,` | settings overlay |
+| `,` | settings overlay (scrolls with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `g` / `G` when the terminal is too short) |
 | `Ctrl-O` | open the current task's link in your browser (see [Links](#links)) |
 | `q` | quit |
 
@@ -910,7 +913,7 @@ todo.txt — review or tweak it, then Enter again to save.
 
 Recognized vocabulary:
 
-- **Dates** — `today`, `tonight`, `tomorrow`, `yesterday`, weekdays (`monday` / `mon` …), months (`april 15`, `15th of april`), `in 3 days`, `the first of the month`, ISO `2026-05-15`.
+- **Dates** — `today`, `tonight`, `tomorrow`, `yesterday`, weekdays (`monday` / `mon` …), months (`april 15`, `15th of april`, `the 15th of june`), `in 3 days`, `the first of the month`, `15th of next month`, ISO `2026-05-15`. A bare number needs the month: `the 15 of the month` is a date, `the 2 drafts` is not.
 - **Times** — `at 3pm`, `at 9:30am`, `at 7 pm`, `at 15:30`, or a bare `3pm`. A time with no date means today. A bare 24-hour time needs `at` so numbers like scores stay in the body.
 - **Recurrence** — `daily`, `weekly`, `biweekly`, `monthly`, `yearly`, `annually`, `every monday`, `every 2 weeks`, `every other friday`, `every business day`.
 - **Threshold** — `show 3 days before due`, `2 weeks before due`.
@@ -983,7 +986,7 @@ machine (a home server, or anything reachable over Tailscale/VPN):
 ```sh
 tuxedo serve          # foreground: prints the URL and QR, runs until Ctrl-C
 tuxedo serve start    # same, detached in the background; prints the URL and QR, then returns
-tuxedo serve status   # running? prints the URL (exit 0 if running, 1 if not)
+tuxedo serve status   # running? prints the URL (exit 0 if running, even if not responding; 1 if not)
 tuxedo serve stop     # stop the background server
 ```
 
@@ -993,14 +996,18 @@ with `--search-up` / `search_parent_dirs = true` the nearest ancestor
 `share_token` / `share_port` from `config.toml`, so a phone bookmark from `s`
 keeps working. With no TUI to drain `inbox.txt`, the headless server merges
 it into `todo.txt` itself every second — same pipeline and lock as the TUI,
-with the `before_mutation` hook able to veto a merge and the `after_mutation`
+with the `before_mutation` hook able to veto each captured task and the `after_mutation`
 hook run after it — so tasks show up without opening tuxedo. `serve` is a
 tuxedo command, so a todo.txt-cli add-on named `serve` never shadows it.
 
-The running server is recorded in
-`${XDG_STATE_HOME:-$HOME/.local/state}/tuxedo/serve.pid`; a background
-server logs to `serve.log` beside it. One headless server runs per user at a
-time. Pressing `s` in a TUI on the same file shows the running server's QR
+The running server holds a lock on
+`${XDG_STATE_HOME:-$HOME/.local/state}/tuxedo/serve.lock` for its whole life
+and is recorded in `serve.pid` beside it; a background server logs to
+`serve.log` there too (truncated on each `serve start`). One headless server
+runs per user at a time: a second `serve` / `serve start` fails fast while the
+lock is held. A server that holds the lock but doesn't answer within half a
+second is reported as "not responding" by `status` (still exit 0) and is still
+stopped by `stop`. Pressing `s` in a TUI on the same file shows the running server's QR
 instead of starting a second one; a TUI on a different file binds its own.
 On Windows the background server is started as a detached process and
 stopped with `taskkill`.
@@ -1060,7 +1067,7 @@ to its `.ics` file across edits. Each task maps to a VTODO like this:
 
 | todo.txt | VTODO |
 | --- | --- |
-| description (without tags) | `SUMMARY` |
+| description (without tags; tags and links another app put in the summary stay in it) | `SUMMARY` |
 | `(A)` / `(B)` / `(C)`–`(Z)`, or `pri:X` on a done line | `PRIORITY` 1 / 5 / 9 (from other apps: 1–4 → `A`, 5 → `B`, 6–9 → `C`) |
 | `due:` / `due:YYYY-MM-DDTHH:MM` | `DUE` as a DATE / a floating local DATE-TIME (`DTSTART` follows its value type) |
 | `t:` (absolute dates only) | `DTSTART` |
@@ -1098,6 +1105,10 @@ in `${XDG_STATE_HOME:-~/.local/state}/tuxedo/vdir/`:
 - Tasks archived to `done.txt` are pushed one last time as completed and then
   left on the server, so other apps keep the history. Later edits to them in
   other apps aren't imported.
+- An `.ics` file that can't be read (not UTF-8, a duplicate `UID`, an
+  incomplete VTODO) is skipped with a warning, and its task is left alone on
+  both sides until the file can be read again. An unreadable `done.txt` aborts
+  the sync.
 
 Completing a recurring task in tuxedo spawns its next occurrence, which keeps
 the `uid:` (and so the same server task, with the new due date and time and a
@@ -1176,7 +1187,12 @@ diagnostic to stderr and exits with status `1`.
 A hook may rewrite `todo.txt` or `done.txt` (for example, a linter). Tuxedo
 loads the rewritten files right after the hook exits, without the "file
 changed on disk" reload, and undo history is kept: undo reverts your change
-together with the hook's rewrite of it.
+together with the hook's rewrite of it. Until tuxedo has loaded the hook's
+rewrite, other tuxedo processes writing the same `todo.txt` (another TUI, a CLI
+command, `tuxedo serve`'s inbox drain) wait, so their changes are never mistaken
+for the hook's. They wait on an advisory lock, `todo.txt.tuxedo-lock` next to
+`todo.txt`, which like the inbox lock exists only while held (on Windows it is
+not removed). A tuxedo command run by the hook itself does not wait.
 
 Set `hook.before_mutation` to an absolute executable path to check a change
 before it is written. It runs the same way (no shell, same directory, same
@@ -1199,11 +1215,15 @@ Its stdin is the affected task lines as they are before the change, one per
 line: the lines being completed, deleted, edited or archived, the new line for
 a create, and the lines an undo or redo would change. Exit `0` lets the change
 proceed. Any other exit, a hook that cannot start, or one killed at the time
-limit vetoes it: nothing is written and no undo step is recorded; a vetoed
+limit vetoes it (for inbox captures, see below): nothing is written and no undo step is recorded; a vetoed
 undo or redo stays available to retry. The TUI shows `blocked by hook: `
 followed by the first line the hook wrote to stderr; a CLI command prints the
 same to stderr and exits with status `1`.
-Vetoed inbox captures are dropped. For example, to refuse deleting tasks
+Each inbox capture is checked on its own: vetoed captures are moved to
+`inbox.rejected.txt` next to `todo.txt` (one task line each) and the rest are
+merged; if the hook can't run (cannot start, killed at the time limit) nothing
+is merged and the captures stay pending for the next drain. For example, to
+refuse deleting tasks
 tagged `lock:yes`:
 
 ```sh
@@ -1502,18 +1522,21 @@ hidden characters just aren't drawn.
 ### Links
 
 `Ctrl-O` opens the current task's link with the system opener (`open` on
-macOS, `xdg-open` on Linux, `start` on Windows). A link is any of these in the
+macOS, `xdg-open` on Linux, the default URL handler on Windows). A link is any of these in the
 task:
 
 - a bare `http://` or `https://` URL
-- a `link:<url>` tag, e.g. `link:https://example.com/spec`
+- a `link:<url>` tag whose URL starts with `http://`, `https://` or
+  `mailto:`, e.g. `link:https://example.com/spec`; other `link:` values (file
+  paths, `file:` URLs, …) are refused with a message in the status bar
 - a `<key>:<value>` tag whose key has a `link.<key>` template in `config.toml`
 
 When a task has more than one, `Ctrl-O` lists them in the order they appear:
 `j` / `k` and `Enter` (or `1`–`9`) open one, `Esc` cancels. Tokens that lead
 to the same URL are listed once.
 
-A template is a URL with `{}` where the tag's value goes. With
+A template is a URL with `{}` where the tag's value goes, percent-encoded
+(letters, digits and `-._~` are kept as is). With
 
 ```toml
 link.github = "https://github.com/webstonehq/tuxedo/issues/{}"

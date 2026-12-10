@@ -1,6 +1,6 @@
 use core::fmt;
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -34,6 +34,8 @@ mod visibility;
 
 #[cfg(test)]
 mod grouping_tests;
+#[cfg(test)]
+mod rewrite_tests;
 #[cfg(test)]
 mod subtask_tests;
 #[cfg(test)]
@@ -229,11 +231,10 @@ pub struct App {
     /// Width of the add/edit dialog's wrapped input at the last render, so
     /// `↑`/`↓` move between the rows on screen. 0 before the first render.
     pub dialog_input_w: Cell<u16>,
-    /// Handle to the in-TUI capture server. `None` until the first time
-    /// the user presses `s` (or invokes "show capture QR" from the
-    /// palette). Once bound, the entry stays for the rest of the
-    /// session and the overlay just re-displays the saved QR.
-    share: Option<ShareInfo>,
+    /// The capture server the share overlay shows. `None` until the first
+    /// time the user presses `s` (or invokes "show capture QR" from the
+    /// palette).
+    share: Option<Share>,
     /// Base directory used by note actions. Relative `note:<path>` tokens are
     /// resolved under this directory, and generated notes are created below it.
     pub(crate) notes_dir: PathBuf,
@@ -376,32 +377,42 @@ impl App {
         self.recompute_visible();
     }
 
-    /// Idempotent: bind the capture server on first call, then store
-    /// the [`ShareInfo`] so subsequent calls just re-show the overlay.
+    /// Show the capture server, binding one on demand.
     ///
-    /// First-call behavior: when a background `tuxedo serve` is already
-    /// capturing into this file, show its QR instead of binding a second
-    /// server. Otherwise bind via [`serve::start_with_config`] (persisted
-    /// token + port, OS-assigned fallback) and write both back to config so
-    /// phone bookmarks survive across sessions.
+    /// When a background `tuxedo serve` is capturing into this file, show
+    /// its QR instead of binding a second server. That server can stop at
+    /// any time, so it's looked up again on every call; once it's gone the
+    /// TUI binds its own via [`serve::start_with_config`] (persisted token +
+    /// port, OS-assigned fallback) and writes both back to config so phone
+    /// bookmarks survive across sessions. The TUI's own server lives as long
+    /// as the process, so it's reused as is.
     pub fn ensure_share_started(&mut self) -> Result<&ShareInfo, String> {
-        // Two-step to dodge stable's lack of Polonius: do the bind work
-        // first (which needs `&mut self`), then the unconditional final
-        // borrow returns the now-present `ShareInfo`.
-        if self.share.is_none() {
-            let info = self.bind_share()?;
-            self.share = Some(info);
+        self.ensure_share_with(serve::daemon::share_for, Self::start_own_share)
+    }
+
+    /// [`App::ensure_share_started`] with the background-server lookup and
+    /// the in-process bind injected, so tests need no network.
+    fn ensure_share_with(
+        &mut self,
+        background: impl FnOnce(&Path) -> Option<ShareInfo>,
+        start: impl FnOnce(&mut Self) -> Result<ShareInfo, String>,
+    ) -> Result<&ShareInfo, String> {
+        if !matches!(self.share, Some(Share::Own(_))) {
+            let share = match background(&self.file_path) {
+                Some(info) => Share::Background(info),
+                None => {
+                    self.share = None;
+                    Share::Own(start(self)?)
+                }
+            };
+            self.share = Some(share);
         }
         Ok(self
-            .share
-            .as_ref()
+            .share_info()
             .expect("share is Some after the bind branch"))
     }
 
-    fn bind_share(&mut self) -> Result<ShareInfo, String> {
-        if let Some(info) = serve::daemon::share_for(&self.file_path) {
-            return Ok(info);
-        }
+    fn start_own_share(&mut self) -> Result<ShareInfo, String> {
         let info =
             serve::start_with_config(self.file_path.clone()).map_err(|e| format!("{e:#}"))?;
         if let Err(e) = serve::persist(&info) {
@@ -411,7 +422,9 @@ impl App {
     }
 
     pub fn share_info(&self) -> Option<&ShareInfo> {
-        self.share.as_ref()
+        match self.share.as_ref()? {
+            Share::Background(info) | Share::Own(info) => Some(info),
+        }
     }
 
     /// Install the receiver from [`update::spawn_check`](crate::update::spawn_check).
@@ -884,21 +897,48 @@ impl App {
     /// follows its task to its new line when that line is still there,
     /// unchanged and unique; otherwise the draft is kept but marked stale.
     pub(crate) fn on_reload(&mut self) {
+        self.after_rewrite("file changed on disk — reloaded", true);
+    }
+
+    /// Re-point index-holding UI state after the store replaced its task
+    /// list (a disk reload or an adopted hook rewrite), since any index may
+    /// now name a different task. The selection is dropped; an open edit or
+    /// add-subtask dialog follows its task (see [`Selection::retarget`]) or
+    /// is marked stale; a `+`/`c`/`#`/`m` prompt opened from Visual for that
+    /// selection is closed, so its Enter can't land on the cursor task
+    /// instead. `reason` names the rewrite in the flash; with `announce`
+    /// unset it's only flashed alongside a closed prompt.
+    fn after_rewrite(&mut self, reason: &str, announce: bool) {
+        let had_selection = !self.selection.is_empty();
         self.selection.clear();
         if self.mode == Mode::Insert
             && (self.selection.editing().is_some() || self.selection.subtask_of().is_some())
         {
-            if self.selection.retarget(self.store.tasks()) {
-                self.flash("file changed on disk — reloaded; draft follows its task");
-            } else {
+            if !self.selection.retarget(self.store.tasks()) {
                 self.flash_stale_draft();
+            } else if announce {
+                self.flash(format!("{reason}; draft follows its task"));
             }
         } else {
             self.selection.exit_edit();
-            self.flash("file changed on disk — reloaded");
+            if had_selection && self.visual_prompt_open() {
+                self.close_prompt();
+                self.flash(format!("{reason}; selection cleared, prompt closed"));
+            } else if announce {
+                self.flash(reason);
+            }
         }
         self.recompute_visible();
         self.clamp_cursor();
+    }
+
+    /// True while a prompt that applies to the Visual selection is open.
+    fn visual_prompt_open(&self) -> bool {
+        self.prompt_prior == Mode::Visual
+            && matches!(
+                self.mode,
+                Mode::PromptProject | Mode::PromptContext | Mode::PromptStatus | Mode::PromptGithub
+            )
     }
 
     pub(crate) fn flash_stale_draft(&mut self) {
@@ -917,8 +957,12 @@ impl App {
 
     /// Surface a [`DrainReport`] from `Store::drain_inbox` as a flash, matching
     /// the wording the inline drain used to emit, and refresh the view when
-    /// tasks were merged.
+    /// tasks were merged. A drain that adopted a disk change first is handled
+    /// like any reload.
     pub(crate) fn apply_drain(&mut self, report: DrainReport) {
+        if report.reloaded {
+            self.on_reload();
+        }
         if report.merged > 0 {
             self.recompute_visible();
             self.clamp_cursor();
@@ -945,16 +989,15 @@ impl App {
     /// Run the post-mutation hook for whatever the last key (or inbox drain)
     /// committed. If the hook rewrote the task files the store has already
     /// taken the rewrite in, keeping undo history and without the "file
-    /// changed on disk" flash; refresh the view and drop the selection, whose
-    /// indices may now point at different tasks. A failed hook only flashes.
+    /// changed on disk" flash; refresh the view and re-point index-holding
+    /// state, which may now name different tasks (see
+    /// [`App::after_rewrite`]). A failed hook only flashes.
     pub fn run_pending_hook(&mut self) {
         let Some(run) = self.store.run_pending_hook() else {
             return;
         };
         if run.adopted {
-            self.selection.clear();
-            self.recompute_visible();
-            self.clamp_cursor();
+            self.after_rewrite("hook rewrote tasks", false);
         }
         if run.report.failed() {
             self.flash(run.report.diagnostic());
@@ -1015,4 +1058,12 @@ impl App {
         }
         reconcile
     }
+}
+
+/// Where the share overlay's capture server runs.
+enum Share {
+    /// A background `tuxedo serve`; it may stop at any time.
+    Background(ShareInfo),
+    /// This process's own server, alive as long as the TUI.
+    Own(ShareInfo),
 }

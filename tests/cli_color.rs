@@ -18,14 +18,22 @@ fn fixture() -> PathBuf {
 }
 
 /// Run `tuxedo` with stdout piped (never a terminal) and a clean color env.
+/// `HOME`, `XDG_*`, and an empty `TODO_ACTIONS_DIR` keep the developer's
+/// config and add-ons (e.g. a local `ls` add-on) out of the result.
 fn run(args: &[&str], env: &[(&str, &str)]) -> String {
     let dir = fixture();
+    std::fs::create_dir_all(dir.join("actions")).expect("create actions dir");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
     cmd.args(args)
         .current_dir(&dir)
         .env("TODO_FILE", dir.join("todo.txt"))
         .env("DONE_FILE", dir.join("done.txt"))
+        .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("TODO_ACTIONS_DIR", dir.join("actions"))
+        .env("TUXEDO_NO_UPDATE_CHECK", "1")
         .env_remove("TODOTXT_PLAIN")
         .env_remove("NO_COLOR");
     for (k, v) in env {

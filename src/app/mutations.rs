@@ -395,42 +395,48 @@ impl App {
     /// `m` prompt submit: set the status to `input` (slugged), or remove the
     /// tag when `input` is blank, on the cursor task or the Visual
     /// selection. A value the board doesn't know yet becomes its last
-    /// column and is saved to the config.
+    /// column and is saved to the config, once the move went through.
     pub fn set_status_from_prompt(&mut self, input: &str) {
         let value = status_slug(input);
         let value = (!value.is_empty()).then_some(value);
-        if let Some(v) = &value
+        if self.status_move(StatusMove::Set(value.clone()))
+            && let Some(v) = &value
             && self.prefs.add_status(v)
         {
             self.save_prefs();
         }
-        self.status_move(StatusMove::Set(value));
     }
 
-    fn status_move(&mut self, mv: StatusMove) {
+    /// True when the move went through.
+    fn status_move(&mut self, mv: StatusMove) -> bool {
         if self.bulk_active() {
-            self.move_status_selected(mv);
-            return;
+            return self.move_status_selected(mv);
         }
         let Some(abs) = self.cur_abs() else {
-            return;
+            return false;
         };
-        self.move_status(abs, mv);
+        self.move_status(abs, mv)
     }
 
-    /// Apply `mv` to task `abs` and record it for `.`.
-    pub(super) fn move_status(&mut self, abs: usize, mv: StatusMove) {
+    /// Apply `mv` to task `abs` and record it for `.`. True when the line
+    /// was written.
+    pub(super) fn move_status(&mut self, abs: usize, mv: StatusMove) -> bool {
         let Some(task) = self.store.tasks().get(abs) else {
-            return;
+            return false;
         };
         let columns = self.status_columns();
         match mv.target(&self.prefs.statuses, &columns, task) {
             Ok(value) => {
-                if self.apply_status(abs, value) {
+                let written = self.apply_status(abs, value);
+                if written {
                     self.record_change(Repeatable::Status(mv));
                 }
+                written
             }
-            Err(msg) => self.flash(msg),
+            Err(msg) => {
+                self.flash(msg);
+                false
+            }
         }
     }
 
@@ -685,6 +691,8 @@ impl App {
             self.mode = Mode::PickLink;
         } else if let Some(l) = links.pop() {
             self.open_url(l.url);
+        } else if let Some(msg) = link::refusal(&task.raw, &templates) {
+            self.flash(msg);
         } else if link::has_tag(&task.raw, link::GITHUB_KEY) {
             self.flash(format!(
                 "add link.{} = https://github.com/OWNER/REPO/issues/{{}} to config.toml",
@@ -985,6 +993,34 @@ mod tests {
     }
 
     #[test]
+    fn refused_status_move_leaves_config_columns_alone() {
+        let mut app = build_app_with_config(
+            "a\nx 2026-05-01 2026-05-01 b\n",
+            board(&["todo", "done"], Some("done")),
+        );
+        app.prefs.show_done = true;
+        app.recompute_visible();
+        app.mode = Mode::Visual;
+        app.selection.toggle(0);
+        app.selection.toggle(1);
+        // Moving the done task out of the done column would reopen it.
+        app.set_status_from_prompt("later");
+        assert_eq!(
+            app.flash_active(),
+            Some("selection would complete or reopen tasks: use x")
+        );
+        assert_eq!(app.prefs.statuses.order, ["todo", "done"]);
+        let config = app.config_path.clone().expect("config path");
+        assert!(!config.exists(), "nothing saved for a refused move");
+
+        // No cursor task to move: nothing written, nothing saved.
+        let mut app = build_app_with_config("", board(&["todo"], None));
+        app.set_status_from_prompt("later");
+        assert_eq!(app.prefs.statuses.order, ["todo"]);
+        assert!(!app.config_path.clone().expect("config path").exists());
+    }
+
+    #[test]
     fn status_prompt_slugs_input_and_appends_new_columns_to_config() {
         let mut app = build_app_with_config("a\n", board(&["todo"], None));
         app.set_status_from_prompt("  in   dev ");
@@ -1191,6 +1227,15 @@ mod tests {
         app.open_link_for_current();
         assert_eq!(app.take_pending_link(), None);
         assert_eq!(app.flash_active(), Some("no link on this task"));
+    }
+
+    #[test]
+    fn open_link_flashes_why_a_link_is_refused() {
+        let mut app = build_app("open link:/Applications/Calculator.app\n");
+        app.open_link_for_current();
+        assert_eq!(app.take_pending_link(), None);
+        let flash = app.flash_active().expect("flash");
+        assert!(flash.starts_with("refusing"), "{flash}");
     }
 
     fn picker_app() -> App {

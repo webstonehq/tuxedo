@@ -31,16 +31,14 @@ pub fn editor_from_env() -> Option<String> {
     )
 }
 
-/// Run `editor` on `path` and wait for it. The command is split on
-/// whitespace so values like `code --wait` work. A non-zero exit (e.g. vim's
-/// `:cq`) is an error: the caller must treat it as an abort.
+/// Run `editor` on `path` and wait for it. See [`editor_command`] for how
+/// the value becomes a program and arguments, so both `code --wait` and
+/// `C:\Program Files\Notepad++\notepad++.exe` work. A non-zero exit (e.g.
+/// vim's `:cq`) is an error: the caller must treat it as an abort.
 pub fn run_editor(editor: &str, path: &Path) -> Result<()> {
-    let mut parts = editor.split_whitespace();
-    let Some(program) = parts.next() else {
-        bail!("{NO_EDITOR}");
-    };
+    let (program, args) = editor_command(editor)?;
     let status = Command::new(program)
-        .args(parts)
+        .args(args)
         .arg(path)
         .status()
         .with_context(|| format!("failed to launch editor `{editor}`"))?;
@@ -48,6 +46,78 @@ pub fn run_editor(editor: &str, path: &Path) -> Result<()> {
         bail!("editor exited with {status}; nothing changed");
     }
     Ok(())
+}
+
+/// Program and leading arguments for an `$EDITOR` value. A value naming an
+/// existing file is the program as a whole, spaces and all. Otherwise it is
+/// split into words: whitespace separates them, `'…'` is literal, `"…"`
+/// keeps whitespace and honours `\"` and `\\`, and an unquoted `\` escapes
+/// only whitespace, a quote or `\` (so `C:\bin\ed.exe` stays as written).
+pub fn editor_command(editor: &str) -> Result<(String, Vec<String>)> {
+    if Path::new(editor).is_file() {
+        return Ok((editor.to_string(), Vec::new()));
+    }
+    let mut words = split_words(editor)?.into_iter();
+    let Some(program) = words.next() else {
+        bail!("{NO_EDITOR}");
+    };
+    Ok((program, words.collect()))
+}
+
+fn split_words(s: &str) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => word.push(c),
+                        None => bail!("unterminated ' in editor command `{s}`"),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next_if(|n| matches!(n, '"' | '\\')) {
+                            Some(escaped) => word.push(escaped),
+                            None => word.push('\\'),
+                        },
+                        Some(c) => word.push(c),
+                        None => bail!("unterminated \" in editor command `{s}`"),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                match chars.next_if(|n| n.is_whitespace() || matches!(n, '\'' | '"' | '\\')) {
+                    Some(escaped) => word.push(escaped),
+                    None => word.push('\\'),
+                }
+            }
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
 }
 
 /// Validate an editor result for a single task: after trimming surrounding
@@ -85,24 +155,55 @@ struct TempFile {
 
 impl TempFile {
     fn create(content: &str) -> Result<Self> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        use std::io::Write;
         // `*.todo.txt` so editors pick up todo.txt syntax highlighting.
-        let path = std::env::temp_dir().join(format!(
-            "tuxedo-edit-{}-{nanos}.todo.txt",
-            std::process::id()
-        ));
-        std::fs::write(&path, format!("{content}\n"))
-            .with_context(|| format!("writing temp file {}", path.display()))?;
-        Ok(Self { path })
+        let (path, mut file) = create_private_temp("tuxedo-edit-", ".todo.txt")
+            .context("creating temp file for the editor")?;
+        // Owned from here on, so a failed write still removes the file.
+        let tf = Self { path };
+        file.write_all(format!("{content}\n").as_bytes())
+            .with_context(|| format!("writing temp file {}", tf.path.display()))?;
+        Ok(tf)
     }
 }
 
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Create a fresh file `<prefix><pid>-<random><suffix>` in the temp dir,
+/// readable and writable only by the owner on Unix. `create_new` never
+/// follows or reuses something already at the path (a planted symlink or
+/// file); the random part makes the name unguessable, and a collision just
+/// picks another name.
+pub(crate) fn create_private_temp(
+    prefix: &str,
+    suffix: &str,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let dir = std::env::temp_dir();
+    let mut attempts = 0;
+    loop {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes)
+            .map_err(|e| std::io::Error::other(format!("getrandom: {e}")))?;
+        let path = dir.join(format!(
+            "{prefix}{}-{:016x}{suffix}",
+            std::process::id(),
+            u64::from_le_bytes(bytes)
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -166,5 +267,58 @@ mod tests {
     #[test]
     fn missing_program_is_error() {
         assert!(edit_task_line("tuxedo-no-such-editor-xyz", "task").is_err());
+    }
+
+    fn words(s: &str) -> Vec<String> {
+        split_words(s).expect("splits")
+    }
+
+    #[test]
+    fn editor_value_splits_with_quotes() {
+        assert_eq!(words("code --wait"), ["code", "--wait"]);
+        assert_eq!(
+            words("\"/Applications/My Editor/bin/ed\" -w"),
+            ["/Applications/My Editor/bin/ed", "-w"]
+        );
+        assert_eq!(words("'a b' c\\ d \"x\\\"y\""), ["a b", "c d", "x\"y"]);
+        assert_eq!(words("C:\\bin\\ed.exe /x"), ["C:\\bin\\ed.exe", "/x"]);
+        assert_eq!(words("ed ''"), ["ed", ""]);
+        assert!(split_words("ed 'open").is_err());
+        assert!(split_words("ed \"open").is_err());
+        assert!(editor_command("  ").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_path_with_spaces_runs_as_one_program() {
+        let dir = crate::hooks::test_dir("editor space");
+        let program = dir.join("my editor");
+        crate::hooks::write_executable(
+            &program,
+            "#!/bin/sh\necho \"$1\" > \"$(dirname \"$0\")/path\"\necho edited > \"$1\"\n",
+        );
+        let editor = program.to_str().expect("utf-8 path");
+        assert_eq!(
+            edit_task_line(editor, "task").expect("editor runs"),
+            Some("edited".to_string())
+        );
+        let used = std::fs::read_to_string(dir.join("path")).expect("path recorded");
+        let used = Path::new(used.trim());
+        assert!(used.to_string_lossy().ends_with(".todo.txt"));
+        assert!(!used.exists(), "temp file is removed after editing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_temp_is_owner_only_and_never_reused() {
+        use std::os::unix::fs::PermissionsExt;
+        let (a, _fa) = create_private_temp("tuxedo-test-", ".todo.txt").expect("create a");
+        let (b, _fb) = create_private_temp("tuxedo-test-", ".todo.txt").expect("create b");
+        assert_ne!(a, b);
+        let mode = std::fs::metadata(&a).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_file(&a);
+        let _ = std::fs::remove_file(&b);
     }
 }

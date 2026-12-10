@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,23 +17,43 @@ impl Sandbox {
         Self(path)
     }
 
+    /// Per-sandbox home/XDG/temp dir, kept beside the sandbox so the
+    /// "creates no files" assertions only see what tuxedo wrote there.
+    fn env_dir(&self) -> PathBuf {
+        self.0.with_extension("env")
+    }
+
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_tuxedo"))
-            .args(args)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
+        cmd.args(args)
             .current_dir(&self.0)
             .env("TODO_FILE", self.0.join("todo.txt"))
-            .env("DONE_FILE", self.0.join("done.txt"))
-            .env("TUXEDO_NO_UPDATE_CHECK", "1")
-            .stdin(Stdio::null())
-            .output()
-            .expect("run tuxedo")
+            .env("DONE_FILE", self.0.join("done.txt"));
+        isolate(&mut cmd, &self.env_dir());
+        cmd.output().expect("run tuxedo")
     }
 }
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.env_dir());
     }
+}
+
+/// Point every per-user location (`HOME`, `XDG_*`, `TMPDIR`, the add-on
+/// dir) into `env`, so a test never reads or writes the developer's own
+/// config, cache, state, add-ons, or temp sample.
+fn isolate(cmd: &mut Command, env: &Path) {
+    std::fs::create_dir_all(env.join("tmp")).expect("create test temp dir");
+    cmd.env("HOME", env.join("home"))
+        .env("XDG_CONFIG_HOME", env)
+        .env("XDG_CACHE_HOME", env)
+        .env("XDG_STATE_HOME", env)
+        .env("TMPDIR", env.join("tmp"))
+        .env("TODO_ACTIONS_DIR", env.join("actions"))
+        .env("TUXEDO_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::null());
 }
 
 #[test]
@@ -114,16 +134,15 @@ fn local_todo_txt_takes_precedence_over_env_and_archives_beside_it() {
     std::fs::create_dir_all(&global).unwrap();
     std::fs::write(local.join("todo.txt"), "x 2026-01-02 local done task\n").unwrap();
     std::fs::write(global.join("todo.txt"), "global task\n").unwrap();
+    let xdg = sandbox.0.join("xdg");
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_tuxedo"))
-            .args(args)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
+        cmd.args(args)
             .current_dir(&local)
             .env("TODO_FILE", global.join("todo.txt"))
-            .env("DONE_FILE", global.join("done.txt"))
-            .env("TUXEDO_NO_UPDATE_CHECK", "1")
-            .stdin(Stdio::null())
-            .output()
-            .expect("run tuxedo")
+            .env("DONE_FILE", global.join("done.txt"));
+        isolate(&mut cmd, &xdg);
+        cmd.output().expect("run tuxedo")
     };
 
     let ls = run(&["ls"]);
@@ -146,20 +165,15 @@ fn local_todo_txt_takes_precedence_over_env_and_archives_beside_it() {
     );
 }
 
-fn run_in(dir: &std::path::Path, xdg: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tuxedo"))
-        .args(args)
+fn run_in(dir: &Path, xdg: &Path, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
+    cmd.args(args)
         .current_dir(dir)
         .env_remove("TODO_FILE")
         .env_remove("TODO_DIR")
-        .env_remove("DONE_FILE")
-        .env("XDG_CONFIG_HOME", xdg)
-        .env("XDG_CACHE_HOME", xdg)
-        .env("XDG_STATE_HOME", xdg)
-        .env("TUXEDO_NO_UPDATE_CHECK", "1")
-        .stdin(Stdio::null())
-        .output()
-        .expect("run tuxedo")
+        .env_remove("DONE_FILE");
+    isolate(&mut cmd, xdg);
+    cmd.output().expect("run tuxedo")
 }
 
 #[test]
@@ -205,18 +219,13 @@ fn search_up_ancestor_wins_over_env_and_ignores_done_file() {
     std::fs::write(root.join("todo.txt"), "x 2026-01-02 ancestor done task\n").unwrap();
     std::fs::write(global.join("todo.txt"), "global task\n").unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_tuxedo"))
-            .args(args)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
+        cmd.args(args)
             .current_dir(&nested)
             .env("TODO_FILE", global.join("todo.txt"))
-            .env("DONE_FILE", global.join("done.txt"))
-            .env("XDG_CONFIG_HOME", &xdg)
-            .env("XDG_CACHE_HOME", &xdg)
-            .env("XDG_STATE_HOME", &xdg)
-            .env("TUXEDO_NO_UPDATE_CHECK", "1")
-            .stdin(Stdio::null())
-            .output()
-            .expect("run tuxedo")
+            .env("DONE_FILE", global.join("done.txt"));
+        isolate(&mut cmd, &xdg);
+        cmd.output().expect("run tuxedo")
     };
 
     let ls = run(&["--search-up", "lsa"]);
@@ -257,4 +266,104 @@ fn search_parent_dirs_config_enables_search_up() {
     let ls = run_in(&nested, &xdg, &["ls"]);
     assert!(ls.status.success(), "{ls:?}");
     assert!(String::from_utf8_lossy(&ls.stdout).contains("configured ancestor task"));
+}
+
+#[test]
+fn local_todo_that_is_the_env_file_archives_into_done_file() {
+    let sandbox = Sandbox::new();
+    let todo_dir = sandbox.0.join("todo");
+    let nested = todo_dir.join("sub");
+    let xdg = sandbox.0.join("xdg");
+    std::fs::create_dir_all(&nested).unwrap();
+    let run = |dir: &Path, args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tuxedo"));
+        cmd.args(args)
+            .current_dir(dir)
+            .env_remove("TODO_FILE")
+            .env("TODO_DIR", &todo_dir)
+            .env("DONE_FILE", todo_dir.join("archive.txt"));
+        isolate(&mut cmd, &xdg);
+        cmd.output().expect("run tuxedo")
+    };
+
+    // From the env dir itself, and found by search-up from a subdirectory.
+    for (dir, args, task) in [
+        (&todo_dir, &["archive"][..], "first"),
+        (&nested, &["--search-up", "archive"][..], "second"),
+    ] {
+        std::fs::write(todo_dir.join("todo.txt"), format!("x 2026-01-02 {task}\n")).unwrap();
+        let out = run(dir, args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            std::fs::read_to_string(todo_dir.join("archive.txt"))
+                .unwrap()
+                .contains(task)
+        );
+        assert!(!todo_dir.join("done.txt").exists());
+    }
+}
+
+#[test]
+fn sync_vdir_without_a_todo_file_refuses_and_leaves_the_vdir_alone() {
+    let sandbox = Sandbox::new();
+    let cwd = sandbox.0.join("cwd");
+    let xdg = sandbox.0.join("xdg");
+    let vdir = sandbox.0.join("vdir");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(xdg.join("tuxedo")).unwrap();
+    std::fs::create_dir_all(&vdir).unwrap();
+    std::fs::write(
+        xdg.join("tuxedo/config.toml"),
+        format!("vdir = \"{}\"\n", vdir.display()),
+    )
+    .unwrap();
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\n\
+               UID:real-task\r\nSUMMARY:real task\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\n\
+               END:VCALENDAR\r\n";
+    std::fs::write(vdir.join("real-task.ics"), ics).unwrap();
+
+    for args in [&["sync-vdir"][..], &["sync-vdir", "--dry-run"][..]] {
+        let out = run_in(&cwd, &xdg, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("no todo.txt found"), "{stderr}");
+    }
+    let entries: Vec<_> = std::fs::read_dir(&vdir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, ["real-task.ics"]);
+    assert_eq!(
+        std::fs::read_to_string(vdir.join("real-task.ics")).unwrap(),
+        ics
+    );
+    assert!(!xdg.join("tmp/tuxedo-sample.txt").exists());
+}
+
+#[test]
+fn mutating_commands_without_a_todo_file_refuse_but_ls_shows_the_sample() {
+    let sandbox = Sandbox::new();
+    let cwd = sandbox.0.join("cwd");
+    let xdg = sandbox.0.join("xdg");
+    std::fs::create_dir_all(&cwd).unwrap();
+    for args in [
+        &["add", "lost task"][..],
+        &["do", "1"][..],
+        &["archive"][..],
+        &["edit", "1"][..],
+    ] {
+        let out = run_in(&cwd, &xdg, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("no todo.txt found"),
+            "{args:?}: {out:?}"
+        );
+        assert!(!xdg.join("tmp/tuxedo-sample.txt").exists(), "{args:?}");
+    }
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
+
+    let ls = run_in(&cwd, &xdg, &["ls"]);
+    assert!(ls.status.success(), "{ls:?}");
+    assert!(!String::from_utf8_lossy(&ls.stdout).is_empty());
+    assert!(xdg.join("tmp/tuxedo-sample.txt").exists());
 }

@@ -607,10 +607,22 @@ mod tests {
     fn timed_out_hook_takes_its_background_jobs() {
         let dir = test_dir("timeout-group");
         let script = write_test_script(&dir, "sleep 30 &\necho $! > pid\nwait");
-        let limit = Duration::from_millis(300);
-        let report = run_with_timeout(HookEvent::Update, &script, &context_for(&dir), limit);
-        assert_eq!(report.execution, HookExecution::TimedOut(limit));
-        let pid = std::fs::read_to_string(dir.join("pid")).expect("pid written");
+        // The deadline can fire before a loaded machine (parallel tests, a
+        // git hook under lazygit) gets the shell far enough to start its job
+        // and record the pid. There's nothing to check then: retry with
+        // more time instead of failing.
+        let pid = [300, 1_000, 5_000]
+            .into_iter()
+            .find_map(|ms| {
+                let limit = Duration::from_millis(ms);
+                let report =
+                    run_with_timeout(HookEvent::Update, &script, &context_for(&dir), limit);
+                assert_eq!(report.execution, HookExecution::TimedOut(limit));
+                std::fs::read_to_string(dir.join("pid"))
+                    .ok()
+                    .filter(|pid| !pid.trim().is_empty())
+            })
+            .expect("hook never started its background job");
         let pid = pid.trim();
         let alive = || {
             Command::new("kill")

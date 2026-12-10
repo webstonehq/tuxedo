@@ -47,6 +47,9 @@ pub enum Mode {
     PickTheme,
     /// Grouping picker (`fg`) — j/k to move, Enter to apply, Esc to cancel.
     PickGrouping,
+    /// Link picker (`Ctrl-O` on a task with several links) — j/k to move,
+    /// Enter or 1-9 to open, Esc to cancel.
+    PickLink,
     /// First-run welcome prompt, shown when `tuxedo` is launched with no
     /// target and no `./todo.txt` exists. `c` creates `./todo.txt`, `s`
     /// opens the bundled sample, `q`/`Esc` quits without creating anything.

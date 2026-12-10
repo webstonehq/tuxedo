@@ -669,16 +669,21 @@ impl App {
         self.queue_editor_path(target.path);
     }
 
-    /// `Ctrl-O`: queue the current task's first link (see [`crate::link`])
-    /// for the system opener. A `github:` tag without a `link.github`
-    /// template flashes how to configure one instead.
+    /// `Ctrl-O`: queue the current task's link (see [`crate::link`]) for the
+    /// system opener. Several links open the link picker instead. A `github:`
+    /// tag without a `link.github` template flashes how to configure one.
     pub fn open_link_for_current(&mut self) {
         let Some(task) = self.cur_task() else {
             return;
         };
-        if let Some(url) = link::find(&task.raw, &self.prefs.link_templates) {
-            self.flash(format!("opening {url}"));
-            self.queue_link(url);
+        let mut links = link::all(&task.raw, &self.prefs.link_templates);
+        if links.len() > 1 {
+            self.link_pick = links;
+            self.link_pick_idx = 0;
+            self.link_pick_prior = self.mode;
+            self.mode = Mode::PickLink;
+        } else if let Some(l) = links.pop() {
+            self.open_url(l.url);
         } else if link::has_tag(&task.raw, link::GITHUB_KEY) {
             self.flash(format!(
                 "add link.{} = https://github.com/OWNER/REPO/issues/{{}} to config.toml",
@@ -687,6 +692,44 @@ impl App {
         } else {
             self.flash("no link on this task");
         }
+    }
+
+    fn open_url(&mut self, url: String) {
+        self.flash(format!("opening {url}"));
+        self.queue_link(url);
+    }
+
+    pub fn pick_link_step(&mut self, forward: bool) {
+        let n = self.link_pick.len();
+        if n == 0 {
+            return;
+        }
+        self.link_pick_idx = if forward {
+            (self.link_pick_idx + 1) % n
+        } else {
+            (self.link_pick_idx + n - 1) % n
+        };
+    }
+
+    /// Open the highlighted link and close the picker.
+    pub fn pick_link_accept(&mut self) {
+        self.pick_link_open(self.link_pick_idx);
+    }
+
+    /// Open the link at row `idx` (0-based) and close the picker. Out of
+    /// range is ignored so a stray digit keeps the picker open.
+    pub fn pick_link_open(&mut self, idx: usize) {
+        if idx >= self.link_pick.len() {
+            return;
+        }
+        let url = std::mem::take(&mut self.link_pick).swap_remove(idx).url;
+        self.mode = self.link_pick_prior;
+        self.open_url(url);
+    }
+
+    pub fn pick_link_cancel(&mut self) {
+        self.link_pick.clear();
+        self.mode = self.link_pick_prior;
     }
 
     pub fn undo(&mut self) {
@@ -799,7 +842,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use crate::app::{
-        WeekStart,
+        App, Mode, WeekStart,
         test_support::{build_app, build_app_with_config, test_path},
     };
     use crate::config::Config;
@@ -1099,7 +1142,7 @@ mod tests {
             )],
             ..Config::default()
         };
-        let mut app = build_app_with_config("fix crash github:123 https://other.example\n", cfg);
+        let mut app = build_app_with_config("fix crash github:123\n", cfg);
         app.open_link_for_current();
         assert_eq!(
             app.take_pending_link().as_deref(),
@@ -1121,6 +1164,69 @@ mod tests {
         app.open_link_for_current();
         assert_eq!(app.take_pending_link(), None);
         assert_eq!(app.flash_active(), Some("no link on this task"));
+    }
+
+    fn picker_app() -> App {
+        let cfg = Config {
+            link_templates: vec![
+                ("github".into(), "https://gh.example/issues/{}".into()),
+                ("jira".into(), "https://jira.example/browse/{}".into()),
+            ],
+            ..Config::default()
+        };
+        build_app_with_config("ship it github:7 jira:OPS-1 https://c.example\n", cfg)
+    }
+
+    #[test]
+    fn open_link_with_several_links_opens_picker_instead() {
+        let mut app = picker_app();
+        app.open_link_for_current();
+        assert_eq!(app.mode, Mode::PickLink);
+        assert_eq!(app.take_pending_link(), None, "nothing opens before a pick");
+        let labels: Vec<&str> = app.link_pick.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["github:7", "jira:OPS-1", "https://c.example"]);
+    }
+
+    #[test]
+    fn link_picker_steps_with_wraparound_and_opens_highlighted() {
+        let mut app = picker_app();
+        app.open_link_for_current();
+        app.pick_link_step(false);
+        assert_eq!(app.link_pick_idx, 2, "k from the top wraps to the bottom");
+        app.pick_link_step(true);
+        app.pick_link_step(true);
+        app.pick_link_accept();
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://jira.example/browse/OPS-1")
+        );
+        assert!(app.link_pick.is_empty());
+    }
+
+    #[test]
+    fn link_picker_opens_by_index_and_ignores_out_of_range() {
+        let mut app = picker_app();
+        app.open_link_for_current();
+        app.pick_link_open(3);
+        assert_eq!(app.mode, Mode::PickLink, "row 4 doesn't exist");
+        assert_eq!(app.take_pending_link(), None);
+        app.pick_link_open(2);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://c.example")
+        );
+    }
+
+    #[test]
+    fn link_picker_cancel_returns_to_prior_mode_without_opening() {
+        let mut app = picker_app();
+        app.mode = Mode::Visual;
+        app.open_link_for_current();
+        app.pick_link_cancel();
+        assert_eq!(app.mode, Mode::Visual);
+        assert_eq!(app.take_pending_link(), None);
     }
 
     #[test]

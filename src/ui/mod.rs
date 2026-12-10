@@ -16,6 +16,7 @@ pub mod grouping_picker;
 pub mod header;
 pub mod help;
 pub mod hyperlinks;
+pub mod link_picker;
 pub mod list;
 pub mod logo;
 pub mod settings;
@@ -178,6 +179,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let r = centered_in(area, grouping_picker::WIDTH, grouping_picker::HEIGHT);
             frame.render_widget(Clear, r);
             grouping_picker::render(frame, r, app);
+        }
+        Mode::PickLink => {
+            let (w, h) = link_picker::size_for(app);
+            let r = centered_in(area, w.min(area.width.saturating_sub(4)), h);
+            frame.render_widget(Clear, r);
+            link_picker::render(frame, r, app);
         }
         Mode::PickTheme => {
             let h: u16 = area.height.saturating_sub(4).min(PALETTE_MAX_H);

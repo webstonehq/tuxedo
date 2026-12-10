@@ -1,0 +1,36 @@
+---
+source: tests/snapshots.rs
+expression: buffer_to_text(&buf)
+---
+ FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  2 task DETAIL                           
+                                                                                                    
+ PROJECTS                  (2)  NO PRIORITY  ───────────────────── priority                         
+   tag with +project        1 ▸     Ship release github:245 jira:… created   —                      
+                            2       Unrelated task                 projects                         
+ CONTEXTS                                                          contexts                         
+   tag with @context                                                                                
+                                                                   RAW                              
+                                                                                                    
+                                                                   Ship release github:245          
+                                                                   jira:OPS-7                       
+                                                                   link:https://example.com/spec ht 
+  ┌ tuxedo · open link ──────────────────────────────────────────────────────────────────────────┐a 
+  │   1 github:245  https://github.com/webstonehq/tuxedo/issues/245                              │o 
+  │ ▶ 2 jira:OPS-7  https://example.atlassian.net/browse/OPS-7                                   │  
+  │   3 link:https://example.com/spec                                                            │  
+  │   4 https://example.com/a/very/long/path/that/runs/well/past/the/dialog/edge/and/then/some/… │  
+  │                                                                                              │  
+  │  j/k choose · Enter/1-9 open · Esc cancel                                                    │  
+  └──────────────────────────────────────────────────────────────────────────────────────────────┘  
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ OPEN LINK   j/k choose · Enter/1-9 open · Esc cancel         2 open · 2026-05-06 · tuxedo 2026.8.1

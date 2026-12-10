@@ -2,7 +2,6 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-pub const LEADER_WINDOW: Duration = Duration::from_millis(600);
 pub const FLASH_TTL: Duration = Duration::from_millis(1400);
 pub const UNDO_LIMIT: usize = 50;
 pub const AUTOCOMPLETE_CAP: usize = 8;

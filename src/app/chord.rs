@@ -1,25 +1,29 @@
-use std::time::Instant;
-
-use super::types::LEADER_WINDOW;
-
 /// Two-key chord state machine. A "leader" is armed by the first keypress
 /// and consumed by a matching second one (e.g. `gg`, `dd`, `fp`, `fc`).
-/// Replaces the older trio of `record_key` / `arm_leader` / `match_prev`.
+///
+/// A leader never times out: it waits for the next key, which either
+/// completes the chord or cancels it. Leaders have no standalone action, so
+/// there is nothing to resolve by waiting; the event loop calls
+/// [`Chord::settle`] after every keystroke to drop a leader the key neither
+/// completed nor re-armed.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Chord {
-    pending: Option<(char, Instant)>,
+    pending: Option<char>,
+    /// Set by `arm` during the current keystroke so `settle` keeps it.
+    armed_this_key: bool,
 }
 
 impl Chord {
-    /// Stamp `k` as the most-recent key, replacing any prior leader.
+    /// Arm `k` as the leader, replacing any prior one.
     pub fn arm(&mut self, k: char) {
-        self.pending = Some((k, Instant::now()));
+        self.pending = Some(k);
+        self.armed_this_key = true;
     }
 
-    /// If a pending leader equals `prev` (within the window), consume it
-    /// and return true. Does not arm a new leader on miss.
+    /// If the pending leader equals `prev`, consume it and return true.
+    /// Does not arm a new leader on miss.
     pub fn consume(&mut self, prev: char) -> bool {
-        if self.active() == Some(prev) {
+        if self.pending == Some(prev) {
             self.pending = None;
             true
         } else {
@@ -38,36 +42,28 @@ impl Chord {
         }
     }
 
-    /// Currently armed leader, or None if expired or absent.
+    /// Currently armed leader, if any.
     pub fn active(&self) -> Option<char> {
         self.pending
-            .filter(|(_, t)| t.elapsed() < LEADER_WINDOW)
-            .map(|(k, _)| k)
-    }
-
-    /// When the current leader (if any) goes stale.
-    pub fn deadline(&self) -> Option<Instant> {
-        self.pending.map(|(_, t)| t + LEADER_WINDOW)
-    }
-
-    /// True when a leader is set but has expired — the event loop uses this
-    /// to trigger a redraw so the status-bar indicator clears.
-    pub fn should_clear(&self) -> bool {
-        self.pending
-            .as_ref()
-            .map(|(_, t)| t.elapsed() >= LEADER_WINDOW)
-            .unwrap_or(false)
     }
 
     pub fn clear(&mut self) {
         self.pending = None;
+    }
+
+    /// End a keystroke: a leader armed before it that the key neither
+    /// completed nor re-armed is cancelled, so it can't pair with a later key.
+    pub fn settle(&mut self) {
+        if !self.armed_this_key {
+            self.pending = None;
+        }
+        self.armed_this_key = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn chord_toggle_consumes_matching_pair() {
@@ -92,12 +88,23 @@ mod tests {
     }
 
     #[test]
-    fn chord_active_expires_after_window() {
-        let stale = Instant::now() - LEADER_WINDOW - Duration::from_millis(10);
-        let c = Chord {
-            pending: Some(('g', stale)),
-        };
+    fn settle_keeps_a_leader_until_the_next_key() {
+        let mut c = Chord::default();
+        c.arm('f');
+        c.settle();
+        assert_eq!(c.active(), Some('f'));
+        // The next key neither completes nor re-arms it: cancelled.
+        c.settle();
         assert!(c.active().is_none());
-        assert!(c.should_clear());
+    }
+
+    #[test]
+    fn settle_keeps_a_leader_re_armed_by_the_key() {
+        let mut c = Chord::default();
+        c.arm('z');
+        c.settle();
+        c.arm('z');
+        c.settle();
+        assert_eq!(c.active(), Some('z'));
     }
 }

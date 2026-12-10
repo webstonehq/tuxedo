@@ -374,10 +374,6 @@ fn run(
             app.clear_flash();
             dirty = true;
         }
-        if app.chord.should_clear() {
-            app.chord.clear();
-            dirty = true;
-        }
     }
     Ok(())
 }
@@ -521,11 +517,7 @@ fn reap_link_openers(app: &mut App, openers: &mut Vec<Child>) -> bool {
 }
 
 fn next_timeout(app: &App) -> Duration {
-    let earliest = match (app.flash_deadline(), app.chord.deadline()) {
-        (Some(f), Some(c)) => Some(f.min(c)),
-        (a, b) => a.or(b),
-    };
-    match earliest {
+    match app.flash_deadline() {
         Some(deadline) => deadline
             .saturating_duration_since(Instant::now())
             .min(EVENT_POLL),
@@ -534,6 +526,13 @@ fn next_timeout(app: &App) -> Duration {
 }
 
 fn handle_key(app: &mut App, key: KeyEvent) {
+    dispatch_key(app, key);
+    // A chord leader waits for exactly one more key: one that neither
+    // completed nor re-armed it cancels it, in every mode.
+    app.chord.settle();
+}
+
+fn dispatch_key(app: &mut App, key: KeyEvent) {
     // Detect external edits before processing the key. On detection the
     // file is reloaded, the keystroke is consumed (re-press to act on the
     // new state), and the per-mutator checks become no-ops downstream.
@@ -2466,6 +2465,49 @@ mod tests {
         assert_eq!(app.chord.active(), None);
         // A cancelled leader no longer turns a later `p` into `fp`.
         assert_eq!(resolve(&mut app, key('p')), Some(Action::CyclePriority));
+    }
+
+    #[test]
+    fn a_leader_waits_for_the_next_key_and_only_that_key() {
+        let mut app = build_app();
+        // An unbound key after `f` cancels it, so `p` then cycles priority.
+        handle_key(&mut app, key('f'));
+        assert_eq!(app.chord.active(), Some('f'));
+        handle_key(&mut app, KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE));
+        assert_eq!(app.chord.active(), None);
+        // A count digit is not a continuation either: `f5p` is not `fp`.
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('5'));
+        assert_eq!(app.chord.active(), None);
+        // A leader re-armed by its own key stays armed (`ff` is a chord, `zz`
+        // is not).
+        handle_key(&mut app, key('z'));
+        handle_key(&mut app, key('z'));
+        assert_eq!(app.chord.active(), Some('z'));
+        // After Esc cancels `z`, `fp` completes as usual.
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        handle_key(&mut app, key('f'));
+        assert_eq!(resolve(&mut app, key('p')), Some(Action::PickProject));
+    }
+
+    #[test]
+    fn settings_leader_does_not_outlive_another_key() {
+        let mut app = build_app();
+        app.mode = Mode::Settings;
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('T'));
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::Settings, "`f T g` is not `fg`");
+    }
+
+    #[test]
+    fn draft_operator_does_not_outlive_a_motion() {
+        let mut app = dialog_normal("buy milk");
+        handle_key(&mut app, key('0'));
+        handle_key(&mut app, key('d'));
+        handle_key(&mut app, key('l'));
+        handle_key(&mut app, key('w'));
+        assert_eq!(app.draft.text(), "buy milk", "`d l w` is not `dw`");
     }
 
     #[test]

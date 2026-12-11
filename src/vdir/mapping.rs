@@ -405,10 +405,12 @@ impl Vtodo {
     }
 
     /// The todo.txt line tuxedo stored on its last export of this item.
+    /// A value spanning several lines isn't one todo.txt line, so it's
+    /// ignored (the mapped fields rebuild the line instead).
     pub fn line(&self) -> Option<String> {
         self.get(LINE_PROP)
             .map(|p| ical::unescape_text(&p.value))
-            .filter(|l| !l.trim().is_empty())
+            .filter(|l| !l.trim().is_empty() && !l.contains(['\n', '\r']))
     }
 
     pub fn fields(&self) -> Fields {
@@ -555,16 +557,27 @@ pub fn new_ics(uid: &str, task: &Task, now: DateTime<Utc>) -> String {
 /// `existing` rewritten to match `task`: only properties of fields that
 /// differ are replaced, so alarms, descriptions, time-of-day due dates, and
 /// other clients' extensions survive. A recurrence rule tuxedo can't express
-/// is kept rather than dropped.
+/// is kept rather than dropped, unless the line's `rec:` itself changed since
+/// the last export.
 pub fn update_ics(existing: &Vtodo, task: &Task, now: DateTime<Utc>) -> String {
     let old = existing.fields();
     let new = fields_against(task, &old.summary);
+    // An inexpressible rule never reaches the line on import, so the line's
+    // `rec:` replaces it only when the user edited `rec:` since the last
+    // export (removing `rec:` can't express the rule either: kept).
+    let keep_rule = matches!(old.rule, Rule::Other(_))
+        && (new.rule == Rule::Absent || {
+            let stored = existing.line();
+            let stored_rec = stored
+                .as_deref()
+                .and_then(|l| todo::parse_line(l).ok())
+                .and_then(|t| t.rec);
+            stored_rec == task.rec
+        });
     let changed: Vec<Field> = Field::ALL
         .into_iter()
         .filter(|f| f.differs(&old, &new))
-        .filter(|f| {
-            !(*f == Field::Rule && new.rule == Rule::Absent && matches!(old.rule, Rule::Other(_)))
-        })
+        .filter(|f| !(*f == Field::Rule && keep_rule))
         .collect();
     let mut replaced: Vec<&str> = changed.iter().flat_map(|f| f.props()).copied().collect();
     replaced.extend(ALWAYS);
@@ -595,9 +608,13 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
         None => (Parts::default(), Fields::default()),
     };
     // Without CREATED (another client's item), the line's date stands: it
-    // was never exported, so its absence is no change.
+    // was never exported, so its absence is no change. Likewise a missing
+    // COMPLETED keeps the line's completion date.
     if remote.created.is_none() {
         old.created = None;
+    }
+    if remote.completed.is_none() {
+        old.completed = None;
     }
     if let Some(t) = &base
         && old == *remote
@@ -1073,12 +1090,64 @@ mod tests {
             rule_of_rrule("FREQ=MONTHLY;BYMONTHDAY=15"),
             Rule::Other(_)
         ));
-        // An inexpressible remote rule is never dropped by a todo-side update.
+        // An inexpressible remote rule is never dropped by a todo-side update
+        // that leaves `rec:` alone.
         let existing = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:a\r\nSUMMARY:Rent\r\n\
                         RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
         let v = Vtodo::parse(existing).unwrap();
         let out = update_ics(&v, &task("Pay rent uid:a"), now());
         assert!(out.contains("RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\n"), "{out}");
+    }
+
+    #[test]
+    fn remote_rule_edit_survives_a_later_todo_edit() {
+        // Exported as `rec:1m`, then changed on the server to a rule with no
+        // `rec:` form: import leaves the line's `rec:1m`.
+        let line = "Pay rent rec:1m uid:a";
+        let exported = new_ics("a", &task(line), now());
+        assert!(exported.contains("RRULE:FREQ=MONTHLY\r\n"), "{exported}");
+        let remote = exported.replace(
+            "RRULE:FREQ=MONTHLY\r\n",
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\n",
+        );
+        let v = Vtodo::parse(&remote).unwrap();
+        assert_eq!(import_line(Some(line), &v.fields(), "a", today()), line);
+        // A later todo edit that doesn't touch `rec:` keeps the remote rule.
+        let out = update_ics(&v, &task("(A) Pay rent rec:1m uid:a"), now());
+        assert!(out.contains("RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\n"), "{out}");
+        assert!(out.contains("PRIORITY:1\r\n"), "{out}");
+        assert_eq!(out.matches("RRULE").count(), 1, "{out}");
+        // Editing `rec:` itself replaces it.
+        let out = update_ics(&v, &task("Pay rent rec:2m uid:a"), now());
+        assert!(!out.contains("BYMONTHDAY"), "{out}");
+        assert_eq!(out.matches("RRULE:FREQ=MONTHLY").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn missing_remote_completed_keeps_the_line_done_date() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:r\r\nSUMMARY:Water plants\r\n\
+                   STATUS:COMPLETED\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let fields = Vtodo::parse(ics).unwrap().fields();
+        let line = import_line(None, &fields, "r", today());
+        assert_eq!(line, "x 2026-05-06 2026-05-06 Water plants uid:r");
+        let later = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        assert_eq!(import_line(Some(&line), &fields, "r", later), line);
+        let mut remote = fields;
+        remote.summary = "Water the plants".into();
+        assert_eq!(
+            import_line(Some(&line), &remote, "r", later),
+            "x 2026-05-06 2026-05-06 Water the plants uid:r"
+        );
+    }
+
+    #[test]
+    fn multi_line_stored_line_is_ignored() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:u\r\nSUMMARY:Hello Injected line\r\n\
+                   X-TUXEDO-LINE:Hello uid:u\\nInjected line\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let v = Vtodo::parse(ics).unwrap();
+        assert_eq!(v.line(), None);
+        let line = import_line(v.line().as_deref(), &v.fields(), "u", today());
+        assert_eq!(line, "2026-05-06 Hello Injected line uid:u");
     }
 
     #[test]

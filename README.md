@@ -1109,6 +1109,8 @@ in `${XDG_STATE_HOME:-~/.local/state}/tuxedo/vdir/`:
   incomplete VTODO) is skipped with a warning, and its task is left alone on
   both sides until the file can be read again. An unreadable `done.txt` aborts
   the sync.
+- If one side is empty while tasks are linked (an unmounted vdir, a truncated
+  todo.txt), the sync stops instead of deleting every task on the other side.
 
 Completing a recurring task in tuxedo spawns its next occurrence, which keeps
 the `uid:` (and so the same server task, with the new due date and time and a

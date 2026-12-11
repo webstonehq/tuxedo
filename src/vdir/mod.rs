@@ -113,7 +113,39 @@ pub fn sync(store: &mut Store, vdir: &Path, state_file: &Path, dry_run: bool) ->
     let archived = todo::parse_file(&archived);
     let mut warnings = Vec::new();
     let scanned = scan(vdir, &mut warnings)?;
+    let vdir_empty = scanned.remote.is_empty();
+    let todo_empty = store.tasks().is_empty();
     let mut plan = plan(store.tasks(), &archived, scanned, &state, today, Utc::now())?;
+    // One side holding nothing while synced items would vanish from the
+    // other is far likelier an unmounted directory or a truncated file than
+    // a deliberate wipe: refuse, as vdirsyncer does.
+    let deleting = |kind| {
+        plan.report
+            .changes
+            .iter()
+            .filter(|c| c.kind == kind)
+            .count()
+    };
+    let (delete_todo, delete_vdir) = (
+        deleting(ChangeKind::DeleteTodo),
+        deleting(ChangeKind::DeleteVdir),
+    );
+    if vdir_empty && delete_todo > 0 {
+        bail!(
+            "{} holds no tasks; refusing to delete {delete_todo} synced task(s) from todo.txt. \
+             Delete them in todo.txt yourself, or remove {} to upload them again",
+            vdir.display(),
+            state_file.display()
+        );
+    }
+    if todo_empty && delete_vdir > 0 {
+        bail!(
+            "todo.txt holds no tasks; refusing to delete {delete_vdir} synced item(s) from {}. \
+             Delete their .ics files yourself, or remove {} to import them again",
+            vdir.display(),
+            state_file.display()
+        );
+    }
     warnings.append(&mut plan.report.warnings);
     plan.report.warnings = warnings;
     if dry_run {
@@ -254,7 +286,7 @@ impl State {
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         let mut entries = BTreeMap::new();
-        for line in body.lines().filter(|l| !l.starts_with('#')) {
+        for line in body.lines().filter(|l| *l != STATE_HEADER) {
             let mut cols = line.split('\t');
             let (Some(uid), Some(file), Some(l), Some(i), None) = (
                 cols.next(),
@@ -1022,5 +1054,90 @@ mod tests {
             "{ics}"
         );
         assert!(fx.sync().is_empty());
+    }
+
+    #[test]
+    fn empty_vdir_never_deletes_synced_tasks() {
+        let fx = Fixture::new("One\nTwo\n");
+        fx.sync();
+        let lines = fx.lines();
+        for f in fx.files() {
+            std::fs::remove_file(fx.vdir().join(f)).unwrap();
+        }
+        let err = fx.try_run(true).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("refusing to delete 2"),
+            "{err:#}"
+        );
+        assert!(fx.try_run(false).is_err());
+        assert_eq!(fx.lines(), lines);
+    }
+
+    #[test]
+    fn empty_todo_never_deletes_synced_ics() {
+        let fx = Fixture::new("One\nTwo\n");
+        fx.sync();
+        let files = fx.files();
+        fx.write_todo(&[]);
+        let err = fx.try_run(false).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("refusing to delete 2"),
+            "{err:#}"
+        );
+        assert_eq!(fx.files(), files);
+        assert!(fx.lines().is_empty());
+    }
+
+    #[test]
+    fn remote_rule_edit_is_kept_through_a_later_todo_edit() {
+        let fx = Fixture::new("Pay rent rec:1m uid:a\n");
+        fx.sync();
+        fx.edit_ics(
+            "a",
+            "RRULE:FREQ=MONTHLY\r\n",
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\n",
+        );
+        assert!(fx.sync().is_empty());
+        assert_eq!(fx.lines(), ["Pay rent rec:1m uid:a"]);
+        fx.write_todo(&["(A) Pay rent rec:1m uid:a"]);
+        assert_eq!(fx.sync(), [ChangeKind::UpdateVdir]);
+        let ics = fx.ics("a");
+        assert!(ics.contains("RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\n"), "{ics}");
+        assert!(ics.contains("PRIORITY:1\r\n"), "{ics}");
+        assert!(fx.sync().is_empty());
+    }
+
+    #[test]
+    fn state_keeps_uids_starting_with_a_hash() {
+        let fx = Fixture::new("");
+        let path = fx.root.join("state");
+        let mut state = State::default();
+        let entry = Entry {
+            file: "f.ics".into(),
+            line: 1,
+            ics: 2,
+        };
+        state.entries.insert("#42".into(), entry.clone());
+        state.save(&path).unwrap();
+        assert_eq!(State::load(&path).unwrap().entries.get("#42"), Some(&entry));
+
+        // End to end: a remote edit of an unchanged `uid:#42` line imports.
+        fx.write_todo(&["Pay rent uid:#42", "Other"]);
+        std::fs::remove_file(&path).unwrap();
+        fx.sync();
+        let file = fx
+            .files()
+            .into_iter()
+            .find(|f| {
+                std::fs::read_to_string(fx.vdir().join(f))
+                    .unwrap()
+                    .contains("UID:#42")
+            })
+            .unwrap();
+        let p = fx.vdir().join(&file);
+        let body = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, body.replace("SUMMARY:Pay rent", "SUMMARY:Pay the rent")).unwrap();
+        assert_eq!(fx.sync(), [ChangeKind::UpdateTodo]);
+        assert_eq!(fx.lines()[0], "Pay the rent uid:#42");
     }
 }

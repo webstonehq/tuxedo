@@ -97,19 +97,25 @@ pub fn advance(date: NaiveDate, spec: &RecSpec) -> Option<NaiveDate> {
     }
 }
 
-fn advance_business(mut date: NaiveDate, n: u32) -> Option<NaiveDate> {
-    let mut remaining = n;
-    while remaining > 0 {
-        date = date.checked_add_days(Days::new(1))?;
-        if !is_weekend(date) {
-            remaining -= 1;
-        }
+/// The `n`th weekday after `date`, in O(1): whole weeks plus the remainder,
+/// counted from the last weekday on or before `date`.
+fn advance_business(date: NaiveDate, n: u32) -> Option<NaiveDate> {
+    if n == 0 {
+        return Some(date);
     }
-    Some(date)
-}
-
-fn is_weekend(date: NaiveDate) -> bool {
-    matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+    // Mon = 0 .. Fri = 4; a weekend start counts from the Friday before.
+    let (from_friday, weekday) = match date.weekday() {
+        Weekday::Sat => (1, 4),
+        Weekday::Sun => (2, 4),
+        w => (0, u64::from(w.num_days_from_monday())),
+    };
+    let n = u64::from(n);
+    let rem = n % 5;
+    let weekend = if weekday + rem > 4 { 2 } else { 0 };
+    // With n >= 1 the target is at least 3 days after that Friday (the next
+    // Monday), so subtracting the weekend offset never underflows.
+    let days = (n / 5) * 7 + rem + weekend - from_friday;
+    date.checked_add_days(Days::new(days))
 }
 
 #[cfg(test)]
@@ -251,6 +257,42 @@ mod tests {
         assert_eq!(
             advance(d("2026-05-08"), &parse_rec_spec("3b").unwrap()).unwrap(),
             d("2026-05-13"),
+        );
+    }
+
+    #[test]
+    fn advance_business_matches_a_day_by_day_walk() {
+        fn walk(mut date: NaiveDate, mut remaining: u32) -> NaiveDate {
+            while remaining > 0 {
+                date = date.succ_opt().unwrap();
+                if !matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+                    remaining -= 1;
+                }
+            }
+            date
+        }
+        // 2026-05-04 is a Monday: one start per weekday.
+        for start in 0..7 {
+            let date = d("2026-05-04") + Days::new(start);
+            for n in 0..40 {
+                assert_eq!(
+                    advance_business(date, n),
+                    Some(walk(date, n)),
+                    "{date} + {n}b"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn advance_business_huge_n_is_instant_and_overflows_to_none() {
+        let spec = parse_rec_spec("4000000000b").unwrap();
+        assert_eq!(advance(d("2026-05-08"), &spec), None);
+        assert_eq!(advance_business(d("2026-05-08"), u32::MAX), None);
+        // Large but in range: 50_000 weeks.
+        assert_eq!(
+            advance_business(d("2026-05-08"), 250_000),
+            Some(d("2026-05-08") + Days::new(350_000))
         );
     }
 

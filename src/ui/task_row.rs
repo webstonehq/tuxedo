@@ -126,7 +126,9 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
             .unwrap_or(rest.len());
         let pushed_ws = ws_end > 0;
         if pushed_ws {
-            spans.push(Span::raw(&rest[..ws_end]));
+            // ratatui drops control characters, so a tab would vanish and
+            // glue its neighbours together; it shows as one space instead.
+            spans.push(Span::raw(control_ws_as_spaces(&rest[..ws_end])));
             rest = &rest[ws_end..];
         }
         if rest.is_empty() {
@@ -205,6 +207,23 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     }))
 }
 
+/// `s` with every control whitespace character (tab, vertical tab, form
+/// feed, CR, LF, NEL) replaced by one space. Terminal renderers drop control
+/// characters while width math counts each as one cell, so text shows them
+/// as spaces to keep the two in agreement. Borrows when nothing changes.
+pub(crate) fn control_ws_as_spaces(s: &str) -> Cow<'_, str> {
+    let is_control_ws = |c: char| c.is_whitespace() && c.is_control();
+    if s.contains(is_control_ws) {
+        Cow::Owned(
+            s.chars()
+                .map(|c| if is_control_ws(c) { ' ' } else { c })
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
 /// Clip `line` to `width` terminal cells, ending it with `…` when content was
 /// cut so a row running off the pane edge says so. Widths are measured per
 /// grapheme, so wide CJK/emoji count as two cells and are never split; a wide
@@ -215,7 +234,7 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
 /// overlay links underlined URL text, and a clipped URL is no valid target.
 pub fn ellipsize(mut line: Line<'_>, width: u16) -> Line<'_> {
     let width = usize::from(width);
-    let cells = |s: &str| s.graphemes(true).map(UnicodeWidthStr::width).sum::<usize>();
+    let cells = super::display_width;
     if width == 0 || line.spans.iter().map(|s| cells(&s.content)).sum::<usize>() <= width {
         return line;
     }
@@ -1418,5 +1437,23 @@ mod ellipsize_tests {
             .find(|s| s.content.starts_with("https"))
             .unwrap();
         assert_eq!(url.style.fg, Some(MUTED.accent.color));
+    }
+
+    #[test]
+    fn tabs_show_as_spaces_in_rows() {
+        // ratatui drops `\t`, which would print `Buymilk`.
+        let task = parse_line("Buy\tmilk +shop").unwrap();
+        let opts = RowOpts {
+            today: "2026-05-06",
+            now: "12:00",
+            ..Default::default()
+        };
+        let line = build_line(&task, opts, &MUTED);
+        let shown = text(&line);
+        assert!(shown.ends_with("Buy milk +shop"), "{shown:?}");
+        // Clipping measures the same text that is drawn: one cell per tab,
+        // so one column short cuts exactly `op` for the ellipsis.
+        let cut = ellipsize(line, (crate::ui::display_width(&shown) - 1) as u16);
+        assert!(text(&cut).ends_with("Buy milk +sh…"), "{:?}", text(&cut));
     }
 }

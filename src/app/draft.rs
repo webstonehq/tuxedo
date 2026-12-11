@@ -114,6 +114,34 @@ impl DraftState {
         self.reset_autocomplete();
     }
 
+    /// Insert pasted text at the cursor as part of the single-line draft.
+    /// Trailing line breaks are dropped (a copied line usually ends in one);
+    /// every other control character — CR, LF (a CRLF pair counts once),
+    /// tab, ESC, … — becomes one space, so a multi-line paste can neither
+    /// submit the draft nor smuggle a second line into todo.txt. Returns
+    /// whether the text changed.
+    pub fn insert_paste(&mut self, s: &str) -> bool {
+        let s = s.trim_end_matches(['\r', '\n']);
+        if s.is_empty() {
+            return false;
+        }
+        let mut clean = String::with_capacity(s.len());
+        let mut prev_cr = false;
+        for c in s.chars() {
+            if c == '\n' && prev_cr {
+                prev_cr = false;
+                continue;
+            }
+            prev_cr = c == '\r';
+            clean.push(if c.is_control() { ' ' } else { c });
+        }
+        let pos = self.cursor.byte();
+        self.text.insert_str(pos, &clean);
+        self.cursor = DraftCursor(pos + clean.len());
+        self.reset_autocomplete();
+        true
+    }
+
     pub fn backspace(&mut self) {
         let pos = self.cursor.byte();
         if pos == 0 {
@@ -346,6 +374,11 @@ impl App {
 
     pub fn draft_insert_char(&mut self, c: char) {
         self.draft.insert_char(c);
+    }
+
+    /// Bracketed paste into the draft; see [`DraftState::insert_paste`].
+    pub fn draft_insert_paste(&mut self, s: &str) -> bool {
+        self.draft.insert_paste(s)
     }
 
     pub fn draft_backspace(&mut self) {
@@ -639,5 +672,29 @@ mod tests {
         app.draft_home();
         app.draft_first_non_blank();
         assert_eq!(app.draft.cursor(), 3);
+    }
+
+    #[test]
+    fn paste_lands_at_the_cursor_as_one_line() {
+        let mut app = build_app("");
+        app.draft_set_insert("héllo".into());
+        app.draft.force_cursor(1); // after `h`
+        assert!(app.draft_insert_paste("ü\r\nñ\tx\u{1b}"));
+        assert_eq!(app.draft.text(), "hü ñ x éllo");
+        assert_eq!(app.draft.cursor(), "hü ñ x ".len());
+    }
+
+    #[test]
+    fn paste_turns_every_line_break_into_a_space_and_drops_trailing_ones() {
+        let mut app = build_app("");
+        app.draft_clear();
+        assert!(app.draft_insert_paste("fix bug\nadd tests\rdd\r\n\n"));
+        assert_eq!(app.draft.text(), "fix bug add tests dd");
+        assert_eq!(app.draft.cursor(), app.draft.text().len());
+        assert!(
+            !app.draft_insert_paste("\r\n"),
+            "a bare newline changes nothing"
+        );
+        assert_eq!(app.draft.text(), "fix bug add tests dd");
     }
 }

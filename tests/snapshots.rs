@@ -13,6 +13,7 @@
 //! snapshots, or `INSTA_UPDATE=auto cargo test --test snapshots` to bulk-accept
 //! during local iteration.
 
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
 use ratatui::Terminal;
@@ -32,9 +33,11 @@ use tuxedo::ui;
 const COLS: u16 = 100;
 const ROWS: u16 = 32;
 
-/// File path used in every fixture. Hard-coded (not `temp_dir()`) so the
-/// header line that displays it stays byte-identical across runs and
-/// machines. The file is never actually written; `App::new` only stores it.
+/// Path the header displays in every fixture. Hard-coded (not `temp_dir()`)
+/// so the header line stays byte-identical across runs and machines. Tests
+/// that need the file on disk write a private copy ([`fixture`]) and
+/// only display this path, so parallel tests and other users' runs never
+/// share one file.
 const FIXTURE_PATH: &str = "/tmp/tuxedo-snapshot.txt";
 
 /// Config-file path for the settings-overlay fixture. Hard-coded for the
@@ -43,31 +46,89 @@ const FIXTURE_PATH: &str = "/tmp/tuxedo-snapshot.txt";
 /// the snapshot and break on any other machine (CI included).
 const FIXTURE_CONFIG_PATH: &str = "/tmp/tuxedo-snapshot.toml";
 
-fn scratch_config_path() -> PathBuf {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("tuxedo-snapshot-{}-{n}.toml", std::process::id()))
+/// A per-process temp file, removed on drop so runs don't litter the temp
+/// dir.
+struct TempFile(PathBuf);
+
+impl TempFile {
+    /// Reserve a fresh path ending in `suffix`; nothing is written.
+    fn new(suffix: &str) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        Self(std::env::temp_dir().join(format!(
+            "tuxedo-snapshot-{}-{n}.{suffix}",
+            std::process::id()
+        )))
+    }
+
+    /// A fresh file ending in `suffix` holding `body`.
+    fn with_body(suffix: &str, body: &str) -> Self {
+        let file = Self::new(suffix);
+        std::fs::write(&file.0, body).expect("seed fixture file");
+        file
+    }
 }
 
-fn make_app() -> App {
-    // Seed the fixture file on disk so any snapshot test that exercises a
-    // mutation (which calls `check_external_changes` and compares disk vs
-    // `last_disk`) sees a consistent state. The file contents match what
-    // we hand `App::new` as the in-memory body, so the comparison passes
-    // without forcing a reload.
-    std::fs::write(FIXTURE_PATH, sample::TODO_RAW).expect("seed fixture file");
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// An `App` plus the temp files it reads and writes. Fields drop in order,
+/// so the files outlive the app.
+struct Fixture {
+    app: App,
+    _files: Vec<TempFile>,
+}
+
+impl Deref for Fixture {
+    type Target = App;
+    fn deref(&self) -> &App {
+        &self.app
+    }
+}
+
+impl DerefMut for Fixture {
+    fn deref_mut(&mut self) -> &mut App {
+        &mut self.app
+    }
+}
+
+/// Point `app` at a scratch config file so settings writes never reach the
+/// user's real config.
+fn with_scratch_config(mut app: App) -> Fixture {
+    let config = TempFile::new("toml");
+    app.config_path = Some(config.0.clone());
+    Fixture {
+        app,
+        _files: vec![config],
+    }
+}
+
+/// An app over `body` with a private on-disk copy of it. Mutating snapshot
+/// tests reconcile against disk, so the file must match the in-memory body;
+/// `app.file_path` shows [`FIXTURE_PATH`] (the store keeps the real path).
+fn fixture(body: &str) -> Fixture {
+    let todo = TempFile::with_body("txt", body);
     let mut app = App::new(
-        PathBuf::from(FIXTURE_PATH),
-        sample::TODO_RAW.to_string(),
+        todo.0.clone(),
+        body.to_string(),
         "2026-05-06".to_string(),
         Config::default(),
     );
-    app.config_path = Some(scratch_config_path());
+    app.file_path = PathBuf::from(FIXTURE_PATH);
     // Compact density keeps each scene dense and stable: blank-line counts
     // shift with density, which would churn snapshots without adding signal.
     app.prefs.density = Density::Compact;
-    app
+    let mut fx = with_scratch_config(app);
+    fx._files.push(todo);
+    fx
+}
+
+fn make_app() -> Fixture {
+    fixture(sample::TODO_RAW)
 }
 
 fn render(app: &App) -> Buffer {
@@ -285,15 +346,7 @@ fn list_grouped_by_status() {
                 2026-05-01 Cache dashboard queries +api status:todo\n\
                 2026-05-01 Spike: edge caching +api status:research\n\
                 2026-05-01 Audit unused dependencies +api\n";
-    std::fs::write(FIXTURE_PATH, body).expect("seed fixture file");
-    let mut app = App::new(
-        PathBuf::from(FIXTURE_PATH),
-        body.to_string(),
-        "2026-05-06".to_string(),
-        Config::default(),
-    );
-    app.config_path = Some(scratch_config_path());
-    app.prefs.density = Density::Compact;
+    let mut app = fixture(body);
     app.prefs.sort = Sort::Status;
     app.recompute_visible();
     snapshot_app("list_grouped_by_status", &app);
@@ -313,15 +366,7 @@ fn list_sidebar_empty_hints() {
     // should fall back to the "tag with +project" / "tag with @context" hints
     // instead of leaving the PROJECTS / CONTEXTS sections blank.
     let body = "(A) Buy milk\n(B) Call mom\nWrite up notes\n";
-    std::fs::write(FIXTURE_PATH, body).expect("seed fixture file");
-    let mut app = App::new(
-        PathBuf::from(FIXTURE_PATH),
-        body.to_string(),
-        "2026-05-06".to_string(),
-        Config::default(),
-    );
-    app.config_path = Some(scratch_config_path());
-    app.prefs.density = Density::Compact;
+    let app = fixture(body);
     snapshot_app("list_sidebar_empty_hints", &app);
 }
 
@@ -376,13 +421,12 @@ fn link_picker() {
         ],
         ..Config::default()
     };
-    let mut app = App::new(
+    let mut app = with_scratch_config(App::new(
         PathBuf::from(FIXTURE_PATH),
         body.to_string(),
         "2026-05-06".to_string(),
         cfg,
-    );
-    app.config_path = Some(scratch_config_path());
+    ));
     app.prefs.density = Density::Compact;
     app.open_link_for_current();
     app.pick_link_step(true);
@@ -398,18 +442,17 @@ fn archive_view() {
 
 /// Sample tasks plus an overdue one, with the selection on a day that has
 /// tasks: pins the grid, today/overdue/selected styling, and the day panel.
-fn make_calendar_app() -> App {
+fn make_calendar_app() -> Fixture {
     let body = format!(
         "{}\n2026-04-20 Return library books due:2026-05-04\n",
         sample::TODO_RAW.trim_end()
     );
-    let mut app = App::new(
+    let mut app = with_scratch_config(App::new(
         PathBuf::from(FIXTURE_PATH),
         body,
         "2026-05-06".to_string(),
         Config::default(),
-    );
-    app.config_path = Some(scratch_config_path());
+    ));
     app.prefs.density = Density::Compact;
     app.toggle_calendar_view();
     app.calendar_move_days(9);
@@ -439,13 +482,12 @@ fn calendar_shows_due_times_and_date_display_rules() {
         date_format: Some("%d.%m.%Y".into()),
         ..Config::default()
     };
-    let mut app = App::new(
+    let mut app = with_scratch_config(App::new(
         PathBuf::from(FIXTURE_PATH),
         "Standup +work due:2026-05-08T09:30\nUntimed +work due:2026-05-08\n".into(),
         "2026-05-06".to_string(),
         cfg,
-    );
-    app.config_path = Some(scratch_config_path());
+    ));
     app.toggle_calendar_view();
     app.calendar_move_days(2);
     let text = render_text(&app, COLS, ROWS);
@@ -835,13 +877,12 @@ fn list_scrolls_to_keep_cursor_visible_when_below_fold() {
     // Without scrolling, advancing the cursor past the fold would leave the
     // active row off-screen even as the right-pane detail updated. With the
     // fix, the cursor's row text must appear in the rendered buffer.
-    let mut app = App::new(
+    let mut app = with_scratch_config(App::new(
         PathBuf::from(FIXTURE_PATH),
         many_tasks_body(50),
         "2026-05-06".to_string(),
         Config::default(),
-    );
-    app.config_path = Some(scratch_config_path());
+    ));
     app.prefs.density = Density::Compact;
     app.prefs.layout.left = false;
     app.prefs.layout.right = false;
@@ -867,32 +908,29 @@ fn list_scrolls_to_keep_cursor_visible_when_below_fold() {
 fn archive_view_filtered() {
     // Dedicated done.txt so this scene doesn't depend on whatever sits next
     // to the shared fixture path.
-    let done =
-        std::env::temp_dir().join(format!("tuxedo-snapshot-done-{}.txt", std::process::id()));
-    std::fs::write(
-        &done,
+    let done = TempFile::with_body(
+        "done.txt",
         "x 2026-05-04 2026-05-01 ship release +work @laptop\n\
          x 2026-05-04 2026-05-01 water plants +home\n\
          x 2026-05-03 2026-04-28 review PR +work @laptop\n\
          x 2026-05-02 2026-04-20 call bank +finance @phone\n",
-    )
-    .expect("seed done file");
-    std::fs::write(FIXTURE_PATH, sample::TODO_RAW).expect("seed fixture file");
-    let mut app = App::new_with_done(
-        PathBuf::from(FIXTURE_PATH),
-        done.clone(),
+    );
+    let todo = TempFile::with_body("txt", sample::TODO_RAW);
+    let mut app = with_scratch_config(App::new_with_done(
+        todo.0.clone(),
+        done.0.clone(),
         sample::TODO_RAW.to_string(),
         "2026-05-06".to_string(),
         Config::default(),
-    );
-    app.config_path = Some(scratch_config_path());
+    ));
+    app._files.extend([todo, done]);
+    app.file_path = PathBuf::from(FIXTURE_PATH);
     app.prefs.density = Density::Compact;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while app.archive().len() < 4 && std::time::Instant::now() < deadline {
         app.poll_archive();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let _ = std::fs::remove_file(&done);
     assert_eq!(app.archive().len(), 4, "done.txt failed to load");
     app.set_view(View::Archive);
     app.set_project_filter(Some("work".into()));

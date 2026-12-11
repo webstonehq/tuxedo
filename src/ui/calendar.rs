@@ -1,24 +1,30 @@
 //! Calendar view (`C`): a month grid of due tasks, plus the selected day's
 //! task list drawn in the detail-pane slot.
 
+use std::collections::BTreeMap;
+
 use chrono::{Datelike, NaiveDate};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Filter, View, WeekStart, last_of_month, month_grid};
 use crate::theme::InkStyle;
 use crate::todo::{self, Task};
 use crate::ui::header;
-use crate::ui::task_row::relative_date_label;
+use crate::ui::task_row::{control_ws_as_spaces, relative_date_label};
 
 /// Narrowest cell that still shows a two-digit day number plus the gutter.
 const MIN_CELL_W: u16 = 3;
 
-pub fn render(frame: &mut Frame, area: Rect, app: &App) {
+/// Draws the month grid and returns its due tasks by day (see
+/// [`App::calendar_tasks`]), which also hold the selected day's tasks for
+/// [`render_day_panel`].
+pub fn render(frame: &mut Frame, area: Rect, app: &App) -> BTreeMap<NaiveDate, Vec<usize>> {
     let theme = app.theme();
     super::fill_bg(frame, area, Style::default().bg(theme.bg.color));
     // The grid has no task rows, so clicks must not resolve against the list.
@@ -81,7 +87,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             .style(Style::default().bg(theme.bg.color)),
             body_area,
         );
-        return;
+        return by_day;
     }
 
     let [dow_area, grid_area] =
@@ -115,6 +121,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             render_cell(frame, rect, app, *date, idxs, today);
         }
     }
+    by_day
 }
 
 /// `09:30 ` for a timed `due:`, empty otherwise: the time leads a task's
@@ -200,8 +207,14 @@ fn render_cell(
 /// Detail-pane slot in calendar view: the selected day's tasks, in the same
 /// order and with the same filters as the grid. The day reads in
 /// `date_format`, followed by its relative label when relative dates are on
-/// (else a `today` marker on today).
-pub fn render_day_panel(frame: &mut Frame, area: Rect, app: &App) {
+/// (else a `today` marker on today). `days` is what [`render`] returned; the
+/// selected day always lies inside its month.
+pub fn render_day_panel(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    days: &BTreeMap<NaiveDate, Vec<usize>>,
+) {
     let theme = app.theme();
     super::fill_bg(frame, area, Style::default().bg(theme.panel.color));
     app.detail_rect.set(area);
@@ -209,10 +222,7 @@ pub fn render_day_panel(frame: &mut Frame, area: Rect, app: &App) {
 
     let day = app.calendar_day();
     let iso = day.format("%Y-%m-%d").to_string();
-    let idxs = app
-        .calendar_tasks(day, day)
-        .remove(&day)
-        .unwrap_or_default();
+    let idxs = days.get(&day).map(Vec::as_slice).unwrap_or(&[]);
     let w = usize::from(area.width).saturating_sub(2);
     let dim = Style::default().ink(theme.dim);
 
@@ -245,7 +255,7 @@ pub fn render_day_panel(frame: &mut Frame, area: Rect, app: &App) {
     if idxs.is_empty() {
         lines.push(Line::styled(" nothing due", dim));
     }
-    for &i in &idxs {
+    for &i in idxs {
         let t = &app.tasks()[i];
         let mut spans = vec![Span::raw(" ")];
         let mut used = 0;
@@ -287,18 +297,22 @@ pub fn render_day_panel(frame: &mut Frame, area: Rect, app: &App) {
 
 /// `s` cut to `w` display columns (ending in `…` when cut) and padded with
 /// spaces to exactly `w`, so a styled background covers the whole width.
+/// Measured per grapheme, so a ZWJ emoji or a variation-selector sequence
+/// is kept or dropped whole at the width the terminal draws it. Tabs show as
+/// spaces (see [`control_ws_as_spaces`]).
 fn fit(s: &str, w: usize) -> String {
+    let s = control_ws_as_spaces(s);
     let mut out = String::new();
     let mut used = 0;
-    let total: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
+    let total = super::display_width(&s);
     let budget = if total > w { w.saturating_sub(1) } else { w };
-    for c in s.chars() {
-        let cw = c.width().unwrap_or(0);
-        if used + cw > budget {
+    for g in s.graphemes(true) {
+        let gw = g.width();
+        if used + gw > budget {
             break;
         }
-        out.push(c);
-        used += cw;
+        out.push_str(g);
+        used += gw;
     }
     if total > w && w > 0 {
         out.push('…');
@@ -318,5 +332,20 @@ mod tests {
         assert_eq!(fit("hello world", 6), "hello…");
         assert_eq!(fit("日本語", 4), "日… ");
         assert_eq!(fit("abc", 0), "");
+    }
+
+    #[test]
+    fn fit_measures_whole_graphemes() {
+        // A ZWJ family is one 2-column glyph, not three emoji plus joiners.
+        assert_eq!(fit("👨‍👩‍👧x", 3), "👨‍👩‍👧x");
+        // `❤️` (with VS16) draws two columns wide; cutting it keeps it whole
+        // or drops it whole and the result is exactly `w` columns.
+        assert_eq!(fit("❤️❤️", 3), "❤️…");
+        assert_eq!(super::super::display_width(&fit("❤️❤️", 3)), 3);
+    }
+
+    #[test]
+    fn fit_shows_tabs_as_spaces() {
+        assert_eq!(fit("a\tb", 5), "a b  ");
     }
 }

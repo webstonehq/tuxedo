@@ -182,3 +182,99 @@ fn drain_that_adopted_a_disk_change_reloads_the_view() {
     assert!(app.selection.is_empty());
     assert_eq!(app.flash_active(), Some("file changed on disk — reloaded"));
 }
+
+#[test]
+fn reload_cancels_bulk_reschedule_calendar() {
+    let mut app = build_app("a\nb\n");
+    app.mode = Mode::Visual;
+    app.selection.toggle(0);
+    app.selection.toggle(1);
+    app.begin_reschedule_selected();
+    assert!(app.calendar_state().is_some_and(|s| s.bulk));
+    std::fs::write(&app.file_path, "b\na\nc\n").unwrap();
+    assert!(!app.check_external_changes());
+    assert_eq!(app.mode, Mode::Visual);
+    assert!(app.calendar_state().is_none());
+    assert_eq!(
+        app.flash_active(),
+        Some("file changed on disk — reloaded; selection cleared, reschedule cancelled")
+    );
+    // Nothing was recorded for `.`: repeating leaves the cursor task alone.
+    app.mode = Mode::Normal;
+    app.repeat_last();
+    assert!(app.store.tasks().iter().all(|t| t.due.is_none()));
+}
+
+#[test]
+fn welcome_screen_leaves_inbox_alone() {
+    let dir = super::test_support::test_path().with_extension("welcome");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("inbox.txt"), "# note\nbuy milk\n").unwrap();
+    let todo = dir.join("todo.txt");
+    let mut app = App::new(
+        todo.clone(),
+        String::new(),
+        "2026-05-06".into(),
+        Config::default(),
+    );
+    app.mode = Mode::Welcome;
+    assert!(app.check_external_changes());
+    assert_eq!(app.poll_external_changes(), Reconcile::Unchanged);
+    assert!(!todo.exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("inbox.txt")).unwrap(),
+        "# note\nbuy milk\n"
+    );
+    assert!(app.tasks().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn editor_edit_after_disk_change_reopens_dialog_on_the_moved_task() {
+    let mut app = build_app("a\nb\n");
+    std::fs::write(&app.file_path, "c\nb\na\n").unwrap();
+    app.finish_editor_edit(0, "a".into(), Ok(Some("a edited".into())));
+    assert_eq!(app.mode, Mode::Insert);
+    assert_eq!(app.selection.editing(), Some(2));
+    assert_eq!(app.draft.text(), "a edited");
+    assert_eq!(
+        app.flash_active(),
+        Some("file changed on disk — reloaded; edit kept, Enter saves it")
+    );
+    assert_eq!(app.save_edit(), AddOutcome::Saved);
+    assert_eq!(
+        std::fs::read_to_string(&app.file_path).unwrap(),
+        "c\nb\na edited\n"
+    );
+}
+
+#[test]
+fn editor_edit_of_vanished_task_is_kept_as_new_task_draft() {
+    let mut app = build_app("a\n");
+    app.finish_editor_edit(5, "z".into(), Ok(Some("z edited".into())));
+    assert_eq!(app.mode, Mode::Insert);
+    assert_eq!(app.selection.editing(), None);
+    assert_eq!(app.draft.text(), "z edited");
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_edit_vetoed_by_hook_reopens_dialog_with_text() {
+    let dir = crate::hooks::test_dir("app-editor-veto");
+    let script = crate::hooks::write_test_script(&dir, "echo nope >&2; exit 1");
+    let mut app = build_app("a\nb\n");
+    app.store.set_hooks(HookConfig {
+        before_mutation: Some(script),
+        ..Default::default()
+    });
+    app.finish_editor_edit(1, "b".into(), Ok(Some("b edited".into())));
+    assert_eq!(raws(&app), ["a", "b"]);
+    assert_eq!(app.mode, Mode::Insert);
+    assert_eq!(app.selection.editing(), Some(1));
+    assert!(!app.selection.edit_stale());
+    assert_eq!(app.draft.text(), "b edited");
+    let flash = app.flash_active().unwrap();
+    assert!(flash.starts_with("blocked by hook"), "{flash}");
+    assert!(flash.ends_with("; edit kept"), "{flash}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

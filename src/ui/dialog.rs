@@ -13,6 +13,7 @@ use crate::app::{
     TokenKind, WeekStart,
 };
 use crate::theme::{InkStyle, Theme};
+use crate::ui::task_row::control_ws_as_spaces;
 
 /// Classifier output: byte range + what kind of token lives there. Segments
 /// cover the input contiguously and don't overlap.
@@ -262,17 +263,20 @@ pub(crate) fn highlighted_draft_lines<'a>(
                     let cursor_char = &draft[cursor..next];
                     let after = &draft[next..end];
                     if !before.is_empty() {
-                        spans.push(Span::styled(before, style));
+                        spans.push(Span::styled(control_ws_as_spaces(before), style));
                     }
                     // Invert: glyph fg = panel bg, glyph bg = segment colour.
                     let fg = style.fg.unwrap_or(theme.fg.color);
                     let inv = Style::default().ink(theme.panel).bg(fg);
-                    spans.push(Span::styled(cursor_char, inv));
+                    spans.push(Span::styled(control_ws_as_spaces(cursor_char), inv));
                     if !after.is_empty() {
-                        spans.push(Span::styled(after, style));
+                        spans.push(Span::styled(control_ws_as_spaces(after), style));
                     }
                 } else {
-                    spans.push(Span::styled(&draft[start..end], style));
+                    spans.push(Span::styled(
+                        control_ws_as_spaces(&draft[start..end]),
+                        style,
+                    ));
                 }
             }
             if n == last && cursor == draft.len() {
@@ -328,16 +332,41 @@ pub fn draft_cursor_spans<'a>(
         let cursor_char = &after[..next];
         let rest = &after[next..];
         vec![
-            Span::styled(before, Style::default().fg(fg)),
-            Span::styled(cursor_char, Style::default().fg(bg).bg(fg)),
-            Span::styled(rest, Style::default().fg(fg)),
+            Span::styled(control_ws_as_spaces(before), Style::default().fg(fg)),
+            Span::styled(
+                control_ws_as_spaces(cursor_char),
+                Style::default().fg(bg).bg(fg),
+            ),
+            Span::styled(control_ws_as_spaces(rest), Style::default().fg(fg)),
         ]
     } else {
         vec![
-            Span::styled(before, Style::default().fg(fg)),
+            Span::styled(control_ws_as_spaces(before), Style::default().fg(fg)),
             Span::styled("█", Style::default().fg(fg)),
         ]
     }
+}
+
+/// Byte offset to start drawing a one-line `text` from so the cursor at byte
+/// `cursor` (its glyph, or the end-of-line block) fits in `width` columns.
+/// 0 while everything up to the cursor fits; past that the cursor rides the
+/// right edge with as much of the text before it as fits.
+pub(crate) fn scroll_to_cursor(text: &str, cursor: usize, width: usize) -> usize {
+    let cursor = cursor.min(text.len());
+    let cursor_w = text[cursor..]
+        .graphemes(true)
+        .next()
+        .map_or(1, |g| g.width().max(1));
+    let mut used = cursor_w;
+    let mut start = cursor;
+    for (i, g) in text[..cursor].grapheme_indices(true).rev() {
+        used += g.width();
+        if used > width {
+            break;
+        }
+        start = i;
+    }
+    start
 }
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -557,9 +586,14 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
     ];
+    // Scroll the draft sideways so the cursor stays inside the input.
+    let text_w = usize::from(input_area.width).saturating_sub(2 + crate::ui::display_width(sigil));
+    let text = app.draft.text();
+    let cursor = app.draft.cursor().min(text.len());
+    let start = scroll_to_cursor(text, cursor, text_w);
     spans.extend(draft_cursor_spans(
-        app.draft.text(),
-        app.draft.cursor(),
+        &text[start..],
+        cursor - start,
         theme.fg.color,
         theme.panel.color,
     ));
@@ -612,9 +646,13 @@ pub fn render_autocomplete(frame: &mut Frame, dlg: Rect, screen: Rect, app: &App
         TokenKind::Status => theme.accent,
     };
 
-    let longest = matches.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+    let longest = matches
+        .iter()
+        .map(|s| crate::ui::display_width(s))
+        .max()
+        .unwrap_or(0);
     // Leading space, sigil, trailing space.
-    let chrome = 2 + sigil.chars().count() as u16;
+    let chrome = 2 + crate::ui::display_width(sigil) as u16;
     let popup_w: u16 = (((longest as u16).saturating_add(chrome)).max(16)).min(dlg.width.max(16));
     let popup_h: u16 = matches.len() as u16;
 
@@ -1403,6 +1441,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
 
     use crate::app::{App, Mode};
     use crate::config::Config;
@@ -1864,5 +1903,62 @@ mod tests {
             !popup.contains("work"),
             "expected 'work' not to be in popup (doesn't match 'hea')\n{popup}"
         );
+    }
+
+    fn row_text(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    #[test]
+    fn scroll_to_cursor_keeps_the_cursor_in_view() {
+        // Fits: draw from the start.
+        assert_eq!(super::scroll_to_cursor("abc", 3, 10), 0);
+        // End-of-line block plus as much text before it as fits.
+        assert_eq!(super::scroll_to_cursor("abcdefghij", 10, 4), 7);
+        // Cursor on `c`: its glyph plus `ab` fill three columns.
+        assert_eq!(super::scroll_to_cursor("abcdefghij", 2, 3), 0);
+        assert_eq!(super::scroll_to_cursor("abcdefghij", 5, 3), 3);
+        // Wide glyphs count two columns and are never split.
+        assert_eq!(super::scroll_to_cursor("漢字漢字", 12, 5), 6);
+    }
+
+    #[test]
+    fn prompt_scrolls_long_input_to_keep_the_cursor_visible() {
+        let long = format!("{}END", "x".repeat(60));
+        let app = build_prompt_app("one task\n", &long, Mode::PromptSaveFilter);
+        let (w, h) = (30, 5);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| super::render_prompt(f, ratatui::layout::Rect::new(0, 0, w, h), &app))
+            .unwrap();
+        let row = row_text(terminal.backend().buffer(), 1);
+        assert!(row.contains("END█│"), "cursor should stay in view\n{row}");
+    }
+
+    #[test]
+    fn draft_tabs_render_as_spaces() {
+        let app = build_insert_app("plain task\n", "Buy\tmilk");
+        let buf = render_dialog(&app, 40);
+        let row = row_text(&buf, INPUT_Y);
+        assert!(
+            row.contains("Buy milk█"),
+            "tab should show as a space\n{row}"
+        );
+
+        let spans = super::draft_cursor_spans("a\tb", 1, Color::White, Color::Black);
+        let texts: Vec<&str> = spans.iter().map(|s| s.content.as_ref()).collect();
+        // A cursor on the tab is a visible (inverted) space.
+        assert_eq!(texts, ["a", " ", "b"]);
+    }
+
+    #[test]
+    fn autocomplete_popup_fits_wide_names() {
+        // Eight CJK glyphs are 16 columns: wider than the 16-column minimum
+        // popup once the sigil and padding are added.
+        let app = build_insert_app("(A) 2026-05-01 a +研究计划资料整理\n", "Foo +");
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let popup = popup_region_text(terminal.backend().buffer());
+        assert!(popup.contains('理'), "last glyph clipped\n{popup}");
     }
 }

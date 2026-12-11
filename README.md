@@ -738,6 +738,7 @@ Task actions such as `x`, `e` or `.` are unavailable in the calendar: press
 | `?` | help overlay (scrolls with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `g` / `G` when the terminal is too short) |
 | `,` | settings overlay (scrolls with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `g` / `G` when the terminal is too short) |
 | `Ctrl-O` | open the current task's link in your browser (see [Links](#links)) |
+| `Ctrl-Z` | suspend to the shell (Unix; resume with `fg`) |
 | `q` | quit |
 
 Two-key chord prompts (`gg`, `dd`, `yy`, `yb`, `fp`, `fc`, `fm`, `fd`, `ff`, `fs`,

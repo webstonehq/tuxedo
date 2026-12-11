@@ -56,20 +56,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    // Pre-count rows per date so each header can show "{date}  N completed".
-    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for g in groups {
-        if let GroupKey::ArchiveDate(d) = g {
-            *counts.entry(d.as_str()).or_insert(0) += 1;
-        }
-    }
-
-    let mut lines: Vec<Line> = Vec::new();
+    // Pass 1: lay out every line without building any of it, so the scroll
+    // offset is known before the (costly) row styling runs.
+    let mut slots: Vec<Slot> = Vec::with_capacity(visible.len() * (1 + blank));
     let mut last_date: Option<&str> = None;
     let mut cursor_line: Option<usize> = None;
     // Date header of the cursor's group when the cursor is its first task.
     let mut cursor_header_line: Option<usize> = None;
     let mut row_index: Vec<(usize, usize)> = Vec::new();
+    // Line of the latest date header.
+    let mut header_slot = 0;
 
     for (i, (&abs, gk)) in visible.iter().zip(groups.iter()).enumerate() {
         let date = match gk {
@@ -78,14 +74,48 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         };
         let mut header_line = None;
         if last_date != Some(date) {
-            if !lines.is_empty() {
-                for _ in 0..blank {
-                    lines.push(Line::raw(" "));
-                }
+            if !slots.is_empty() {
+                slots.extend(std::iter::repeat_n(Slot::Blank, blank));
             }
-            let count = *counts.get(date).unwrap_or(&0);
-            header_line = Some(lines.len());
-            lines.push(Line::from(vec![
+            header_line = Some(slots.len());
+            header_slot = slots.len();
+            slots.push(Slot::Header { date, count: 0 });
+            last_date = Some(date);
+        }
+        // Rows are sorted by date, so each date is one run under its
+        // header; the header's count tallies the run.
+        if let Slot::Header { count, .. } = &mut slots[header_slot] {
+            *count += 1;
+        }
+        if i == app.cursor {
+            cursor_line = Some(slots.len());
+            cursor_header_line = header_line;
+        }
+        row_index.push((slots.len(), i));
+        slots.push(Slot::Task { i, abs });
+    }
+
+    let scroll_cell = &app.view_scroll[View::Archive.idx()];
+    let scroll = keep_cursor_visible(
+        scroll_cell.get(),
+        cursor_line,
+        cursor_header_line,
+        body_area.height,
+        slots.len(),
+    );
+    scroll_cell.set(scroll);
+    app.view_row_index[View::Archive.idx()].replace(row_index);
+
+    // Pass 2: build only the lines on screen.
+    let start = usize::from(scroll).min(slots.len());
+    let end = (start + usize::from(body_area.height)).min(slots.len());
+    let window = &slots[start..end];
+
+    let lines: Vec<Line> = window
+        .iter()
+        .map(|slot| match *slot {
+            Slot::Blank => Line::raw(" "),
+            Slot::Header { date, count } => Line::from(vec![
                 Span::raw(" "),
                 Span::styled(
                     app.prefs.display_date(date).into_owned(),
@@ -95,56 +125,54 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 ),
                 Span::raw("  "),
                 Span::styled(
-                    format!("{} completed", count),
+                    format!("{count} completed"),
                     Style::default().ink(theme.dim),
                 ),
-            ]));
-            last_date = Some(date);
-        }
+            ]),
+            Slot::Task { i, abs } => {
+                let opts = task_row::RowOpts {
+                    idx_label: i,
+                    cursor: i == app.cursor && cursor_active,
+                    multi_mode: false,
+                    multi_checked: false,
+                    selected: false,
+                    show_line_num: app.prefs.layout.line_num,
+                    match_term: None,
+                    search_mode: app.prefs.search_mode,
+                    today: app.today(),
+                    now: app.now_time(),
+                    hidden_keys: &app.prefs.hidden_keys,
+                    status_markers: app.prefs.status_markers,
+                    date_format: app.prefs.date_format.as_deref(),
+                    blocked: false,
+                    tree: Default::default(),
+                    relative_dates: app.prefs.relative_dates,
+                };
+                task_row::ellipsize(
+                    task_row::build_line(&app.archive().tasks()[abs], opts, theme),
+                    body_area.width,
+                )
+            }
+        })
+        .collect();
 
-        let task = &app.archive().tasks()[abs];
-        let opts = task_row::RowOpts {
-            idx_label: i,
-            cursor: i == app.cursor && cursor_active,
-            multi_mode: false,
-            multi_checked: false,
-            selected: false,
-            show_line_num: app.prefs.layout.line_num,
-            match_term: None,
-            search_mode: app.prefs.search_mode,
-            today: app.today(),
-            now: app.now_time(),
-            hidden_keys: &app.prefs.hidden_keys,
-            status_markers: app.prefs.status_markers,
-            date_format: app.prefs.date_format.as_deref(),
-            blocked: false,
-            tree: Default::default(),
-            relative_dates: app.prefs.relative_dates,
-        };
-        if i == app.cursor {
-            cursor_line = Some(lines.len());
-            cursor_header_line = header_line;
-        }
-        row_index.push((lines.len(), i));
-        lines.push(task_row::ellipsize(
-            task_row::build_line(task, opts, theme),
-            body_area.width,
-        ));
-    }
-
-    let scroll_cell = &app.view_scroll[View::Archive.idx()];
-    let scroll = keep_cursor_visible(
-        scroll_cell.get(),
-        cursor_line,
-        cursor_header_line,
-        body_area.height,
-        lines.len(),
-    );
-    scroll_cell.set(scroll);
-    app.view_row_index[View::Archive.idx()].replace(row_index);
-
-    let para = Paragraph::new(lines)
-        .style(Style::default().bg(theme.bg.color).ink(theme.fg))
-        .scroll((scroll, 0));
+    let para = Paragraph::new(lines).style(Style::default().bg(theme.bg.color).ink(theme.fg));
     frame.render_widget(para, body_area);
+}
+
+/// One line of the archive body, laid out before any of it is styled.
+#[derive(Clone, Copy)]
+enum Slot<'a> {
+    Blank,
+    /// Date header of a run of tasks completed that day, with its length.
+    Header {
+        date: &'a str,
+        count: usize,
+    },
+    /// `i` indexes `visible_indices()` (and is the cursor stop); `abs` is
+    /// the done.txt task.
+    Task {
+        i: usize,
+        abs: usize,
+    },
 }

@@ -37,9 +37,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let [list_area, footer_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
 
+    // Window the list so the highlighted choice stays on short terminals.
+    let first = (app.grouping_pick_idx + 1).saturating_sub(usize::from(list_area.height));
     let lines: Vec<Line> = GroupBy::ALL
         .iter()
         .enumerate()
+        .skip(first)
         .map(|(i, choice)| {
             let is_sel = i == app.grouping_pick_idx;
             let row_bg = if is_sel { theme.cursor } else { theme.panel };
@@ -97,4 +100,34 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(footer).style(Style::default().bg(theme.panel.color)),
         footer_area,
     );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+
+    use crate::app::GroupBy;
+    use crate::app::test_support::build_app;
+
+    #[test]
+    fn highlighted_choice_stays_visible_on_a_short_terminal() {
+        let mut app = build_app("a task\n");
+        let last = GroupBy::ALL.len() - 1;
+        app.grouping_pick_idx = last;
+        // Border + two list rows + footer + border.
+        let (w, h) = (super::WIDTH, 5);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| super::render(f, Rect::new(0, 0, w, h), &app))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..w).map(|x| buf[(x, 2)].symbol()).collect();
+        assert!(
+            row.contains('▶') && row.contains(GroupBy::ALL[last].label()),
+            "highlighted choice scrolled out of view\n{row}"
+        );
+    }
 }

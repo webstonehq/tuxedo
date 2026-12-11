@@ -44,10 +44,7 @@ impl App {
     /// Flash a failed store operation as `"{action}: {e}"`, except a hook
     /// veto, which reads `blocked by hook: <reason>` on its own.
     pub fn flash_store_error(&mut self, action: &str, e: crate::core::StoreError) {
-        match e {
-            crate::core::StoreError::Vetoed(_) => self.flash(e.to_string()),
-            e => self.flash(format!("{action}: {e}")),
-        }
+        self.flash(store_error_message(action, e));
     }
 
     pub fn clear_flash(&mut self) {
@@ -64,5 +61,13 @@ impl App {
 
     pub fn flash_should_clear(&self) -> bool {
         self.flash_state.should_clear()
+    }
+}
+
+/// The [`App::flash_store_error`] wording, for callers that add to it.
+pub(crate) fn store_error_message(action: &str, e: crate::core::StoreError) -> String {
+    match e {
+        crate::core::StoreError::Vetoed(_) => e.to_string(),
+        e => format!("{action}: {e}"),
     }
 }

@@ -1,7 +1,8 @@
+use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::App;
-use super::types::{Filter, GroupBy, Mode, View};
+use super::types::{Filter, FilterOrder, GroupBy, Mode, SavedFilter, View};
 use crate::core::filter::{self, ListDueBucket};
 use crate::todo::Task;
 
@@ -62,6 +63,39 @@ pub struct TreePos {
     pub folded: bool,
 }
 
+/// The left pane's project, context and saved-filter counts, cached between
+/// frames because each is a scan over every task. `recompute_visible` (run
+/// after every task change) drops it; the inputs that change without a
+/// recompute — the date, saved filters, search mode and sidebar order — are
+/// kept alongside and compared on read.
+#[derive(Default)]
+pub(crate) struct SidebarCounts(RefCell<Option<SidebarTally>>);
+
+pub(crate) struct SidebarTally {
+    /// `+project` counts in sidebar order; see [`App::view_tag_counts`].
+    pub projects: Vec<(String, usize)>,
+    /// `@context` counts in sidebar order.
+    pub contexts: Vec<(String, usize)>,
+    /// Open tasks matching each saved filter, parallel to `saved_filters`.
+    /// Empty outside List view, which is the only view listing them.
+    pub saved: Vec<usize>,
+    view: View,
+    today: String,
+    search_mode: crate::search::SearchMode,
+    order: FilterOrder,
+    saved_filters: Vec<SavedFilter>,
+}
+
+impl SidebarTally {
+    fn is_current(&self, app: &App) -> bool {
+        self.view == app.view
+            && self.today == app.today()
+            && self.search_mode == app.prefs.search_mode
+            && self.order == app.prefs.filter_order
+            && self.saved_filters == app.saved_filters
+    }
+}
+
 impl App {
     /// Indices into the active view's task source after filter + sort, in
     /// display order. The source is `archive().tasks()` in Archive view,
@@ -99,9 +133,58 @@ impl App {
     /// Recompute the cached visible-index list and parallel group keys. Call
     /// after any mutation that affects filter/sort/view/tasks/archive.
     pub fn recompute_visible(&mut self) {
+        *self.sidebar_counts.0.get_mut() = None;
         match self.view {
             View::List | View::Calendar => self.rebuild_list_cache(),
             View::Archive => self.rebuild_archive_cache(),
+        }
+    }
+
+    /// The left pane's counts, rebuilt only when tasks or the inputs they
+    /// depend on changed since the last call; see [`SidebarCounts`].
+    pub(crate) fn sidebar_tally(&self) -> Ref<'_, SidebarTally> {
+        let cache = &self.sidebar_counts.0;
+        let current = cache.borrow().as_ref().is_some_and(|t| t.is_current(self));
+        if !current {
+            let tally = self.tally_sidebar();
+            *cache.borrow_mut() = Some(tally);
+        }
+        Ref::map(cache.borrow(), |c| {
+            c.as_ref().expect("invariant: sidebar tally filled above")
+        })
+    }
+
+    fn tally_sidebar(&self) -> SidebarTally {
+        let today = self.store.today();
+        let saved = if self.view == View::List {
+            let tasks = self.store.tasks();
+            let default_filter = Filter::default();
+            self.saved_filters
+                .iter()
+                .map(|f| {
+                    // Same predicate the list view uses, so a saved `due:`
+                    // query counts by date range instead of its literal text.
+                    let needle = filter::resolve_needle(&f.query, today, self.prefs.search_mode);
+                    tasks
+                        .iter()
+                        .filter(|t| {
+                            !t.done && filter::passes_user_filter(t, &default_filter, Some(&needle))
+                        })
+                        .count()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        SidebarTally {
+            projects: self.view_tag_counts(|t| &t.projects),
+            contexts: self.view_tag_counts(|t| &t.contexts),
+            saved,
+            view: self.view,
+            today: today.to_string(),
+            search_mode: self.prefs.search_mode,
+            order: self.prefs.filter_order,
+            saved_filters: self.saved_filters.clone(),
         }
     }
 
@@ -636,6 +719,26 @@ mod tests {
         app.draft_set("d".into());
         app.add_from_draft();
         assert_eq!(app.visible_indices().len(), 4);
+    }
+
+    #[test]
+    fn sidebar_tally_follows_task_and_saved_filter_changes() {
+        let mut app = build_app("a +x\nb +x @home\n");
+        assert_eq!(app.sidebar_tally().projects, vec![("x".to_string(), 2)]);
+        // Cached: a task added through the app shows up on the next read.
+        app.draft_set("c +x +y".into());
+        app.add_from_draft();
+        assert_eq!(
+            app.sidebar_tally().projects,
+            vec![("x".to_string(), 3), ("y".to_string(), 1)]
+        );
+        assert!(app.sidebar_tally().saved.is_empty());
+        // A saved filter added without a recompute is still counted.
+        app.saved_filters.push(SavedFilter {
+            name: "home".into(),
+            query: "@home".into(),
+        });
+        assert_eq!(app.sidebar_tally().saved, vec![1]);
     }
 
     #[test]

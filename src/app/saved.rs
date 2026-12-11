@@ -60,6 +60,7 @@ impl App {
                 if let Err(e) = cfg.save() {
                     self.flash(format!("save failed: {e}"));
                 } else {
+                    self.note_own_config_write();
                     self.flash(format!("saved filter: {saved}"));
                 }
             }

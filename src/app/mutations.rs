@@ -3,11 +3,13 @@
 //! returned outcome to a flash message and refreshes the visible cache/cursor.
 //! All task logic (recurrence, persistence, reconciliation) lives in the store.
 
+use super::flash::store_error_message;
 use super::repeat::{Repeatable, StatusMove, TaskEdit};
 use super::types::{AddOutcome, Mode, Sort, View};
 use super::{App, Prefs};
 use crate::core::AddOutcome as CoreAdd;
 use crate::core::filter::status_slug;
+use crate::core::outcome::Reconcile;
 use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
     PriorityOutcome, RenameOutcome, SubtaskOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
@@ -342,24 +344,66 @@ impl App {
         }
     }
 
-    /// Apply the result of an external `E` edit to task `idx`. Editor
-    /// failures (no editor, spawn error, non-zero exit, multi-line or empty
-    /// result) leave the file untouched and are flashed.
-    pub fn finish_editor_edit(&mut self, idx: usize, result: anyhow::Result<Option<String>>) {
-        match result {
-            Ok(Some(new_raw)) => match self.store.edit_line(idx, &new_raw) {
-                EditOutcome::Saved { abs } => {
-                    self.flash("saved");
-                    self.after_mutation(abs);
+    /// Apply the result of an external `E` edit of task `idx`, whose line
+    /// was `raw` when the editor opened. Editor failures (no editor, spawn
+    /// error, non-zero exit, multi-line or empty result) leave the file
+    /// untouched and are flashed. When the edited text can't be saved (file
+    /// changed on disk, hook veto, write error, task gone) it is never
+    /// dropped: it reopens in the in-app edit dialog, which follows the task
+    /// across a reload like a dialog that was open all along.
+    pub fn finish_editor_edit(
+        &mut self,
+        idx: usize,
+        raw: String,
+        result: anyhow::Result<Option<String>>,
+    ) {
+        let new_raw = match result {
+            Ok(Some(new_raw)) => new_raw,
+            Ok(None) => return self.flash("no changes"),
+            Err(e) => return self.flash(format!("{e:#}")),
+        };
+        match self.store.edit_line(idx, &new_raw) {
+            EditOutcome::Saved { abs } => {
+                self.flash("saved");
+                self.after_mutation(abs);
+            }
+            EditOutcome::Empty => self.flash("task text cannot be empty"),
+            EditOutcome::OutOfRange | EditOutcome::TermNotFound => {
+                self.reopen_editor_text(None, new_raw);
+                self.flash("task no longer exists; edit kept as a new task");
+            }
+            EditOutcome::Aborted(Reconcile::Reloaded) => {
+                self.on_reload();
+                self.reopen_editor_text(Some((idx, raw)), new_raw);
+                if self.selection.retarget(self.store.tasks()) {
+                    self.flash("file changed on disk — reloaded; edit kept, Enter saves it");
+                } else {
+                    self.flash_stale_draft();
                 }
-                EditOutcome::Empty => self.flash("task text cannot be empty"),
-                EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
-                EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-                EditOutcome::Error(e) => self.flash_store_error("invalid", e),
-            },
-            Ok(None) => self.flash("no changes"),
-            Err(e) => self.flash(format!("{e:#}")),
+            }
+            EditOutcome::Aborted(_) => {
+                self.reopen_editor_text(Some((idx, raw)), new_raw);
+                self.flash("read failed; draft kept");
+            }
+            EditOutcome::Error(e) => {
+                self.reopen_editor_text(Some((idx, raw)), new_raw);
+                self.flash(format!(
+                    "{}; edit kept",
+                    store_error_message("save failed", e)
+                ));
+            }
         }
+    }
+
+    /// Open the in-app dialog in Insert mode on `text`: an edit of task
+    /// `target.0` (whose line was `target.1`), or with no target a new task.
+    fn reopen_editor_text(&mut self, target: Option<(usize, String)>, text: String) {
+        match target {
+            Some((idx, raw)) => self.selection.enter_edit(idx, raw),
+            None => self.selection.exit_edit(),
+        }
+        self.draft_set_insert(text);
+        self.mode = Mode::Insert;
     }
 
     /// The `status:` rewrite that keeps `done_status` in step with `x` on

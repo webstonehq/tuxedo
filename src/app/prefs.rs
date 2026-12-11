@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::Path;
 
@@ -94,6 +96,10 @@ pub struct Prefs {
     /// Column that means "done", linking `x` to the board. Defaults to
     /// `done` only when `statuses` comes from the built-in default.
     pub done_status: Option<String>,
+    /// Hash of the config file as [`Prefs::save_to`] last left it, so the
+    /// hot-reload watcher can tell its own write from an external edit.
+    /// Interior-mutable because saving is logically `&self`.
+    saved_hash: Cell<Option<u64>>,
 }
 
 /// Board used when the config names no `statuses`.
@@ -165,6 +171,7 @@ impl Prefs {
                 default: cfg.default_status,
             },
             done_status,
+            saved_hash: Cell::new(None),
         }
     }
 
@@ -296,7 +303,38 @@ impl Prefs {
             cfg.statuses = self.statuses.order.clone();
             cfg.done_status = self.done_status.clone();
         }
-        cfg.save_to(path)
+        cfg.save_to(path)?;
+        self.record_own_save(path);
+        Ok(())
+    }
+
+    /// Remember the config file as an in-app write just left it, so the
+    /// watcher signal it triggers is recognised by [`Prefs::is_own_save`].
+    /// Read back rather than re-serialize: `Config::save_to` edits the
+    /// existing document in place, so only the file knows the exact bytes.
+    /// A failed read just leaves the next watcher signal to reload.
+    pub fn record_own_save(&self, path: &Path) {
+        self.saved_hash
+            .set(std::fs::read_to_string(path).ok().map(|s| content_hash(&s)));
+    }
+
+    /// Whether `on_disk` is exactly what the last in-app config write left,
+    /// i.e. a config-watcher signal is our own save echoing back. The reload
+    /// still runs (the save merged whatever else was on disk); this only
+    /// keeps the save's feedback flash in place of `config reloaded`.
+    pub fn is_own_save(&self, on_disk: &str) -> bool {
+        self.saved_hash.get() == Some(content_hash(on_disk))
+    }
+
+    /// Hand the own-save hash to a rebuilt `Prefs` (see
+    /// [`Prefs::set_saved_hash`]) so a config reload keeps recognising the
+    /// last in-app write.
+    pub fn take_saved_hash(&self) -> Option<u64> {
+        self.saved_hash.take()
+    }
+
+    pub fn set_saved_hash(&self, hash: Option<u64>) {
+        self.saved_hash.set(hash);
     }
 
     /// Persist to the XDG config path. See [`Prefs::save_to`].
@@ -305,6 +343,12 @@ impl Prefs {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config dir"))?;
         self.save_to(&path)
     }
+}
+
+fn content_hash(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }
 
 #[cfg(test)]
@@ -410,5 +454,19 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(loaded.relative_dates, Some(true));
         assert!(Prefs::from_config(loaded).relative_dates);
+    }
+
+    #[test]
+    fn own_save_is_recognised_until_the_file_changes() {
+        let p = Prefs::from_config(Config::default());
+        assert!(!p.is_own_save(""), "nothing saved yet");
+        let path =
+            std::env::temp_dir().join(format!("tuxedo-own-save-{}.toml", std::process::id()));
+        std::fs::write(&path, "# mine\nmouse = false\n").expect("seed config");
+        p.save_to(&path).expect("save prefs");
+        let written = std::fs::read_to_string(&path).expect("read back");
+        let _ = std::fs::remove_file(&path);
+        assert!(p.is_own_save(&written));
+        assert!(!p.is_own_save(&format!("{written}theme = \"x\"\n")));
     }
 }

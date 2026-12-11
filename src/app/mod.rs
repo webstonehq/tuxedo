@@ -256,6 +256,9 @@ pub struct App {
     calendar_day: chrono::NaiveDate,
     /// Last change `.` replays; `None` until a repeatable change is made.
     last_change: Option<repeat::Repeatable>,
+    /// Left-pane project/context/saved-filter counts, cached between frames;
+    /// `recompute_visible` invalidates it. See `visibility::SidebarCounts`.
+    pub(crate) sidebar_counts: visibility::SidebarCounts,
 }
 
 impl App {
@@ -351,6 +354,7 @@ impl App {
             theme_pick_orig: 0,
             calendar_day,
             last_change: None,
+            sidebar_counts: Default::default(),
         };
         app.recompute_visible();
         app
@@ -415,8 +419,14 @@ impl App {
     fn start_own_share(&mut self) -> Result<ShareInfo, String> {
         let info =
             serve::start_with_config(self.file_path.clone()).map_err(|e| format!("{e:#}"))?;
-        if let Err(e) = serve::persist(&info) {
-            self.flash(format!("share config save failed: {e}"));
+        // `persist` keeps an already configured port, so this reads the
+        // user's own `share_port` whichever side of it runs.
+        if let Some(notice) = serve::port_fallback_notice(&info) {
+            self.flash(notice);
+        }
+        match serve::persist(&info) {
+            Ok(()) => self.note_own_config_write(),
+            Err(e) => self.flash(format!("share config save failed: {e}")),
         }
         Ok(info)
     }
@@ -495,6 +505,17 @@ impl App {
         };
         if let Err(e) = result {
             self.flash(format!("config save failed: {e}"));
+        }
+    }
+
+    /// Record a `Config::save` made outside [`App::save_prefs`] (saved
+    /// filters, share token/port) so its watcher echo keeps the feedback
+    /// flash instead of `config reloaded`. `Config::save` writes
+    /// `Config::path()`, so that is the file recorded; [`Prefs::save_to`]
+    /// records its own destination.
+    fn note_own_config_write(&self) {
+        if let Some(path) = Config::path() {
+            self.prefs.record_own_save(&path);
         }
     }
 
@@ -904,10 +925,11 @@ impl App {
     /// list (a disk reload or an adopted hook rewrite), since any index may
     /// now name a different task. The selection is dropped; an open edit or
     /// add-subtask dialog follows its task (see [`Selection::retarget`]) or
-    /// is marked stale; a `+`/`c`/`#`/`m` prompt opened from Visual for that
-    /// selection is closed, so its Enter can't land on the cursor task
-    /// instead. `reason` names the rewrite in the flash; with `announce`
-    /// unset it's only flashed alongside a closed prompt.
+    /// is marked stale; a `+`/`c`/`#`/`m` prompt or the `r` calendar opened
+    /// from Visual for that selection is closed, so its Enter can't land on
+    /// the cursor task or on nothing instead. `reason` names the rewrite in
+    /// the flash; with `announce` unset it's only flashed alongside a closed
+    /// prompt or calendar.
     fn after_rewrite(&mut self, reason: &str, announce: bool) {
         let had_selection = !self.selection.is_empty();
         self.selection.clear();
@@ -924,6 +946,12 @@ impl App {
             if had_selection && self.visual_prompt_open() {
                 self.close_prompt();
                 self.flash(format!("{reason}; selection cleared, prompt closed"));
+            } else if had_selection && self.calendar_state().is_some_and(|s| s.bulk) {
+                // The Visual `r` calendar applies to the selection just
+                // dropped; accepting it would reschedule nothing.
+                self.draft_clear();
+                self.mode = Mode::Visual;
+                self.flash(format!("{reason}; selection cleared, reschedule cancelled"));
             } else if announce {
                 self.flash(reason);
             }
@@ -1015,7 +1043,12 @@ impl App {
         );
         self.store
             .set_track_updated(new_cfg.track_updated.unwrap_or(false));
+        // The own-save hash is content-based, so it stays valid across the
+        // rebuild: a second queued watcher signal echoing the same save
+        // must still read as ours.
+        let saved_hash = self.prefs.take_saved_hash();
         self.prefs = Prefs::from_config(new_cfg.clone());
+        self.prefs.set_saved_hash(saved_hash);
         self.saved_filters = new_cfg
             .filters
             .iter()
@@ -1038,7 +1071,12 @@ impl App {
     /// Keep the reconcile outcome available to input dispatch: a failed read
     /// blocks persistence, but must not block local draft editing or cancel.
     /// Successful reloads still invalidate row identities and consume the key.
+    /// On the welcome screen no todo.txt has been chosen yet, so nothing is
+    /// reconciled and no inbox is drained into the placeholder path.
     pub fn poll_external_changes(&mut self) -> Reconcile {
+        if self.mode == Mode::Welcome {
+            return Reconcile::Unchanged;
+        }
         let reconcile = self.store.reconcile();
         match reconcile {
             Reconcile::Reloaded => self.on_reload(),

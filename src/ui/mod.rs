@@ -2,6 +2,8 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::{Block, Clear};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Mode, View};
 
@@ -99,14 +101,22 @@ pub fn draw(frame: &mut Frame, app: &App) {
         app.filters_rect.set(Rect::default());
         app.filters_row_index.replace(Vec::new());
     }
-    match app.view() {
-        View::List => list::render(frame, center_area, app),
-        View::Archive => archive::render(frame, center_area, app),
-        View::Calendar => calendar::render(frame, center_area, app),
-    }
+    // The calendar grid's month of due tasks also feeds the day panel, so
+    // it is gathered once per frame.
+    let calendar_days = match app.view() {
+        View::List => {
+            list::render(frame, center_area, app);
+            None
+        }
+        View::Archive => {
+            archive::render(frame, center_area, app);
+            None
+        }
+        View::Calendar => Some(calendar::render(frame, center_area, app)),
+    };
     if let Some(ra) = right_area {
-        if app.view() == View::Calendar {
-            calendar::render_day_panel(frame, ra, app);
+        if let Some(days) = &calendar_days {
+            calendar::render_day_panel(frame, ra, app, days);
         } else {
             detail::render(frame, ra, app);
         }
@@ -233,6 +243,13 @@ pub(crate) fn density_blank_lines(d: crate::app::Density) -> usize {
         crate::app::Density::Comfortable => 1,
         crate::app::Density::Cozy => 2,
     }
+}
+
+/// Terminal columns `s` occupies, measured per grapheme the way ratatui
+/// lays text out: wide CJK/emoji take two cells and a ZWJ or
+/// variation-selector sequence counts once.
+pub(crate) fn display_width(s: &str) -> usize {
+    s.graphemes(true).map(UnicodeWidthStr::width).sum()
 }
 
 /// Compute the new vertical scroll offset for a paragraph-backed list so the

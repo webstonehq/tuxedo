@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use crate::app::App;
 use crate::app::palette::{self, ENTRIES};
 use crate::theme::{InkStyle, Theme};
-use crate::ui::dialog::draft_cursor_spans;
+use crate::ui::dialog::{draft_cursor_spans, scroll_to_cursor};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
@@ -54,9 +54,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         ),
         Span::raw(" "),
     ];
+    // Scroll the query sideways so the cursor stays inside the row.
+    let text_w = usize::from(input_area.width).saturating_sub(3);
+    let text = app.draft.text();
+    let cursor = app.draft.cursor().min(text.len());
+    let start = scroll_to_cursor(text, cursor, text_w);
     input_spans.extend(draft_cursor_spans(
-        app.draft.text(),
-        app.draft.cursor(),
+        &text[start..],
+        cursor - start,
         theme.fg.color,
         theme.panel.color,
     ));
@@ -244,4 +249,29 @@ fn render_row<'a>(
     spans.push(Span::styled(" ", Style::default().bg(bg.color)));
 
     Line::from(spans).style(Style::default().bg(bg.color))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+
+    use crate::app::test_support::build_app;
+
+    #[test]
+    fn palette_input_scrolls_long_query_to_keep_the_cursor_visible() {
+        let mut app = build_app("a task\n");
+        app.draft_set_insert(format!("{}END", "x".repeat(60)));
+        let (w, h) = (24, 8);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| super::render(f, Rect::new(0, 0, w, h), &app))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // Row 1 is the input line inside the border.
+        let row: String = (0..w).map(|x| buf[(x, 1)].symbol()).collect();
+        assert!(row.contains("END█│"), "cursor should stay in view\n{row}");
+    }
 }

@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::action::Action;
 use crate::app::{App, DialogInputMode, Mode, View, palette};
-use crate::ui::dialog::draft_cursor_spans;
+use crate::ui::dialog::{draft_cursor_spans, scroll_to_cursor};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
@@ -88,12 +88,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     // Count comes before chord since a count prefix is typed first (e.g.
     // `5gg`), matching the order keys are actually pressed.
     let chip_text = format!(" {mode_label}{count_suffix}{chord_suffix} ");
-    let chip_w = chip_text.chars().count() as u16;
+    let chip_w = super::display_width(&chip_text) as u16;
     let update_w = update_suffix
         .as_deref()
-        .map(|s| s.chars().count() as u16)
+        .map(|s| super::display_width(s) as u16)
         .unwrap_or(0);
-    let right_w = right_text.chars().count() as u16 + update_w + 1;
+    let right_w = super::display_width(&right_text) as u16 + update_w + 1;
     let middle_w = area.width.saturating_sub(chip_w).saturating_sub(right_w);
 
     let hint_text;
@@ -244,7 +244,7 @@ fn fit_parts(parts: &[String], width: usize) -> String {
     let mut used = 0;
     for (i, part) in parts.iter().enumerate() {
         let sep = if i == 0 { 0 } else { 3 };
-        let next = used + sep + part.chars().count();
+        let next = used + sep + super::display_width(part);
         // Leave room for the " …" marker while more parts follow.
         let reserve = if i + 1 < parts.len() { 2 } else { 0 };
         if next + reserve > width {
@@ -310,9 +310,14 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
         ),
         Span::raw(" "),
     ];
+    // Scroll the query sideways so the cursor stays inside the row.
+    let text_w = usize::from(area.width).saturating_sub(3);
+    let text = app.draft.text();
+    let cursor = app.draft.cursor().min(text.len());
+    let start = scroll_to_cursor(text, cursor, text_w);
     spans.extend(draft_cursor_spans(
-        app.draft.text(),
-        app.draft.cursor(),
+        &text[start..],
+        cursor - start,
         theme.fg.color,
         theme.bg.color,
     ));
@@ -322,4 +327,42 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(line).style(Style::default().bg(theme.bg.color)),
         area,
     );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+
+    use crate::app::test_support::build_app;
+
+    #[test]
+    fn mode_chip_fits_a_wide_flash_message() {
+        let mut app = build_app("a task\n");
+        app.flash("保存しました");
+        let (w, h) = (100, 1);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| super::render(f, Rect::new(0, 0, w, h), &app))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..w).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row.contains('た'), "flash cut short\n{row}");
+    }
+
+    #[test]
+    fn search_input_scrolls_long_query_to_keep_the_cursor_visible() {
+        let mut app = build_app("a task\n");
+        app.draft_set_insert(format!("{}END", "x".repeat(60)));
+        let (w, h) = (20, 1);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| super::render_command_line(f, Rect::new(0, 0, w, h), &app))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..w).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row.ends_with("END█"), "cursor should stay in view\n{row}");
+    }
 }

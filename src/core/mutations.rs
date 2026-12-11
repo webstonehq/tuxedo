@@ -31,40 +31,13 @@ impl Store {
             return CompleteOutcome::OutOfRange;
         };
         let was_done = t.done;
-        // Capture rec/due/raw of the pre-completion task — `mark_done` rewrites
-        // `raw` (and moves priority into a `pri:` tag), so the next-instance
-        // build must read
-        // these before the mutation lands.
-        let rec_spec = if was_done {
-            None
-        } else {
-            t.rec.as_deref().and_then(recurrence::parse_rec_spec)
-        };
-        let raw_before = t.raw.clone();
-        let due_before = t.due.clone();
-        let due_time_before = t.due_time.clone();
         // The recurring successor, decided up front so the parent cascade
         // (and the before hook) know about it.
-        let successor = rec_spec.and_then(|spec| {
-            let next_raw = build_next_instance(
-                &raw_before,
-                due_before.as_deref(),
-                due_time_before.as_deref(),
-                &spec,
-                &self.today,
-            )?;
-            // A single occurrence yields at most one live successor.
-            let identity = recurrence_identity(&next_raw);
-            let already_live = self
-                .tasks
-                .iter()
-                .enumerate()
-                .any(|(i, t)| i != abs && !t.done && recurrence_identity(&t.raw) == identity);
-            if already_live {
-                return None;
-            }
-            todo::parse_line(&next_raw).ok()
-        });
+        let successor = if was_done {
+            None
+        } else {
+            self.next_successor(abs, &[abs], &[]).map(|(_, task)| task)
+        };
         // A recurring subtask's successor still counts as an open subtask.
         let parents = if was_done {
             Vec::new()
@@ -78,8 +51,9 @@ impl Store {
         } else {
             HookEvent::Complete
         };
-        let affected = std::iter::once(raw_before.as_str())
-            .chain(parents.iter().map(|&p| self.tasks[p].raw.as_str()));
+        let affected = std::iter::once(abs)
+            .chain(parents.iter().copied())
+            .map(|i| self.tasks[i].raw.as_str());
         if let Err(e) = self.pre_commit(event, affected) {
             return CompleteOutcome::Error(e);
         }
@@ -92,7 +66,8 @@ impl Store {
             .map_err(StoreError::Parse)?;
             if let Some(value) = status {
                 let raw = todo::set_kv(&store.tasks[abs].raw, "status", value);
-                store.tasks[abs] = todo::parse_line(&raw).map_err(StoreError::Parse)?;
+                store.tasks[abs] =
+                    todo::parse_line(&todo::single_line(&raw)).map_err(StoreError::Parse)?;
             }
             store.mark_rewritten(abs);
             let spawned = successor.map(|task| {
@@ -113,6 +88,7 @@ impl Store {
             Ok((_, _)) if was_done => CompleteOutcome::Uncompleted { abs },
             Ok((Some(next), parents)) => CompleteOutcome::CompletedSpawned { abs, next, parents },
             Ok((None, parents)) => CompleteOutcome::Completed { abs, parents },
+            Err(StoreError::Stale(r)) => CompleteOutcome::Aborted(r),
             Err(e) => CompleteOutcome::Error(e),
         }
     }
@@ -154,6 +130,7 @@ impl Store {
         });
         match committed {
             Ok(()) => PriorityOutcome::Changed { abs, priority },
+            Err(StoreError::Stale(r)) => PriorityOutcome::Aborted(r),
             Err(e) => PriorityOutcome::Error(e),
         }
     }
@@ -184,6 +161,7 @@ impl Store {
         });
         match committed {
             Ok(()) => MoveOutcome::Moved,
+            Err(StoreError::Stale(r)) => MoveOutcome::Aborted(r),
             Err(e) => MoveOutcome::Error(e),
         }
     }
@@ -205,6 +183,7 @@ impl Store {
         });
         match committed {
             Ok(()) => DeleteOutcome::Deleted { abs },
+            Err(StoreError::Stale(r)) => DeleteOutcome::Aborted(r),
             Err(e) => DeleteOutcome::Error(e),
         }
     }
@@ -223,6 +202,7 @@ impl Store {
     }
 
     fn add_with(&mut self, text: &str, natural_language: bool) -> AddOutcome {
+        let text = todo::single_line(text);
         let text = text.trim();
         if text.is_empty() {
             return AddOutcome::Empty;
@@ -251,6 +231,7 @@ impl Store {
                 });
                 match committed {
                     Ok(abs) => AddOutcome::Added { abs },
+                    Err(StoreError::Stale(r)) => AddOutcome::Aborted(r),
                     Err(e) => AddOutcome::Error(e),
                 }
             }
@@ -260,6 +241,7 @@ impl Store {
 
     /// Replace an entire task line (CLI `replace`, TUI edit save).
     pub fn edit_line(&mut self, abs: usize, text: &str) -> EditOutcome {
+        let text = todo::single_line(text);
         let text = text.trim();
         if text.is_empty() {
             return EditOutcome::Empty;
@@ -276,6 +258,7 @@ impl Store {
 
     /// Append text to the end of a task line (CLI `append`).
     pub fn append_at(&mut self, abs: usize, text: &str) -> EditOutcome {
+        let text = todo::single_line(text);
         let text = text.trim();
         if text.is_empty() {
             return EditOutcome::Empty;
@@ -294,6 +277,7 @@ impl Store {
     /// Prepend text to the start of a task's body — after any leading
     /// priority/dates so the line stays well-formed (CLI `prepend`).
     pub fn prepend_at(&mut self, abs: usize, text: &str) -> EditOutcome {
+        let text = todo::single_line(text);
         let text = text.trim();
         if text.is_empty() {
             return EditOutcome::Empty;
@@ -343,9 +327,10 @@ impl Store {
     }
 
     /// Parse `new_raw` and replace the task at `abs` with it as one undo
-    /// step. Caller is responsible for reconcile + bounds checks.
+    /// step. Caller is responsible for reconcile + bounds checks. Control
+    /// characters in `new_raw` become spaces, so the task stays one line.
     fn rewrite_raw(&mut self, abs: usize, new_raw: &str) -> EditOutcome {
-        match todo::parse_line(new_raw) {
+        match todo::parse_line(&todo::single_line(new_raw)) {
             Ok(task) => {
                 if let Err(e) = self.pre_commit(HookEvent::Update, [self.tasks[abs].raw.as_str()]) {
                     return EditOutcome::Error(e);
@@ -357,6 +342,7 @@ impl Store {
                 });
                 match committed {
                     Ok(()) => EditOutcome::Saved { abs },
+                    Err(StoreError::Stale(r)) => EditOutcome::Aborted(r),
                     Err(e) => EditOutcome::Error(e),
                 }
             }
@@ -402,6 +388,7 @@ impl Store {
         });
         match committed {
             Ok(renamed) => RenameOutcome::Done { renamed },
+            Err(StoreError::Stale(r)) => RenameOutcome::Aborted(r),
             Err(e) => RenameOutcome::Error(e),
         }
     }
@@ -444,6 +431,7 @@ impl Store {
         });
         match committed {
             Ok(renamed) => RenameOutcome::Done { renamed },
+            Err(StoreError::Stale(r)) => RenameOutcome::Aborted(r),
             Err(e) => RenameOutcome::Error(e),
         }
     }
@@ -499,6 +487,7 @@ impl Store {
                         abs,
                         name: name.to_string(),
                     },
+                    Err(StoreError::Stale(r)) => TagOutcome::Aborted(r),
                     Err(e) => TagOutcome::Error(e),
                 }
             }
@@ -528,22 +517,28 @@ impl Store {
             return BulkCompleteOutcome::NothingToComplete;
         }
         // Decide every line the completion touches before the before hook
-        // runs: the recurring successors and the parent cascade.
-        let spawns: Vec<(usize, todo::Task)> = to_complete
-            .iter()
-            .filter_map(|&abs| {
-                let t = &self.tasks[abs];
-                let spec = t.rec.as_deref().and_then(recurrence::parse_rec_spec)?;
-                let next_raw = build_next_instance(
-                    &t.raw,
-                    t.due.as_deref(),
-                    t.due_time.as_deref(),
-                    &spec,
-                    &self.today,
-                )?;
-                Some((abs, todo::parse_line(&next_raw).ok()?))
-            })
-            .collect();
+        // runs: the recurring successors and the parent cascade. Like
+        // `toggle_complete`, a successor already live (or already spawned
+        // by another task of this batch) isn't spawned again. When two
+        // tasks of the batch would spawn the same successor (an occurrence
+        // and its live successor), the newest occurrence claims it, as
+        // completing them one at a time would: so go latest due first.
+        let mut newest_first = to_complete.clone();
+        newest_first.sort_by(|&a, &b| {
+            let key = |i: usize| {
+                let t = &self.tasks[i];
+                (t.due.as_deref(), t.due_time.as_deref(), i)
+            };
+            key(b).cmp(&key(a))
+        });
+        let mut spawns: Vec<(usize, todo::Task)> = Vec::new();
+        let mut spawned_ids: Vec<String> = Vec::new();
+        for abs in newest_first {
+            if let Some((identity, task)) = self.next_successor(abs, &to_complete, &spawned_ids) {
+                spawned_ids.push(identity);
+                spawns.push((abs, task));
+            }
+        }
         let spawning: Vec<&[String]> = spawns.iter().map(|(_, s)| &s.parents[..]).collect();
         let parents = self.cascading_parents(&to_complete, &spawning);
         let affected = to_complete
@@ -585,8 +580,42 @@ impl Store {
                 spawned,
                 parents,
             },
+            Err(StoreError::Stale(r)) => BulkCompleteOutcome::Aborted(r),
             Err(e) => BulkCompleteOutcome::Error(e),
         }
+    }
+
+    /// The successor that completing the recurring task at `abs` spawns,
+    /// with its recurrence identity. `None` when the task doesn't recur, the
+    /// next date overflows, or that occurrence is already live: a single
+    /// occurrence yields at most one live successor. `completing` are the
+    /// tasks this mutation marks done (no longer live), `spawning` the
+    /// identities of successors it already inserts.
+    fn next_successor(
+        &self,
+        abs: usize,
+        completing: &[usize],
+        spawning: &[String],
+    ) -> Option<(String, Task)> {
+        let t = &self.tasks[abs];
+        let spec = t.rec.as_deref().and_then(recurrence::parse_rec_spec)?;
+        let next_raw = build_next_instance(
+            &t.raw,
+            t.due.as_deref(),
+            t.due_time.as_deref(),
+            &spec,
+            &self.today,
+        )?;
+        let identity = recurrence_identity(&next_raw);
+        let already_live = spawning.contains(&identity)
+            || self.tasks.iter().enumerate().any(|(i, t)| {
+                !t.done && !completing.contains(&i) && recurrence_identity(&t.raw) == identity
+            });
+        if already_live {
+            return None;
+        }
+        let task = todo::parse_line(&next_raw).ok()?;
+        Some((identity, task))
     }
 
     /// `complete_parent_with_subtasks`: the open tasks that completing
@@ -653,6 +682,7 @@ impl Store {
     /// first gets the smallest positive integer no task uses as an `id:` or
     /// `p:`. Both lines change in one undo step.
     pub fn add_subtask(&mut self, parent: usize, text: &str) -> SubtaskOutcome {
+        let text = todo::single_line(text);
         let text = text.trim();
         if text.is_empty() {
             return SubtaskOutcome::Empty;
@@ -701,6 +731,7 @@ impl Store {
         });
         match committed {
             Ok(abs) => SubtaskOutcome::Added { abs, id, assigned },
+            Err(StoreError::Stale(r)) => SubtaskOutcome::Aborted(r),
             Err(e) => SubtaskOutcome::Error(e),
         }
     }
@@ -747,6 +778,7 @@ impl Store {
         });
         match committed {
             Ok(()) => BulkDeleteOutcome::Done { deleted },
+            Err(StoreError::Stale(r)) => BulkDeleteOutcome::Aborted(r),
             Err(e) => BulkDeleteOutcome::Error(e),
         }
     }
@@ -762,6 +794,18 @@ impl Store {
             Reconcile::Unchanged => {}
             other => return ReplaceOutcome::Aborted(other),
         }
+        // Imported lines stay single lines too.
+        let tasks = match tasks
+            .into_iter()
+            .map(|t| match todo::single_line(&t.raw) {
+                std::borrow::Cow::Borrowed(_) => Ok(t),
+                std::borrow::Cow::Owned(raw) => todo::parse_line(&raw),
+            })
+            .collect::<Result<Vec<Task>, _>>()
+        {
+            Ok(tasks) => tasks,
+            Err(e) => return ReplaceOutcome::Error(StoreError::Parse(e)),
+        };
         let old: std::collections::HashSet<&str> =
             self.tasks.iter().map(|t| t.raw.as_str()).collect();
         let new: std::collections::HashSet<&str> = tasks.iter().map(|t| t.raw.as_str()).collect();
@@ -785,6 +829,7 @@ impl Store {
         });
         match committed {
             Ok(()) => ReplaceOutcome::Replaced,
+            Err(StoreError::Stale(r)) => ReplaceOutcome::Aborted(r),
             Err(e) => ReplaceOutcome::Error(e),
         }
     }
@@ -828,6 +873,7 @@ impl Store {
         });
         match committed {
             Ok(()) => BulkUpdateOutcome::Done { changed },
+            Err(StoreError::Stale(r)) => BulkUpdateOutcome::Aborted(r),
             Err(e) => BulkUpdateOutcome::Error(e),
         }
     }
@@ -877,9 +923,11 @@ fn stamp_updated(raw: &str, today: &str) -> String {
 
 /// Set `status:<done_status>` on a just-completed task; no-op without one.
 fn set_done_status(task: &mut todo::Task, done_status: Option<&str>) {
-    if let Some(status) = done_status
-        && let Ok(parsed) = todo::parse_line(&todo::set_kv(&task.raw, "status", Some(status)))
-    {
+    let Some(status) = done_status else {
+        return;
+    };
+    let raw = todo::set_kv(&task.raw, "status", Some(status));
+    if let Ok(parsed) = todo::parse_line(&todo::single_line(&raw)) {
         *task = parsed;
     }
 }
@@ -1933,5 +1981,174 @@ mod tests {
         ));
         assert_eq!(store.tasks()[0].raw, "a");
         assert!(matches!(store.undo(), crate::core::UndoOutcome::Nothing));
+    }
+
+    fn raw_lines(store: &Store) -> Vec<&str> {
+        store.tasks().iter().map(|t| t.raw.as_str()).collect()
+    }
+
+    #[test]
+    fn bulk_complete_does_not_spawn_a_second_live_successor() {
+        let mut store = build_store("2026-05-01 Pay rent due:2026-05-15 rec:+1m\n");
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::CompletedSpawned { next: 1, .. }
+        ));
+        assert!(matches!(
+            store.toggle_complete(0),
+            CompleteOutcome::Uncompleted { .. }
+        ));
+        assert!(matches!(
+            store.complete_many(&[0], None),
+            BulkCompleteOutcome::Done {
+                completed: 1,
+                spawned: 0,
+                ..
+            }
+        ));
+        assert_eq!(store.tasks().len(), 2);
+        assert_eq!(store.tasks().iter().filter(|t| !t.done).count(), 1);
+    }
+
+    #[test]
+    fn bulk_complete_spawns_one_successor_per_occurrence_in_a_batch() {
+        let line = "2026-05-01 Water plants due:2026-05-15 rec:+1w";
+        let mut store = build_store(&format!("{line}\n{line}\n"));
+        assert!(matches!(
+            store.complete_many(&[0, 1], None),
+            BulkCompleteOutcome::Done {
+                completed: 2,
+                spawned: 1,
+                ..
+            }
+        ));
+        assert_eq!(store.tasks().iter().filter(|t| !t.done).count(), 1);
+    }
+
+    #[test]
+    fn text_entry_points_keep_each_task_on_one_line() {
+        let mut store = build_store("");
+        assert!(matches!(
+            store.add_line("buy milk\ncall mom"),
+            AddOutcome::Added { abs: 0 }
+        ));
+        assert_eq!(raw_lines(&store), ["2026-05-06 buy milk call mom"]);
+        assert!(matches!(
+            store.edit_line(0, "p\rq"),
+            EditOutcome::Saved { abs: 0 }
+        ));
+        assert!(matches!(
+            store.append_at(0, "z\u{1b}[2J"),
+            EditOutcome::Saved { abs: 0 }
+        ));
+        assert!(matches!(
+            store.prepend_at(0, "a\nb"),
+            EditOutcome::Saved { abs: 0 }
+        ));
+        assert!(matches!(
+            store.add_subtask(0, "kid\nmore"),
+            SubtaskOutcome::Added { abs: 1, .. }
+        ));
+        assert!(matches!(store.add_line("\n\r"), AddOutcome::Empty));
+        assert_eq!(
+            raw_lines(&store),
+            ["a b p q z [2J id:1", "2026-05-06 kid more p:1"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            "a b p q z [2J id:1\n2026-05-06 kid more p:1\n"
+        );
+    }
+
+    #[test]
+    fn a_crlf_file_stays_crlf() {
+        let mut store = build_store("a\r\nb\r\n");
+        assert!(matches!(store.delete(0), DeleteOutcome::Deleted { .. }));
+        assert!(matches!(store.add_finalized("c"), AddOutcome::Added { .. }));
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            "b\r\n2026-05-06 c\r\n"
+        );
+        assert_eq!(store.reconcile(), Reconcile::Unchanged);
+    }
+
+    #[test]
+    fn emptying_a_crlf_file_keeps_crlf_for_the_next_write() {
+        let mut store = build_store("a\r\n");
+        assert!(matches!(store.delete(0), DeleteOutcome::Deleted { .. }));
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            ""
+        );
+        assert!(matches!(store.add_finalized("b"), AddOutcome::Added { .. }));
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            "2026-05-06 b\r\n"
+        );
+    }
+
+    #[test]
+    fn an_external_single_line_rewrite_keeps_crlf() {
+        let mut store = build_store("a\r\nb\r\n");
+        std::fs::write(&store.file_path, "call mom").expect("rewrite todo.txt");
+        assert_eq!(store.reconcile(), Reconcile::Reloaded);
+        assert!(matches!(store.add_finalized("c"), AddOutcome::Added { .. }));
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            "call mom\r\n2026-05-06 c\r\n"
+        );
+    }
+
+    fn open_dues(store: &Store) -> Vec<&str> {
+        store
+            .tasks()
+            .iter()
+            .filter(|t| !t.done)
+            .filter_map(|t| t.due.as_deref())
+            .collect()
+    }
+
+    #[test]
+    fn bulk_completing_an_occurrence_with_its_successor_spawns_the_next_one() {
+        let x = "2026-05-01 Pay rent due:2026-05-15 rec:+1m";
+        let y = "2026-05-01 Pay rent due:2026-06-15 rec:+1m";
+        let mut store = build_store(&format!("{x}\n{y}\n"));
+        assert!(matches!(
+            store.complete_many(&[0, 1], None),
+            BulkCompleteOutcome::Done {
+                completed: 2,
+                spawned: 1,
+                ..
+            }
+        ));
+        assert_eq!(open_dues(&store), ["2026-07-15"]);
+        // The successor sits right below the occurrence that spawned it.
+        assert_eq!(store.tasks()[2].due.as_deref(), Some("2026-07-15"));
+
+        // Same with the newer occurrence listed first.
+        let mut store = build_store(&format!("{y}\n{x}\n"));
+        store.complete_many(&[0, 1], None);
+        assert_eq!(open_dues(&store), ["2026-07-15"]);
+        assert_eq!(store.tasks()[1].due.as_deref(), Some("2026-07-15"));
+    }
+
+    #[test]
+    fn bulk_completing_one_occurrence_of_a_pair_keeps_the_other_live() {
+        let x = "2026-05-01 Pay rent due:2026-05-15 rec:+1m";
+        let y = "2026-05-01 Pay rent due:2026-06-15 rec:+1m";
+        // X alone: Y is its live successor, so nothing spawns.
+        let mut store = build_store(&format!("{x}\n{y}\n"));
+        assert!(matches!(
+            store.complete_many(&[0], None),
+            BulkCompleteOutcome::Done { spawned: 0, .. }
+        ));
+        assert_eq!(open_dues(&store), ["2026-06-15"]);
+        // Y alone: open X keeps the series live, so nothing spawns either.
+        let mut store = build_store(&format!("{x}\n{y}\n"));
+        assert!(matches!(
+            store.complete_many(&[1], None),
+            BulkCompleteOutcome::Done { spawned: 0, .. }
+        ));
+        assert_eq!(open_dues(&store), ["2026-05-15"]);
     }
 }

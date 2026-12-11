@@ -20,6 +20,15 @@ pub enum StoreError {
     Tag(TagError),
     /// The `before_mutation` hook vetoed the change; carries its reason.
     Vetoed(String),
+    /// todo.txt no longer held what the store last read when the write lock
+    /// was taken (another process wrote in between). `Reloaded`: the disk
+    /// content was adopted and history cleared; `ReadError`: it couldn't be
+    /// read. Either way nothing was written; mutators report this as their
+    /// `Aborted` outcome.
+    Stale(Reconcile),
+    /// done.txt no longer held what the mutation was computed from; the
+    /// archive was reloaded from disk and nothing was written.
+    DoneChanged,
 }
 
 impl std::fmt::Display for StoreError {
@@ -30,6 +39,11 @@ impl std::fmt::Display for StoreError {
             StoreError::Parse(e) => write!(f, "{e}"),
             StoreError::Tag(e) => write!(f, "{e}"),
             StoreError::Vetoed(reason) => write!(f, "blocked by hook: {reason}"),
+            StoreError::Stale(Reconcile::ReadError) => {
+                f.write_str("could not read the file to check it is unchanged")
+            }
+            StoreError::Stale(_) => f.write_str("file changed on disk; reloaded"),
+            StoreError::DoneChanged => f.write_str("done.txt changed on disk; reloaded"),
         }
     }
 }

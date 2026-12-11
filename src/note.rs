@@ -45,11 +45,16 @@ pub fn target_for_task(task: &Task, notes_dir: &Path) -> NoteTarget {
     }
 }
 
+/// The `note:<path>` token's path. An inline quoted note (`note:"…"`) is
+/// text, not a path, and never names a note file.
 pub fn note_rel_from_raw(raw: &str) -> Option<String> {
     raw.split_whitespace()
-        .find_map(|token| token.strip_prefix("note:"))
-        .map(|s| s.trim_matches('"').to_string())
-        .filter(|s| !s.is_empty())
+        .find_map(|token| {
+            token
+                .strip_prefix("note:")
+                .filter(|v| !v.is_empty() && !v.starts_with('"'))
+        })
+        .map(str::to_string)
 }
 
 pub fn note_template(task: &Task) -> String {
@@ -216,6 +221,19 @@ mod tests {
             PathBuf::from("/home/me/notes/projects/clickup-tasks/86abc.md")
         );
         assert!(target.existed_in_task);
+    }
+
+    #[test]
+    fn inline_quoted_note_is_not_a_note_path() {
+        let task = parse_line(r#"Call mom note:"ask about june""#).unwrap();
+        assert_eq!(note_rel_from_raw(&task.raw), None);
+        let target = target_for_task(&task, Path::new("/home/me/notes"));
+        assert!(!target.existed_in_task);
+        assert_eq!(target.rel, "projects/tuxedo-tasks/call-mom.md");
+
+        // A path token after an inline note still wins.
+        let task = parse_line(r#"Call note:"hi" note:mom.md"#).unwrap();
+        assert_eq!(note_rel_from_raw(&task.raw).as_deref(), Some("mom.md"));
     }
 
     #[test]

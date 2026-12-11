@@ -39,6 +39,9 @@ pub struct Store {
     /// Snapshot of the file body the last time we read or wrote it; used by
     /// `reconcile` to detect external edits.
     pub(crate) last_disk: String,
+    /// Line ending for rewrites of todo.txt: the one the file last had while
+    /// non-empty, so emptying it doesn't lose CRLF.
+    pub(crate) eol: &'static str,
     pub(crate) today: String,
     hooks: HookConfig,
     /// Event of the latest committed mutation whose hook hasn't run yet. See
@@ -103,6 +106,7 @@ impl Store {
             history: History::default(),
             archive,
             file_path,
+            eol: todo::line_ending(&body),
             last_disk: body,
             today,
             hooks: HookConfig::default(),
@@ -203,6 +207,12 @@ impl Store {
     /// another process writing while the hook runs would have its change
     /// taken for the hook's, and a later undo would silently erase it.
     ///
+    /// Taking the lock afresh re-reads todo.txt: callers reconciled before
+    /// waiting for it (and before the before hook ran), so another writer
+    /// may have landed in between. Then the disk content is adopted like a
+    /// [`Reconcile::Reloaded`] and `write` doesn't run: the call fails with
+    /// [`StoreError::Stale`], which mutators report as `Aborted`.
+    ///
     /// Every store write goes through here. A caller that also takes the
     /// inbox lock must take this one first, so the two are always acquired
     /// in the same order.
@@ -210,17 +220,56 @@ impl Store {
         &mut self,
         write: impl FnOnce(&mut Self) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        let outermost = self.begin_write(true)?;
+        let result = write(self);
+        self.end_write(outermost);
+        result
+    }
+
+    /// [`Store::with_write_lock`] without the todo.txt re-check, for writes
+    /// that don't persist the caller's view of it: the inbox drain (which
+    /// reconciles itself under the lock before appending) and deleting from
+    /// done.txt.
+    pub(crate) fn with_write_lock_unverified<T>(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let outermost = self.begin_write(false)?;
+        let result = write(self);
+        self.end_write(outermost);
+        result
+    }
+
+    /// First half of [`Store::with_write_lock`]: take the lock unless this
+    /// store already holds it (or runs inside a hook for this file), and
+    /// with `verify`, check todo.txt against `last_disk` once it is newly
+    /// taken. Returns whether this call is the outermost one, to hand to
+    /// [`Store::end_write`]; on error the lock is already released.
+    pub(crate) fn begin_write(&mut self, verify: bool) -> Result<bool, StoreError> {
         let outermost = self.write_lock.is_none();
         if outermost && !lock::inside_hook_for(&self.file_path) {
             let lock = lock::FileLock::acquire(lock::path_for(&self.file_path))
                 .map_err(StoreError::Write)?;
             self.write_lock = Some(lock);
+            if verify {
+                match self.reconcile() {
+                    Reconcile::Unchanged => {}
+                    other => {
+                        self.end_write(true);
+                        return Err(StoreError::Stale(other));
+                    }
+                }
+            }
         }
-        let result = write(self);
+        Ok(outermost)
+    }
+
+    /// Second half of [`Store::with_write_lock`]: release the lock taken by
+    /// the outermost call unless an after hook is pending.
+    pub(crate) fn end_write(&mut self, outermost: bool) {
         if outermost && self.pending_hook.is_none() {
             self.write_lock = None;
         }
-        result
     }
 
     /// Cloned `raw` for the task at `abs`, or `None` if out of range.
@@ -676,6 +725,105 @@ mod hook_tests {
         assert!(matches!(store.redo(), UndoOutcome::Undone));
         assert_eq!(raws(&store), ["a"]);
         assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_write_landing_after_reconcile_aborts_the_mutation() {
+        // The before hook stands in for another writer that lands between
+        // the mutator's reconcile and its locked write.
+        let (mut store, dir) = store_with_guard(
+            "a\nb\n",
+            r#"if [ -e "$TUXEDO_ROOT/meddle" ]; then printf 'a\nmeddled\n' > "$TUXEDO_TODO_FILE"; fi"#,
+        );
+        let todo = dir.join("todo.txt");
+        assert!(matches!(store.delete(1), DeleteOutcome::Deleted { abs: 1 }));
+        std::fs::write(dir.join("meddle"), "").unwrap();
+
+        assert!(matches!(
+            store.add_finalized("c"),
+            AddOutcome::Aborted(Reconcile::Reloaded)
+        ));
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a\nmeddled\n");
+        assert_eq!(raws(&store), ["a", "meddled"]);
+        assert!(
+            matches!(store.undo(), UndoOutcome::Nothing),
+            "history cleared"
+        );
+
+        // Undo/redo take the same check.
+        std::fs::remove_file(dir.join("meddle")).unwrap();
+        assert!(matches!(store.delete(1), DeleteOutcome::Deleted { abs: 1 }));
+        std::fs::write(dir.join("meddle"), "").unwrap();
+        assert!(matches!(
+            store.undo(),
+            UndoOutcome::Aborted(Reconcile::Reloaded)
+        ));
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "a\nmeddled\n");
+        assert_eq!(raws(&store), ["a", "meddled"]);
+        assert!(matches!(store.redo(), UndoOutcome::Nothing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_writer_waiting_on_the_lock_keeps_the_hooks_rewrite() {
+        // A linter that rewrites todo.txt in place, idempotently.
+        let (mut store, dir) = store_with_hook(
+            "a\n",
+            r#"f="$TUXEDO_TODO_FILE"; awk '{ if ($0 !~ /[+]linted$/) $0 = $0 " +linted"; print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f""#,
+        );
+        let todo = dir.join("todo.txt");
+        assert!(matches!(store.add_finalized("b"), AddOutcome::Added { .. }));
+        // The other process looks at the file before our hook rewrites it,
+        // then waits for the lock our pending hook holds.
+        let body = std::fs::read_to_string(&todo).unwrap();
+        let other = std::thread::spawn({
+            let todo = todo.clone();
+            move || {
+                let mut other = Store::open_sync(todo, body, "2026-05-06".into());
+                matches!(
+                    other.add_finalized("c"),
+                    AddOutcome::Aborted(Reconcile::Reloaded)
+                )
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(store.run_pending_hook().expect("hook ran").adopted);
+        assert!(other.join().unwrap(), "the stale write aborts");
+        assert_eq!(
+            std::fs::read_to_string(&todo).unwrap(),
+            "a +linted\n2026-05-06 b +linted\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn done_txt_changed_after_the_check_aborts_unarchive_and_archive_delete() {
+        let (mut store, dir) = store_with_guard(
+            "open\n",
+            r#"printf 'x 2026-05-06 2026-05-01 filed elsewhere\n' >> "$TUXEDO_DONE_FILE""#,
+        );
+        let todo = dir.join("todo.txt");
+        let done = dir.join("done.txt");
+        std::fs::write(&done, "x 2026-05-05 2026-05-01 finished\n").unwrap();
+        assert!(store.poll_archive());
+
+        assert!(matches!(store.unarchive(0), UnarchiveOutcome::DoneReloaded));
+        assert_eq!(std::fs::read_to_string(&todo).unwrap(), "open\n");
+        assert_eq!(raws(&store), ["open"]);
+        assert_eq!(store.archive().len(), 2, "archive reloaded");
+
+        assert!(matches!(
+            store.archive_delete(0),
+            ArchiveDeleteOutcome::DoneReloaded
+        ));
+        assert_eq!(store.archive().len(), 3);
+        assert_eq!(
+            std::fs::read_to_string(&done).unwrap(),
+            "x 2026-05-05 2026-05-01 finished\n\
+             x 2026-05-06 2026-05-01 filed elsewhere\n\
+             x 2026-05-06 2026-05-01 filed elsewhere\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

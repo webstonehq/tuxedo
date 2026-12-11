@@ -17,7 +17,19 @@ pub struct Archive {
     pub(crate) tasks: Vec<Task>,
     pub(crate) path: PathBuf,
     pub(crate) last_disk: String,
+    /// Line ending used when rewriting done.txt: the one the file last had
+    /// while non-empty, so emptying it doesn't lose CRLF. See [`adopt_eol`].
+    pub(crate) eol: &'static str,
     pub(crate) loader: Option<Receiver<(String, Vec<Task>)>>,
+}
+
+/// Remember `body`'s line ending in `eol`, unless `body` has no line break
+/// at all (empty, or a single line without a final newline) and so says
+/// nothing about the file's convention.
+pub(crate) fn adopt_eol(eol: &mut &'static str, body: &str) {
+    if body.contains('\n') {
+        *eol = todo::line_ending(body);
+    }
 }
 
 fn done_path(todo_path: &Path) -> PathBuf {
@@ -49,6 +61,7 @@ impl Archive {
             tasks: Vec::new(),
             path,
             last_disk: String::new(),
+            eol: "\n",
             loader: Some(rx),
         }
     }
@@ -66,6 +79,7 @@ impl Archive {
         Self {
             tasks,
             path,
+            eol: todo::line_ending(&body),
             last_disk: body,
             loader: None,
         }
@@ -78,6 +92,7 @@ impl Archive {
         Self {
             tasks,
             path,
+            eol: todo::line_ending(&last_disk),
             last_disk,
             loader: None,
         }
@@ -122,9 +137,7 @@ impl Store {
             Err(e) => return ArchiveRefresh::Error(e),
         };
         if body != self.archive.last_disk {
-            self.archive.tasks = todo::parse_file(&body);
-            self.archive.last_disk = body;
-            self.archive.loader = None;
+            self.reload_done(body);
             return ArchiveRefresh::Reloaded;
         }
         self.archive.loader = None;
@@ -139,6 +152,7 @@ impl Store {
         if let Some(rx) = &self.archive.loader {
             match rx.try_recv() {
                 Ok((body, tasks)) => {
+                    adopt_eol(&mut self.archive.eol, &body);
                     self.archive.last_disk = body;
                     self.archive.tasks = tasks;
                     self.archive.loader = None;
@@ -170,6 +184,7 @@ impl Store {
             return false;
         }
         self.archive.tasks = todo::parse_file(&on_disk);
+        adopt_eol(&mut self.archive.eol, &on_disk);
         self.archive.last_disk = on_disk;
         true
     }
@@ -187,30 +202,29 @@ impl Store {
         if let Err(e) = self.pre_commit(crate::hooks::HookEvent::Archive, moving) {
             return ArchiveOutcome::Error(e);
         }
-        // Read fresh so an external edit to done.txt since startup isn't lost.
-        let previous_archive_body = match self.read_archive_body() {
-            Ok(b) => b,
-            Err(e) => return ArchiveOutcome::Error(StoreError::ArchiveIo(e)),
-        };
-        let mut combined = previous_archive_body.clone();
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&todo::serialize(&to_move));
-        let done = DoneUndo {
-            before: previous_archive_body,
-            after: combined,
-        };
-        // done.txt gains the tasks, so it is written before todo.txt drops
-        // them and rolled back if the todo write fails.
-        let committed = self.commit_with_done(crate::hooks::HookEvent::Archive, done, |store| {
-            store.tasks.retain(|t| !t.done);
-            Ok(())
+        let count = to_move.len();
+        let committed = self.with_write_lock(|store| {
+            // Read under the lock, so an edit to done.txt since startup (or
+            // by a writer we just waited for) isn't lost.
+            let before = store.read_archive_body().map_err(StoreError::ArchiveIo)?;
+            let mut eol = store.archive.eol;
+            adopt_eol(&mut eol, &before);
+            let mut after = before.clone();
+            if !after.is_empty() && !after.ends_with('\n') {
+                after.push_str(eol);
+            }
+            after.push_str(&todo::serialize_eol(&to_move, eol));
+            // done.txt gains the tasks, so it is written before todo.txt
+            // drops them and rolled back if the todo write fails.
+            let done = DoneUndo { before, after };
+            store.commit_with_done(crate::hooks::HookEvent::Archive, done, |store| {
+                store.tasks.retain(|t| !t.done);
+                Ok(())
+            })
         });
         match committed {
-            Ok(()) => ArchiveOutcome::Archived {
-                count: to_move.len(),
-            },
+            Ok(()) => ArchiveOutcome::Archived { count },
+            Err(StoreError::Stale(r)) => ArchiveOutcome::Aborted(r),
             Err(e) => ArchiveOutcome::Error(e),
         }
     }
@@ -248,7 +262,7 @@ impl Store {
             .collect();
         let done = DoneUndo {
             before: self.archive.last_disk.clone(),
-            after: todo::serialize(&new_archive),
+            after: todo::serialize_eol(&new_archive, self.archive.eol),
         };
         // todo.txt gains the task, so it is written before done.txt drops
         // it: a failed write leaves the task in both files, never in neither.
@@ -258,6 +272,8 @@ impl Store {
         });
         match committed {
             Ok(()) => UnarchiveOutcome::Unarchived,
+            Err(StoreError::Stale(r)) => UnarchiveOutcome::Aborted(r),
+            Err(StoreError::DoneChanged) => UnarchiveOutcome::DoneReloaded,
             Err(e) => UnarchiveOutcome::Error(e),
         }
     }
@@ -286,8 +302,16 @@ impl Store {
             .filter(|(i, _)| *i != archive_idx)
             .map(|(_, t)| t.clone())
             .collect();
-        let archive_body = todo::serialize(&new_archive);
-        let written = self.with_write_lock(|store| {
+        let archive_body = todo::serialize_eol(&new_archive, self.archive.eol);
+        // Only done.txt is written, so a todo.txt change needn't abort this.
+        let written = self.with_write_lock_unverified(|store| {
+            // done.txt may have changed while the hook ran or we waited for
+            // the lock; deleting by index would then hit the wrong line.
+            let on_disk = store.read_archive_body().map_err(StoreError::ArchiveIo)?;
+            if on_disk != store.archive.last_disk {
+                store.reload_done(on_disk);
+                return Err(StoreError::DoneChanged);
+            }
             todo::write_atomic(&store.archive.path, &archive_body)
                 .map_err(StoreError::ArchiveIo)?;
             store.archive.tasks = new_archive;
@@ -297,12 +321,23 @@ impl Store {
         });
         match written {
             Ok(()) => ArchiveDeleteOutcome::Deleted,
+            Err(StoreError::DoneChanged) => ArchiveDeleteOutcome::DoneReloaded,
             Err(e) => ArchiveDeleteOutcome::Error(e),
         }
     }
 
+    /// Make `body`, just read from done.txt, the archive and its baseline.
+    pub(crate) fn reload_done(&mut self, body: String) {
+        self.archive.tasks = todo::parse_file(&body);
+        adopt_eol(&mut self.archive.eol, &body);
+        self.archive.last_disk = body;
+        self.archive.loader = None;
+    }
+
+    /// Write the live tasks to todo.txt in the line ending it uses, and make
+    /// that the new baseline.
     pub(crate) fn persist(&mut self) -> Result<(), StoreError> {
-        let body = todo::serialize(&self.tasks);
+        let body = todo::serialize_eol(&self.tasks, self.eol);
         match todo::write_atomic(&self.file_path, &body) {
             Ok(()) => {
                 self.last_disk = body;
@@ -694,11 +729,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Make every write of `name` fail: `write_atomic` stages through
-    /// `<stem>.tmp`, and a directory there can't be written as a file.
-    fn block_writes(dir: &std::path::Path, name: &str) {
-        let stem = name.trim_end_matches(".txt");
-        std::fs::create_dir(dir.join(format!("{stem}.tmp"))).unwrap();
+    /// Make every write of `name` fail while the guard lives.
+    fn block_writes(dir: &std::path::Path, name: &str) -> crate::todo::BlockedWrite {
+        crate::todo::block_writes_for_test(&dir.join(name))
     }
 
     #[test]
@@ -707,7 +740,7 @@ mod tests {
         let (mut store, dir) = store_with_done("undo-archive-fail", todo, OLD_DONE);
         store.archive_completed();
         let archived = read(&dir, "done.txt");
-        block_writes(&dir, "done.txt");
+        let _block = block_writes(&dir, "done.txt");
         assert!(matches!(store.undo(), UndoOutcome::Error(_)));
         assert_eq!(read(&dir, "todo.txt"), "open\n", "todo.txt rolled back");
         assert_eq!(read(&dir, "done.txt"), archived);
@@ -721,7 +754,7 @@ mod tests {
         for blocked in ["todo.txt", "done.txt"] {
             let tag = format!("unarchive-fail-{blocked}");
             let (mut store, dir) = store_with_done(&tag, "open\n", done);
-            block_writes(&dir, blocked);
+            let _block = block_writes(&dir, blocked);
             assert!(matches!(store.unarchive(0), UnarchiveOutcome::Error(_)));
             assert_eq!(read(&dir, "todo.txt"), "open\n", "blocked {blocked}");
             assert_eq!(read(&dir, "done.txt"), done, "blocked {blocked}");
@@ -737,7 +770,7 @@ mod tests {
         for blocked in ["todo.txt", "done.txt"] {
             let tag = format!("archive-fail-{blocked}");
             let (mut store, dir) = store_with_done(&tag, todo, OLD_DONE);
-            block_writes(&dir, blocked);
+            let _block = block_writes(&dir, blocked);
             assert!(matches!(
                 store.archive_completed(),
                 ArchiveOutcome::Error(_)
@@ -749,5 +782,58 @@ mod tests {
             assert!(store.history.is_empty(), "blocked {blocked}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn archive_and_unarchive_keep_crlf_line_endings() {
+        let todo = "open\r\nx 2026-05-05 2026-05-01 finished\r\n";
+        let prior = "x 2026-04-01 2026-03-01 prior\r\n";
+        let (mut store, dir) = store_with_done("crlf", todo, prior);
+        assert!(matches!(
+            store.archive_completed(),
+            ArchiveOutcome::Archived { count: 1 }
+        ));
+        assert_eq!(read(&dir, "todo.txt"), "open\r\n");
+        assert_eq!(
+            read(&dir, "done.txt"),
+            "x 2026-04-01 2026-03-01 prior\r\nx 2026-05-05 2026-05-01 finished\r\n"
+        );
+        assert!(matches!(store.unarchive(1), UnarchiveOutcome::Unarchived));
+        assert_eq!(read(&dir, "todo.txt"), "open\r\n2026-05-01 finished\r\n");
+        assert_eq!(read(&dir, "done.txt"), prior);
+        assert!(matches!(
+            store.archive_delete(0),
+            ArchiveDeleteOutcome::Deleted
+        ));
+        assert_eq!(read(&dir, "done.txt"), "");
+        // done.txt is empty now, but the next archive still writes CRLF.
+        assert!(matches!(
+            store.toggle_complete(0),
+            super::super::CompleteOutcome::Completed { .. }
+        ));
+        assert!(matches!(
+            store.archive_completed(),
+            ArchiveOutcome::Archived { count: 1 }
+        ));
+        assert_eq!(read(&dir, "done.txt"), "x 2026-05-06 2026-05-06 open\r\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_done_txt_without_line_breaks_keeps_crlf() {
+        let todo = "x 2026-05-05 2026-05-01 finished\r\n";
+        let prior = "x 2026-04-01 2026-03-01 prior\r\n";
+        let (mut store, dir) = store_with_done("crlf-nobreak", todo, prior);
+        std::fs::write(dir.join("done.txt"), "x 2026-04-01 2026-03-01 prior")
+            .expect("rewrite done.txt");
+        assert!(matches!(
+            store.archive_completed(),
+            ArchiveOutcome::Archived { count: 1 }
+        ));
+        assert_eq!(
+            read(&dir, "done.txt"),
+            "x 2026-04-01 2026-03-01 prior\r\nx 2026-05-05 2026-05-01 finished\r\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

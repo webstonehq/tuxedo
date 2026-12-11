@@ -188,9 +188,7 @@ impl Store {
                 Ok(body) => {
                     // Edited on disk since: restoring `before` would clobber
                     // that edit. Same policy as an external todo.txt edit.
-                    self.archive.tasks = todo::parse_file(&body);
-                    self.archive.last_disk = body;
-                    self.archive.loader = None;
+                    self.reload_done(body);
                     self.history.clear();
                     return UndoOutcome::DoneChanged;
                 }
@@ -216,14 +214,34 @@ impl Store {
             self.history.source(dir).push_back(Step { tasks, done });
             return UndoOutcome::Error(e);
         }
+        let outermost = match self.begin_write(true) {
+            Ok(outermost) => outermost,
+            // todo.txt changed while the hook ran or we waited for the
+            // lock: it was reloaded and history cleared, step included.
+            Err(StoreError::Stale(Reconcile::Reloaded)) => {
+                return UndoOutcome::Aborted(Reconcile::Reloaded);
+            }
+            Err(e) => {
+                self.history.source(dir).push_back(Step { tasks, done });
+                return match e {
+                    StoreError::Stale(r) => UndoOutcome::Aborted(r),
+                    e => UndoOutcome::Error(e),
+                };
+            }
+        };
         let current = std::mem::replace(&mut self.tasks, tasks);
-        let written = self.with_write_lock(|store| {
-            store.write_undo(done.as_ref(), &current)?;
-            store.post_commit(event);
-            Ok(())
-        });
+        let written = self.write_undo(done.as_ref(), &current);
+        if written.is_ok() {
+            self.post_commit(event);
+        }
+        self.end_write(outermost);
         if let Err(e) = written {
             let tasks = std::mem::replace(&mut self.tasks, current);
+            if matches!(e, StoreError::DoneChanged) {
+                // done.txt was edited on disk after the check above.
+                self.history.clear();
+                return UndoOutcome::DoneChanged;
+            }
             self.history.source(dir).push_back(Step { tasks, done });
             return UndoOutcome::Error(e);
         }
@@ -247,17 +265,24 @@ impl Store {
         }
     }
 
-    /// Write `self.tasks` to `todo.txt` and `done` to `done.txt`. The file
-    /// that gains tasks is written first, so a failure part-way leaves a
-    /// task in both files, never in neither. When the second write fails,
-    /// the first is rolled back (best effort) to `done_rollback` /
-    /// `todo_rollback`.
+    /// Write `self.tasks` to `todo.txt` and `done` to `done.txt`, provided
+    /// `done.txt` still holds `done_rollback` (what the mutation was computed
+    /// from); otherwise the archive is reloaded from disk and nothing is
+    /// written ([`StoreError::DoneChanged`]). The file that gains tasks is
+    /// written first, so a failure part-way leaves a task in both files,
+    /// never in neither. When the second write fails, the first is rolled
+    /// back (best effort) to `done_rollback` / `todo_rollback`.
     fn write_pair(
         &mut self,
         done: &str,
         done_rollback: &str,
         todo_rollback: &[Task],
     ) -> Result<(), StoreError> {
+        let on_disk = self.read_archive_body().map_err(StoreError::ArchiveIo)?;
+        if on_disk != done_rollback {
+            self.reload_done(on_disk);
+            return Err(StoreError::DoneChanged);
+        }
         if done.lines().count() > done_rollback.lines().count() {
             self.write_done(done)?;
             if let Err(e) = self.persist() {
@@ -286,7 +311,7 @@ impl Store {
     /// to `previous_disk` as the baseline makes the next `reconcile` reload
     /// the file instead of taking it for ours and overwriting it.
     fn roll_back_todo(&mut self, tasks: &[Task], previous_disk: String) {
-        let body = todo::serialize(tasks);
+        let body = todo::serialize_eol(tasks, self.eol);
         self.last_disk = match todo::write_atomic(&self.file_path, &body) {
             Ok(()) => body,
             Err(_) => previous_disk,
@@ -297,6 +322,7 @@ impl Store {
     fn write_done(&mut self, body: &str) -> Result<(), StoreError> {
         todo::write_atomic(&self.archive.path, body).map_err(StoreError::ArchiveIo)?;
         self.archive.tasks = todo::parse_file(body);
+        super::archive::adopt_eol(&mut self.archive.eol, body);
         self.archive.last_disk = body.to_string();
         self.archive.loader = None;
         Ok(())
@@ -382,10 +408,7 @@ mod tests {
             store.move_tasks(&[(0, 1)]),
             crate::core::MoveOutcome::Moved
         ));
-        let tmp_path = store.file_path.with_extension("tmp");
-        let _ = std::fs::remove_file(&tmp_path);
-        let _ = std::fs::remove_dir_all(&tmp_path);
-        std::fs::create_dir(&tmp_path).expect("create blocking temp directory");
+        let block = block_persist(&store);
 
         assert!(matches!(store.undo(), UndoOutcome::Error(_)));
         assert_eq!(
@@ -401,7 +424,6 @@ mod tests {
             std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
             "second\nfirst\n"
         );
-
-        std::fs::remove_dir(&tmp_path).expect("remove blocking temp directory");
+        drop(block);
     }
 }

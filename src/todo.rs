@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 /// Why a line couldn't be parsed into a `Task`. Only `Empty` exists today —
 /// the parser is permissive enough that almost anything else produces a
@@ -54,7 +55,7 @@ pub struct Task {
     pub due_time: Option<String>,
     /// Raw value of the `rec:` tag if present, e.g. `"+1m"` or `"3b"`. Stored
     /// as the unparsed string so a malformed value round-trips intact through
-    /// `serialize` — only the spawn-on-complete code path needs to parse it.
+    /// `serialize_eol` — only the spawn-on-complete code path needs to parse it.
     pub rec: Option<String>,
     /// Raw value of the `t:` (threshold) tag if present, e.g. `"2026-08-01"`
     /// or `"-3d"`. Stored unparsed for round-trip integrity; the visibility
@@ -245,11 +246,12 @@ fn find_quoted_kv(s: &str, key: &str) -> Vec<String> {
     let Some(st) = s.find(&culprit) else {
         return vec![];
     };
-    if st > 0 {
-        let prev_char = s.as_bytes()[st - 1];
-        if prev_char != b' ' && prev_char != b'\t' {
-            return vec![];
-        }
+    if s[..st]
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace())
+    {
+        return vec![];
     }
     if !is_valid_key(key) {
         return vec![];
@@ -304,24 +306,50 @@ pub fn parse_file(s: &str) -> Vec<Task> {
     s.lines().filter_map(|line| parse_line(line).ok()).collect()
 }
 
-pub fn serialize(tasks: &[Task]) -> String {
-    let mut out = String::new();
+/// `s` with every control character except tab (`\r`, `\n`, ESC, NUL, DEL,
+/// C1 controls) replaced by a single space, so caller text can't split one
+/// task across several lines of todo.txt or smuggle terminal escapes into
+/// it. Borrows when there is nothing to replace.
+pub fn single_line(s: &str) -> Cow<'_, str> {
+    let stray = |c: char| c.is_control() && c != '\t';
+    if !s.chars().any(stray) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(s.chars().map(|c| if stray(c) { ' ' } else { c }).collect())
+}
+
+/// The line terminator `body` uses: CRLF when its first line ends in
+/// `\r\n`, LF otherwise, including for an empty body. Rewrites keep a
+/// file's existing convention.
+pub fn line_ending(body: &str) -> &'static str {
+    match body.find('\n') {
+        Some(i) if body[..i].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
+}
+
+/// One task per line, each ended by `eol` (see [`line_ending`]).
+pub fn serialize_eol(tasks: &[Task], eol: &str) -> String {
+    let mut out = String::with_capacity(tasks.iter().map(|t| t.raw.len() + eol.len()).sum());
     for t in tasks {
         out.push_str(&t.raw);
-        out.push('\n');
+        out.push_str(eol);
     }
     out
 }
 
-/// Atomically write `body` to `path` (write to .tmp sibling, rename).
-/// If `path` is a symlink, resolves it to its real target first, so the
-/// write stays atomic while preserving the link. The replaced file's
-/// permissions carry over to the new one, and the data is flushed to disk
-/// before the rename so a crash can't leave an empty or partial file
-/// behind.
+/// Atomically write `body` to `path`: write a uniquely named hidden temp
+/// file next to it, then rename it over `path`. If `path` is a symlink, the
+/// link's target is replaced, so the write stays atomic while the link
+/// survives. The temp file gets the replaced file's permissions before any
+/// byte is written (so a private todo.txt is never exposed, even briefly),
+/// the data is flushed before the rename so a crash can't leave an empty or
+/// partial file behind, and the temp file is removed if anything fails.
 pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-
+    #[cfg(any(test, debug_assertions))]
+    if write_blocked_for_test(path) {
+        return Err(std::io::Error::other("write blocked by test"));
+    }
     let target = if path.is_symlink() {
         match std::fs::canonicalize(path) {
             Ok(target) => target,
@@ -335,18 +363,109 @@ pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
     } else {
         path.to_path_buf()
     };
-    let tmp = target.with_extension("tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(body.as_bytes())?;
-    match std::fs::metadata(&target) {
-        Ok(meta) => file.set_permissions(meta.permissions())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    let permissions = match std::fs::metadata(&target) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
+    };
+    let (tmp, file) = create_temp_sibling(&target, permissions.is_some())?;
+    let written = fill_and_rename(file, &tmp, &target, permissions, body);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    written
+}
+
+#[cfg(any(test, debug_assertions))]
+thread_local! {
+    static BLOCKED_WRITES: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(any(test, debug_assertions))]
+fn write_blocked_for_test(path: &Path) -> bool {
+    BLOCKED_WRITES.with_borrow(|blocked| blocked.iter().any(|p| p == path))
+}
+
+/// Test seam: [`write_atomic`] to exactly `path` fails on this thread while
+/// the returned guard lives. Reading the file keeps working, and unlike a
+/// read-only directory this also fails when tests run as root. Compiled
+/// into debug builds only so the binary's own tests can reach it.
+#[cfg(any(test, debug_assertions))]
+#[doc(hidden)]
+pub fn block_writes_for_test(path: &Path) -> BlockedWrite {
+    BLOCKED_WRITES.with_borrow_mut(|blocked| blocked.push(path.to_path_buf()));
+    BlockedWrite(path.to_path_buf())
+}
+
+#[cfg(any(test, debug_assertions))]
+#[doc(hidden)]
+pub struct BlockedWrite(PathBuf);
+
+#[cfg(any(test, debug_assertions))]
+impl Drop for BlockedWrite {
+    fn drop(&mut self) {
+        BLOCKED_WRITES.with_borrow_mut(|blocked| {
+            if let Some(i) = blocked.iter().position(|p| *p == self.0) {
+                blocked.swap_remove(i);
+            }
+        });
+    }
+}
+
+/// Create `.<target name>.<pid>.<n>.tmp` next to `target`, never reusing an
+/// existing file. The name can't equal `target` (it is strictly longer than
+/// any name it is derived from) and is unique per process and call. When
+/// `private`, the file starts out owner-only until the caller copies the
+/// replaced file's permissions over.
+fn create_temp_sibling(target: &Path, private: bool) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let name = target.file_name().unwrap_or(std::ffi::OsStr::new("todo"));
+    loop {
+        let mut tmp_name = std::ffi::OsString::from(".");
+        tmp_name.push(name);
+        tmp_name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = target.with_file_name(tmp_name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        match options.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            // A leftover from an earlier process with the same pid: take
+            // the next number rather than clobbering it.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn fill_and_rename(
+    mut file: std::fs::File,
+    tmp: &Path,
+    target: &Path,
+    permissions: Option<std::fs::Permissions>,
+    body: &str,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
+    file.write_all(body.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(&tmp, &target)?;
-    sync_parent_dir(&target);
+    std::fs::rename(tmp, target)?;
+    sync_parent_dir(target);
     Ok(())
 }
 
@@ -400,39 +519,35 @@ impl Task {
         self.replace_from_raw(&new_raw)
     }
 
-    /// Reverse `mark_done`: drop the leading `x ` and the done-date token, and
-    /// turn a `pri:X` tag back into a leading `(X)` priority.
+    /// Reverse `mark_done`: drop the leading `x` and the done-date token, and
+    /// turn a `pri:X` tag back into a leading `(X)` priority. Separators are
+    /// read the way the parser reads them (spaces or tabs, any number).
     pub fn unmark_done(&mut self) -> Result<(), ParseError> {
         if !self.done {
             return Ok(());
         }
-        let after_x = self.raw.strip_prefix("x ").unwrap_or(&self.raw);
-        let body = if self.done_date.is_some() {
-            // mark_done emits "x DONE_DATE CREATED BODY". Drop the 10-char
-            // date plus its trailing space.
-            let bytes = after_x.as_bytes();
-            if bytes.len() >= 11 && (bytes[10] == b' ' || bytes[10] == b'\t') {
-                after_x[11..].trim_start().to_string()
-            } else {
-                after_x.to_string()
-            }
-        } else {
-            after_x.to_string()
-        };
+        let after_x = strip_prefix_x(&self.raw).unwrap_or(&self.raw);
+        // A line that is only `x <date>` keeps the date as its body rather
+        // than becoming empty.
+        let body = take_iso_date_prefix(after_x)
+            .filter(|(_, rest)| !rest.trim().is_empty())
+            .map_or(after_x, |(_, rest)| rest);
         let is_pri = |tok: &str| {
             tok.strip_prefix("pri:")
                 .is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_uppercase())
         };
-        let Some(pri) = body.split_whitespace().rfind(|t| is_pri(t)) else {
-            return self.replace_from_raw(&body);
+        let new_raw = match body.split_whitespace().rfind(|t| is_pri(t)) {
+            None => body.to_string(),
+            Some(pri) => {
+                let rest: Vec<&str> = body.split_whitespace().filter(|t| !is_pri(t)).collect();
+                format!("({}) {}", &pri[4..], rest.join(" "))
+            }
         };
-        let rest: Vec<&str> = body.split_whitespace().filter(|t| !is_pri(t)).collect();
-        let new_raw = format!("({}) {}", &pri[4..], rest.join(" "));
         self.replace_from_raw(&new_raw)
     }
 
-    /// Set or clear this task's priority. The priority byte is replaced in
-    /// place at the start of the line; nothing else changes.
+    /// Set or clear this task's priority. The leading `(X)` token (and the
+    /// whitespace after it) is replaced; the rest of the line is unchanged.
     pub fn set_priority(&mut self, priority: Option<char>) -> Result<(), ParseError> {
         let body = strip_priority(&self.raw);
         let new_raw = match priority {
@@ -551,10 +666,10 @@ pub fn next_in_cycle(current: Option<char>, presets: &[char]) -> Option<char> {
     }
 }
 
-/// True if `s` begins with a `(X) ` priority token.
+/// True if `s` begins with a `(X)` priority token followed by whitespace,
+/// as the parser reads it.
 pub fn starts_with_priority(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() >= 4 && b[0] == b'(' && b[1].is_ascii_uppercase() && b[2] == b')' && b[3] == b' '
+    take_priority_prefix(s).is_some()
 }
 
 /// True if `s` begins with a `YYYY-MM-DD` token (followed by EOL or whitespace
@@ -574,14 +689,10 @@ pub fn starts_with_iso_date(s: &str) -> bool {
         && b[9].is_ascii_digit()
 }
 
-/// Strip a leading `(X) ` priority token if present, otherwise return the
-/// input unchanged.
+/// Strip a leading `(X)` priority token and the whitespace after it if
+/// present, otherwise return the input unchanged.
 pub fn strip_priority(raw: &str) -> &str {
-    let b = raw.as_bytes();
-    if b.len() >= 4 && b[0] == b'(' && b[1].is_ascii_uppercase() && b[2] == b')' && b[3] == b' ' {
-        return &raw[4..];
-    }
-    raw
+    take_priority_prefix(raw).map_or(raw, |(_, rest)| rest)
 }
 
 /// A project/context name is valid if non-empty and contains no characters
@@ -616,10 +727,13 @@ pub fn body_after_quoted_kv(raw: &str) -> String {
     while let Some(st) = body.find(r#":""#) {
         let before = &body[..st];
         let after = &body[st + 2..];
+        // Byte just past the last whitespace character; that character may
+        // be several bytes long (NBSP, ideographic space).
         let st_key = before
-            .rfind(char::is_whitespace)
-            .map(|i| i + 1)
-            .unwrap_or(0);
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(0, |(i, c)| i + c.len_utf8());
         if let Some(second_aps) = after.find('"') {
             let after = after[second_aps + 1..].trim_start();
             body = format!("{}{}", &before[..st_key], after);
@@ -731,11 +845,131 @@ mod tests {
 
         assert!(link.is_symlink(), "link must survive the write");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
-        assert!(
-            !dir.join("real.tmp").exists(),
-            "tmp file must be renamed away"
+        assert_eq!(
+            dir_entries(&dir),
+            ["real.txt", "todo.txt"],
+            "tmp renamed away"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn dir_entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_temp_never_is_the_target_or_a_neighbour() {
+        let dir = symlink_scratch("tmpname");
+        // `x.tmp`: the old `with_extension("tmp")` temp was the target.
+        let target = dir.join("x.tmp");
+        std::fs::write(&target, "old\n").unwrap();
+        // `todo.tmp`: an unrelated file the old temp name would clobber.
+        std::fs::write(dir.join("todo.tmp"), "keep\n").unwrap();
+        write_atomic(&target, "new\n").unwrap();
+        write_atomic(&dir.join("todo.txt"), "fresh\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("todo.tmp")).unwrap(),
+            "keep\n"
+        );
+        assert_eq!(dir_entries(&dir), ["todo.tmp", "todo.txt", "x.tmp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_removes_its_temp_file_when_the_rename_fails() {
+        let dir = symlink_scratch("tmpfail");
+        // Renaming a file over a non-empty directory fails.
+        let target = dir.join("todo.txt");
+        std::fs::create_dir_all(target.join("child")).unwrap();
+        assert!(write_atomic(&target, "new\n").is_err());
+        assert_eq!(dir_entries(&dir), ["todo.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn multibyte_whitespace_before_a_quoted_value_does_not_panic() {
+        let t = parse_line("call\u{a0}note:\"hi there\"").unwrap();
+        assert_eq!(t.clean_raw, "call");
+        assert_eq!(t.notes, ["hi there"]);
+        let t = parse_line("買い物\u{3000}メモ:\"牛乳\" 後で").unwrap();
+        assert_eq!(t.clean_raw, "買い物\u{3000}後で");
+        assert_eq!(body_only("buy\u{3000}note:\"x\" milk"), "buy milk");
+    }
+
+    #[test]
+    fn single_line_spaces_out_control_characters_but_keeps_tabs() {
+        assert!(matches!(
+            single_line("plain\ttext"),
+            Cow::Borrowed("plain\ttext")
+        ));
+        assert_eq!(single_line("buy milk\ncall mom"), "buy milk call mom");
+        assert_eq!(single_line("a\r\nb"), "a  b");
+        assert_eq!(
+            single_line("x\u{1b}[2Jy\u{0}z\u{7f}w\u{85}v"),
+            "x [2Jy z w v"
+        );
+    }
+
+    #[test]
+    fn serialize_eol_follows_the_files_line_ending() {
+        assert_eq!(line_ending("a\r\nb\r\n"), "\r\n");
+        assert_eq!(line_ending("a\nb\r\n"), "\n");
+        assert_eq!(line_ending(""), "\n");
+        assert_eq!(line_ending("no newline"), "\n");
+        let tasks = parse_file("a\r\nb\r\n");
+        assert_eq!(tasks[0].raw, "a");
+        assert_eq!(serialize_eol(&tasks, "\r\n"), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn unmark_done_reads_separators_like_the_parser() {
+        for (raw, want) in [
+            ("x  2026-05-05 2026-05-01 foo", "2026-05-01 foo"),
+            ("x\t2026-05-05 2026-05-01 foo", "2026-05-01 foo"),
+            ("x 2026-05-05\t2026-05-01 foo pri:B", "(B) 2026-05-01 foo"),
+            ("x 2026-05-05 2026-05-01 foo", "2026-05-01 foo"),
+        ] {
+            let mut t = parse_line(raw).unwrap();
+            t.unmark_done().unwrap();
+            assert!(!t.done, "{raw}");
+            assert_eq!(t.raw, want, "{raw}");
+            assert_eq!(t.created_date.as_deref(), Some("2026-05-01"), "{raw}");
+        }
+    }
+
+    #[test]
+    fn unmark_done_keeps_a_lone_completion_date_as_the_body() {
+        let mut t = parse_line("x 2026-05-05").unwrap();
+        t.unmark_done().unwrap();
+        assert!(!t.done);
+        assert_eq!(t.raw, "2026-05-05");
+    }
+
+    #[test]
+    fn set_priority_replaces_a_tab_separated_priority() {
+        let mut t = parse_line("(A)\tfoo").unwrap();
+        t.set_priority(Some('B')).unwrap();
+        assert_eq!(t.raw, "(B) foo");
+        assert_eq!(t.priority, Some('B'));
+
+        let mut t = parse_line("(A)\tfoo").unwrap();
+        t.set_priority(None).unwrap();
+        assert_eq!(t.raw, "foo");
+        assert_eq!(t.priority, None);
+
+        let mut t = parse_line("(A)   2026-05-01 foo").unwrap();
+        t.set_priority(Some('C')).unwrap();
+        assert_eq!(t.raw, "(C) 2026-05-01 foo");
+        assert_eq!(t.created_date.as_deref(), Some("2026-05-01"));
     }
 
     #[cfg(unix)]
@@ -838,7 +1072,10 @@ mod tests {
         assert_eq!(t.due.as_deref(), Some("2026-07-01"));
         assert_eq!(t.due_time.as_deref(), Some("14:30"));
         assert_eq!(t.due_display().as_deref(), Some("2026-07-01 14:30"));
-        assert_eq!(serialize(&[t]), "Standup due:2026-07-01T14:30 +work\n");
+        assert_eq!(
+            serialize_eol(&[t], "\n"),
+            "Standup due:2026-07-01T14:30 +work\n"
+        );
 
         let t = parse_line("Standup due:2026-07-01").unwrap();
         assert_eq!(t.due_time, None);
@@ -954,7 +1191,7 @@ mod tests {
     #[test]
     fn round_trip_preserves_raw() {
         let parsed = parse_file(crate::sample::TODO_RAW);
-        let serialized = serialize(&parsed);
+        let serialized = serialize_eol(&parsed, "\n");
         let reparsed = parse_file(&serialized);
         assert_eq!(parsed.len(), reparsed.len());
         for (a, b) in parsed.iter().zip(reparsed.iter()) {

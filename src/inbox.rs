@@ -85,10 +85,9 @@ pub fn append_rejected(todo_path: &Path, lines: &[String]) -> std::io::Result<()
 /// it detects that by comparing the locked fd's inode with the path's
 /// and retries on a fresh file, so mutual exclusion is preserved.
 pub fn acquire_lock(todo_path: &Path) -> std::io::Result<InboxLock> {
+    // No `create_dir_all`: a vanished parent (an unmounted share, say) must
+    // fail the capture rather than grow a shadow tree under the mountpoint.
     let path = lock_path_for(todo_path);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     loop {
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -160,7 +159,8 @@ fn sibling(todo_path: &Path, name: &str) -> PathBuf {
 /// ready to push onto `App::tasks`. Used by the inbox drain and the
 /// `tuxedo serve` POST handler.
 pub fn canonicalize_line(text: &str, today: NaiveDate) -> Result<todo::Task, todo::ParseError> {
-    let mut text = text.trim().to_string();
+    // Controls (ESC, NUL, CR, …) from file drops or HTTP never reach todo.txt.
+    let mut text = todo::single_line(text).trim().to_string();
     if text.is_empty() {
         return Err(todo::ParseError::Empty);
     }
@@ -199,7 +199,14 @@ pub fn finalize_line(text: &str, today_str: &str) -> Result<todo::Task, todo::Pa
         return Ok(task);
     }
 
-    let stripped = todo::strip_priority(text);
+    // The parser already decided whether a priority prefix is present (it
+    // accepts a space or a tab after `(A)`); for a non-done line it is
+    // always the first four bytes.
+    let stripped = if task.priority.is_some() {
+        &text[4..]
+    } else {
+        text
+    };
     let body = stripped.trim_start();
     if todo::starts_with_iso_date(body) {
         return Ok(task);
@@ -390,6 +397,32 @@ mod tests {
         assert_eq!(task.priority, Some('A'));
         assert_eq!(task.created_date.as_deref(), Some("2026-05-13"));
         assert_eq!(task.raw, "(A) 2026-05-13 urgent thing");
+    }
+
+    #[test]
+    fn canonicalize_inserts_date_after_tab_separated_priority() {
+        let task = finalize_line("(A)\turgent", "2026-05-13").unwrap();
+        assert_eq!(task.raw, "(A)\t2026-05-13 urgent");
+        assert_eq!(task.priority, Some('A'));
+        assert_eq!(todo::parse_line(&task.raw).unwrap().priority, Some('A'));
+    }
+
+    #[test]
+    fn canonicalize_replaces_control_characters() {
+        let task = canonicalize_line("a\u{1b}]52;c;x\u{7}b\0c\rd", today()).unwrap();
+        assert!(!task.raw.chars().any(|c| c.is_control()), "{:?}", task.raw);
+    }
+
+    #[test]
+    fn acquire_lock_does_not_create_missing_parent() {
+        let dir = std::env::temp_dir().join(format!(
+            "tuxedo-inbox-noparent-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(acquire_lock(&dir.join("todo.txt")).is_err());
+        assert!(!dir.exists());
     }
 
     #[test]

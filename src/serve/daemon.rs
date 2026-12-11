@@ -189,7 +189,7 @@ fn lock_held(dir: &Path) -> io::Result<bool> {
 /// Take `dir`'s lifetime lock; it's held as long as the returned file stays
 /// open. `None` when another server holds it.
 fn acquire_lifetime_lock(dir: &Path) -> io::Result<Option<File>> {
-    fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -228,8 +228,93 @@ fn probe_pid(port: u16, token: &str) -> Option<u32> {
     body.trim().parse().ok()
 }
 
+/// Create `dir` (the state dir, which holds the token-bearing pidfile and
+/// log) as 0700, tightening it if it already exists with group or other
+/// access (see [`make_private`]). Its parents get the default mode.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {
+            #[cfg(unix)]
+            make_private(dir, 0o700, fs::metadata(dir)?, |perms| {
+                fs::set_permissions(dir, perms)
+            })?;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Open the server log, private like the pidfile: the share URL (with its
+/// token) is printed into it. An existing log with group or other access is
+/// tightened to 0600 (see [`make_private`]). Each run starts a fresh log, so
+/// it can't grow without bound: the file is opened for writing and
+/// truncated, not appended to (Windows refuses `set_len` on an append-only
+/// handle). The child's stdout and stderr dup this one handle, so they
+/// share its offset.
+/// Truncate (and make private) the log at `path`, then return an
+/// append-mode handle for the server's stdout/stderr, so writes keep landing
+/// at the end even after someone truncates the file externally. Rust refuses
+/// `append` with `truncate` in one open, hence the short-lived first handle.
+fn open_log(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let truncated = opts.open(path)?;
+    #[cfg(unix)]
+    make_private(path, 0o600, truncated.metadata()?, |perms| {
+        truncated.set_permissions(perms)
+    })?;
+    drop(truncated);
+    OpenOptions::new().append(true).open(path)
+}
+
+/// Give the existing `path` (whose metadata is `meta`) `mode` through
+/// `chmod`, but only when it grants group or other access: a mode the user
+/// already made private is left alone. When the chmod is refused (owned by
+/// someone else, a filesystem without modes), warn and carry on rather than
+/// fail startup over a mode we can't change.
+#[cfg(unix)]
+fn make_private(
+    path: &Path,
+    mode: u32,
+    meta: fs::Metadata,
+    chmod: impl FnOnce(fs::Permissions) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if meta.permissions().mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    match chmod(fs::Permissions::from_mode(mode)) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            // Also runs in the detached server, whose stderr is serve.log:
+            // `eprintln!` would panic (and abort) on a full disk.
+            let _ = writeln!(
+                io::stderr().lock(),
+                "tuxedo: warning: cannot restrict {} to {mode:o}: {e}",
+                path.display()
+            );
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 fn write_state(dir: &Path, state: &ServerState) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     let tmp = dir.join(format!(".{PIDFILE}.tmp.{}", std::process::id()));
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -308,28 +393,36 @@ impl ErrorLog {
 
 /// `tuxedo serve [start|stop|status]` (`args` excludes `serve` and the global
 /// `--search-up`, which arrives as `search_up`). Returns the process exit
-/// code.
+/// code: a 0 becomes 1 when a stdout write failed for a reason other than a
+/// closed pipe, so truncated output isn't reported as success.
 pub fn run(args: &[String], search_up: bool) -> Result<i32> {
     let sub = match args {
         [] => None,
         [one] => Some(one.as_str()),
         _ => return Ok(usage_error()),
     };
-    match sub {
+    let code = match sub {
         None => foreground(search_up),
         Some("start") => start_background(search_up),
         Some("stop") => stop(),
         Some("status") => status(),
         Some("-h" | "--help" | "help") => {
-            println!("{USAGE}");
-            println!();
-            println!("Captures land in inbox.txt beside the todo file (./todo.txt, or with");
-            println!("--search-up the nearest ancestor todo.txt, then $TODO_FILE / $TODO_DIR)");
-            println!("and are merged into it every second.");
+            crate::outln!("{USAGE}");
+            crate::outln!();
+            crate::outln!("Captures land in inbox.txt beside the todo file (./todo.txt, or with");
+            crate::outln!(
+                "--search-up the nearest ancestor todo.txt, then $TODO_FILE / $TODO_DIR)"
+            );
+            crate::outln!("and are merged into it every second.");
             Ok(0)
         }
         Some(_) => Ok(usage_error()),
-    }
+    }?;
+    Ok(if code == 0 && crate::cmd::stdout_failed() {
+        1
+    } else {
+        code
+    })
 }
 
 fn usage_error() -> i32 {
@@ -359,10 +452,10 @@ fn resolve_todo(search_up: bool) -> Result<cli::Resolved> {
 }
 
 fn print_share(info: &ShareInfo, todo: &Path) {
-    println!("Scan to capture into {}:", todo.display());
-    println!();
-    println!("{}", info.qr);
-    println!("{}", info.url);
+    crate::outln!("Scan to capture into {}:", todo.display());
+    crate::outln!();
+    crate::outln!("{}", info.qr);
+    crate::outln!("{}", info.url);
 }
 
 /// Take the lifetime lock, bind, record the pidfile, and drain the inbox
@@ -388,7 +481,7 @@ fn foreground(search_up: bool) -> Result<i32> {
     let cli::Resolved { todo, done } = resolve_todo(search_up)?;
     let info = super::start_with_config(todo.clone())?;
     if let Err(e) = super::persist(&info) {
-        eprintln!("tuxedo: share config save failed: {e}");
+        let _ = writeln!(io::stderr().lock(), "tuxedo: share config save failed: {e}");
     }
     let state = ServerState {
         pid: std::process::id(),
@@ -399,18 +492,23 @@ fn foreground(search_up: bool) -> Result<i32> {
     };
     write_state(&dir, &state).context("writing pidfile")?;
     print_share(&info, &todo);
-    println!();
-    println!("Serving until interrupted (Ctrl-C).");
+    if let Some(notice) = super::port_fallback_notice(&info) {
+        let _ = writeln!(io::stderr().lock(), "tuxedo: {notice}");
+    }
+    crate::outln!();
+    crate::outln!("Serving until interrupted (Ctrl-C).");
     let _ = io::stdout().flush();
+    // stdout and stderr are serve.log for a detached server: log with
+    // `writeln!`, since `eprintln!` panics (aborting the server) on a full disk.
     let mut errors = ErrorLog::default();
     loop {
         thread::sleep(DRAIN_INTERVAL);
         let tick = drain_once(&todo, &done, Config::load);
         if let Some(err) = errors.fresh(tick.error) {
-            eprintln!("tuxedo serve: {err}");
+            let _ = writeln!(io::stderr().lock(), "tuxedo serve: {err}");
         }
         for event in tick.events {
-            eprintln!("tuxedo serve: {event}");
+            let _ = writeln!(io::stderr().lock(), "tuxedo serve: {event}");
         }
     }
 }
@@ -420,7 +518,7 @@ fn start_background(search_up: bool) -> Result<i32> {
     let dir = require_state_dir()?;
     match lookup(&dir) {
         Server::Running(state) => {
-            println!("tuxedo: capture server already running (pid {})", state.pid);
+            crate::outln!("tuxedo: capture server already running (pid {})", state.pid);
             print_share(&state.share_info()?, &state.todo);
             return Ok(0);
         }
@@ -440,16 +538,9 @@ fn start_background(search_up: bool) -> Result<i32> {
         Server::Stopped => {}
     }
     let cli::Resolved { todo, done } = resolve_todo(search_up)?;
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    create_private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let log_path = dir.join(LOGFILE);
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .with_context(|| format!("opening {}", log_path.display()))?;
-    // Each run starts a fresh log, so it can't grow without bound.
-    log.set_len(0)
-        .with_context(|| format!("truncating {}", log_path.display()))?;
+    let log = open_log(&log_path).with_context(|| format!("opening {}", log_path.display()))?;
     let mut cmd = Command::new(std::env::current_exe().context("locating the tuxedo binary")?);
     cmd.arg("serve")
         // Pin the files this invocation resolved, whatever the child's env.
@@ -458,6 +549,11 @@ fn start_background(search_up: bool) -> Result<i32> {
         .stdin(Stdio::null())
         .stdout(log.try_clone().context("duplicating log handle")?)
         .stderr(log);
+    // Started from inside a hook, the server must not inherit the hook's
+    // context: `TUXEDO_TODO_FILE` would make every drain skip the write lock.
+    for var in crate::hooks::ENV_VARS {
+        cmd.env_remove(var);
+    }
     sys::detach(&mut cmd);
     let mut child = cmd.spawn().context("spawning the capture server")?;
     let deadline = Instant::now() + READY_TIMEOUT;
@@ -465,15 +561,19 @@ fn start_background(search_up: bool) -> Result<i32> {
         if let Server::Running(state) = lookup(&dir)
             && state.pid == child.id()
         {
-            println!("tuxedo: capture server started (pid {})", state.pid);
-            print_share(&state.share_info()?, &state.todo);
-            println!("log: {}", log_path.display());
+            crate::outln!("tuxedo: capture server started (pid {})", state.pid);
+            let info = state.share_info()?;
+            print_share(&info, &state.todo);
+            if let Some(notice) = super::port_fallback_notice(&info) {
+                eprintln!("tuxedo: {notice}");
+            }
+            crate::outln!("log: {}", log_path.display());
             return Ok(0);
         }
         if let Some(status) = child.try_wait().context("checking the capture server")? {
             // A concurrent start won the lifetime lock: report its server.
             if let Server::Running(state) = lookup(&dir) {
-                println!("tuxedo: capture server already running (pid {})", state.pid);
+                crate::outln!("tuxedo: capture server already running (pid {})", state.pid);
                 print_share(&state.share_info()?, &state.todo);
                 return Ok(0);
             }
@@ -499,18 +599,18 @@ fn stop() -> Result<i32> {
     let state = match lookup(&dir) {
         Server::Running(state) => state,
         Server::NotResponding(state) => {
-            println!(
+            crate::outln!(
                 "tuxedo: capture server (pid {}) is not responding; stopping it anyway",
                 state.pid
             );
             state
         }
         Server::Starting => {
-            println!("tuxedo: a capture server is starting; try again in a moment");
+            crate::outln!("tuxedo: a capture server is starting; try again in a moment");
             return Ok(1);
         }
         Server::Stopped => {
-            println!("tuxedo: capture server is not running");
+            crate::outln!("tuxedo: capture server is not running");
             return Ok(0);
         }
     };
@@ -529,7 +629,7 @@ fn stop() -> Result<i32> {
         thread::sleep(POLL);
     }
     let _ = fs::remove_file(dir.join(PIDFILE));
-    println!("tuxedo: capture server stopped (pid {})", state.pid);
+    crate::outln!("tuxedo: capture server stopped (pid {})", state.pid);
     Ok(0)
 }
 
@@ -537,30 +637,30 @@ fn status() -> Result<i32> {
     let dir = require_state_dir()?;
     match lookup(&dir) {
         Server::Running(state) => {
-            println!(
+            crate::outln!(
                 "tuxedo: capture server running (pid {}), capturing into {}",
                 state.pid,
                 state.todo.display()
             );
-            println!("{}", state.url);
+            crate::outln!("{}", state.url);
             Ok(0)
         }
         Server::NotResponding(state) => {
-            println!(
+            crate::outln!(
                 "tuxedo: capture server running (pid {}) but not responding on port {}, capturing into {}",
                 state.pid,
                 state.port,
                 state.todo.display()
             );
-            println!("{}", state.url);
+            crate::outln!("{}", state.url);
             Ok(0)
         }
         Server::Starting => {
-            println!("tuxedo: capture server is starting");
+            crate::outln!("tuxedo: capture server is starting");
             Ok(0)
         }
         Server::Stopped => {
-            println!("tuxedo: capture server is not running");
+            crate::outln!("tuxedo: capture server is not running");
             Ok(1)
         }
     }
@@ -883,5 +983,77 @@ mod tests {
             fs::read_to_string(dir.join("events")).unwrap(),
             "create\ncreate\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_dir_and_log_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_dir("private");
+        let dir = base.join("state").join("tuxedo");
+        create_private_dir(&dir).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        create_private_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+
+        let log = dir.join(LOGFILE);
+        fs::write(&log, "old").unwrap();
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        open_log(&log).unwrap();
+        assert_eq!(mode(&log), 0o600);
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "",
+            "a new run truncates the log"
+        );
+        fs::remove_file(&log).unwrap();
+        open_log(&log).unwrap();
+        assert_eq!(mode(&log), 0o600);
+    }
+
+    #[test]
+    fn open_log_handle_appends_after_an_external_truncate() {
+        let dir = temp_dir("log-append");
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join(LOGFILE);
+        let mut handle = open_log(&log).unwrap();
+        handle.write_all(b"first line\n").unwrap();
+        File::create(&log).unwrap();
+        handle.write_all(b"after").unwrap();
+        assert_eq!(fs::read(&log).unwrap(), b"after", "no NUL hole");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn make_private_skips_private_modes_and_survives_a_refused_chmod() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("make-private");
+        fs::create_dir_all(&dir).unwrap();
+        let meta = |mode| {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            fs::metadata(&dir).unwrap()
+        };
+        // Already private: no chmod at all (a deliberately tighter 0500 stays).
+        make_private(&dir, 0o700, meta(0o700), |_| panic!("chmod on a 0700 dir")).unwrap();
+        make_private(&dir, 0o700, meta(0o500), |_| panic!("chmod on a 0500 dir")).unwrap();
+        // Group access: tightened to the requested mode.
+        let mut asked = None;
+        make_private(&dir, 0o700, meta(0o750), |p| {
+            asked = Some(p.mode() & 0o777);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(asked, Some(0o700));
+        // A chmod the OS refuses (another owner's dir) doesn't fail startup…
+        make_private(&dir, 0o700, meta(0o755), |_| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap();
+        // …but other errors still do.
+        assert!(make_private(&dir, 0o700, meta(0o755), |_| Err(io::Error::other("boom"))).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
 }

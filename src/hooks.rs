@@ -4,6 +4,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Environment variables tuxedo sets for a hook. A process started from a
+/// hook that must not act as part of it (the detached capture server)
+/// removes them.
+pub const ENV_VARS: [&str; 4] = [
+    "TUXEDO_HOOK_EVENT",
+    "TUXEDO_ROOT",
+    "TUXEDO_TODO_FILE",
+    "TUXEDO_DONE_FILE",
+];
+
+/// Most stderr read back from a failing before-hook; only its first
+/// non-blank line is reported.
+const STDERR_CAP: u64 = 64 * 1024;
+/// How long the stdin writer gets to report its write done (or failed) after
+/// the hook exits before the hook's leftover process group, still holding
+/// the pipe, is killed. Generous, so a starved machine doesn't kill a
+/// healthy hook's background jobs; a writer that is merely slow to be
+/// scheduled has long since got EPIPE or written everything.
+const WRITER_GRACE: Duration = Duration::from_millis(500);
+
 /// A task mutation that can trigger a configured post-commit hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
@@ -138,7 +158,7 @@ pub fn run_with_timeout(
             .stderr(Stdio::null())
             .spawn()
         {
-            Ok(child) => wait_with_timeout(child, timeout),
+            Ok(mut child) => wait_with_timeout(&mut child, timeout),
             Err(_) => HookExecution::SpawnFailed,
         }
     };
@@ -244,19 +264,40 @@ fn run_before_tracked(
     };
     // A hook that exits without reading closes the pipe; the write error is
     // expected and harmless. On timeout the hook's whole process group is
-    // killed, so no leftover reader keeps this thread blocked.
+    // killed, so no leftover reader keeps this thread blocked. When the hook
+    // itself exits but something it started still holds the pipe without
+    // reading, the group is killed as well once the writer has had a moment.
+    // That only frees the writer when the holder is still in the hook's
+    // process group: one that left it (`setsid`, a double fork) survives the
+    // kill, and on Windows nothing is killed, so the writer thread and its
+    // payload stay blocked until the holder exits or closes the pipe. Off
+    // Unix the grace is therefore skipped.
+    // The writer signals as soon as `write_all` returns, success or error,
+    // rather than when its thread is scheduled to completion.
+    let (written_tx, written) = std::sync::mpsc::channel::<()>();
     let writer = child.stdin.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let _ = pipe.write_all(stdin.as_bytes());
+            let _ = written_tx.send(());
         })
     });
-    let execution = wait_with_timeout(child, timeout);
+    let execution = wait_with_timeout(&mut child, timeout);
+    // A disconnect (no writer: the stdin pipe was missing) also means
+    // nothing is left blocked.
+    if cfg!(unix)
+        && writer.is_some()
+        && !matches!(execution, HookExecution::TimedOut(_))
+        && written.recv_timeout(WRITER_GRACE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    {
+        kill_hook(&mut child);
+    }
     if execution == HookExecution::Succeeded {
         return (Ok(()), writer);
     }
-    let mut captured = String::new();
+    let mut raw = Vec::new();
     let _ = err_file.rewind();
-    let _ = err_file.read_to_string(&mut captured);
+    let _ = (&mut err_file).take(STDERR_CAP).read_to_end(&mut raw);
+    let captured = String::from_utf8_lossy(&raw);
     let reason = match captured.lines().map(str::trim).find(|l| !l.is_empty()) {
         Some(line) => line.to_string(),
         None => {
@@ -293,7 +334,7 @@ fn command(event: HookEvent, script: &Path, context: &HookContext) -> Command {
     cmd
 }
 
-fn wait_with_timeout(mut child: Child, timeout: Duration) -> HookExecution {
+fn wait_with_timeout(child: &mut Child, timeout: Duration) -> HookExecution {
     let deadline = Instant::now() + timeout;
     // Most hooks finish in a few milliseconds; back off from 1ms so quick
     // hooks add almost no latency while slow ones don't spin.
@@ -308,11 +349,15 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> HookExecution {
                 };
             }
             Ok(None) => {}
-            Err(_) => return HookExecution::WaitFailed,
+            Err(_) => {
+                kill_hook(child);
+                let _ = child.wait();
+                return HookExecution::WaitFailed;
+            }
         }
         let now = Instant::now();
         if now >= deadline {
-            kill_hook(&mut child);
+            kill_hook(child);
             let _ = child.wait();
             return HookExecution::TimedOut(timeout);
         }
@@ -321,9 +366,11 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> HookExecution {
     }
 }
 
-/// Kill a timed-out hook. On Unix that's its whole process group (the hook
-/// is the group leader, see [`command`]): a `#!/bin/sh` hook's children would
-/// otherwise outlive it and keep its stdin pipe open.
+/// Kill a hook's whole process group on Unix (the hook is the group leader,
+/// see [`command`]): a hook that timed out, or a `before_mutation` hook that
+/// exited while something it started still holds its stdin pipe unread.
+/// Either would otherwise keep the stdin writer thread blocked forever.
+/// Off Unix only the hook process itself is killed.
 fn kill_hook(child: &mut Child) {
     #[cfg(unix)]
     {
@@ -331,8 +378,9 @@ fn kill_hook(child: &mut Child) {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         const SIGKILL: i32 = 9;
-        // The child isn't reaped yet, so its pid (= its group id) can't have
-        // been reused.
+        // While the child is unreaped its pid (= its group id) can't have
+        // been reused; after it was reaped, the group id stays reserved for
+        // as long as any member (the only thing worth killing) is alive.
         if let Ok(pgid) = i32::try_from(child.id())
             // SAFETY: kill(2) takes plain integers and touches no memory.
             && unsafe { kill(-pgid, SIGKILL) } == 0
@@ -566,6 +614,36 @@ mod tests {
             BeforeHookError::Failed("hooks/x is not an absolute path".into())
         );
         assert_eq!(err.to_string(), "hooks/x is not an absolute path");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn succeeded_before_hook_does_not_strand_the_stdin_writer() {
+        let dir = test_dir("before-bg-reader");
+        // The hook exits 0 at once, leaving a background child that holds
+        // the stdin pipe (on fd 3: an async command's own stdin is
+        // /dev/null under dash) and never reads it.
+        let script = write_test_script(&dir, "exec 3<&0\nsleep 30 &\nexit 0");
+        let payload = "x".repeat(1 << 20);
+        let (result, writer) = run_before_tracked(
+            HookEvent::Create,
+            &script,
+            &context_for(&dir),
+            payload,
+            Duration::from_secs(5),
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let writer = writer.expect("stdin writer");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = writer.join();
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "stdin writer still blocked after the hook exited"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

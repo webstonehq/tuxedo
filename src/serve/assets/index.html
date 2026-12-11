@@ -148,7 +148,7 @@
     <div class="row">
       <button type="submit">Add</button>
     </div>
-    <div class="hint">Natural language is parsed locally. Submit blanks the box.</div>
+    <div class="hint">Each line becomes a task; lines starting with # are refused. Natural language is parsed locally. A successful add blanks the box.</div>
   </form>
 
   <h2>Open <span class="count" id="count-open">·</span></h2>
@@ -164,12 +164,15 @@
   const base = window.location.pathname.replace(/\/$/, "");
   const $ = id => document.getElementById(id);
 
+  // Shows `msg` (or clears the flash when empty) and returns its element.
   function flash(msg, err) {
     const el = $("flash");
-    if (!msg) { el.innerHTML = ""; return; }
+    if (!msg) { el.innerHTML = ""; return null; }
     el.innerHTML = '<div class="flash' + (err ? " err" : "") + '"></div>';
-    el.firstChild.textContent = msg;
-    if (!err) setTimeout(() => { el.innerHTML = ""; }, 2500);
+    const box = el.firstChild;
+    box.textContent = msg;
+    if (!err) setTimeout(() => { if (box.parentNode) el.innerHTML = ""; }, 2500);
+    return box;
   }
 
   function render(list, items, emptyText) {
@@ -203,12 +206,27 @@
     }
   }
 
+  // The server answers 503 (Retry-After: 1) while it, or this device, has too
+  // many connections open; one retry after a second usually gets through.
+  async function fetchTasks() {
+    const get = () => fetch(base + "/tasks", { cache: "no-store" });
+    let r = await get();
+    if (r.status === 503) {
+      await new Promise(done => setTimeout(done, 1000));
+      r = await get();
+    }
+    return r;
+  }
+
+  // The "refresh failed" flash, cleared by the next successful refresh.
+  let refreshError = null;
+
   async function refresh() {
     try {
-      const r = await fetch(base + "/tasks", { cache: "no-store" });
+      const r = await fetchTasks();
       if (!r.ok) throw new Error("status " + r.status);
       const body = await r.text();
-      const [openBlock, inboxBlock] = body.split("\n--- inbox (pending) ---\n", 2);
+      const [openBlock, inboxBlock] = body.split(/(?:^|\n)--- inbox \(pending\) ---\n/, 2);
       const openLines = openBlock.split("\n").filter(l => l.length > 0 && !l.startsWith("x "));
       const inboxLines = (inboxBlock || "").split("\n").filter(l => l.trim().length > 0);
       $("count-open").textContent = openLines.length;
@@ -216,8 +234,10 @@
       render($("open"), openLines, "no open tasks");
       render($("inbox"), inboxLines, "—");
       for (const li of $("inbox").children) li.classList.add("pending");
+      if (refreshError && refreshError.parentNode) flash("");
+      refreshError = null;
     } catch (e) {
-      flash("refresh failed: " + e.message, true);
+      refreshError = flash("refresh failed: " + e.message, true);
     }
   }
 
@@ -233,7 +253,10 @@
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body,
       });
-      if (!r.ok) throw new Error("status " + r.status);
+      if (!r.ok) {
+        const msg = (await r.text()).trim();
+        throw new Error(msg || "status " + r.status);
+      }
       ta.value = "";
       flash("captured");
       refresh();

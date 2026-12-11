@@ -963,6 +963,10 @@ Shell aliases, iOS Shortcuts writing to a synced folder, cron jobs,
 email-to-file gateways — pick your producer. As long as it appends a line
 to the sibling `inbox.txt`, tuxedo picks it up.
 
+In the PWA each line of the text box is one capture (at most 50 per
+submit). Since `#` lines in `inbox.txt` are comments, a capture starting
+with `#` is refused with an error instead of being silently dropped.
+
 The server:
 
 - Binds on first `s` press and stays up for the rest of the session.
@@ -970,13 +974,20 @@ The server:
   overlay.
 - Listens on `0.0.0.0:<port>` so phones on the same WiFi can reach it.
   The port is OS-assigned on first use and persisted to `config.toml` so
-  phone bookmarks survive across sessions.
+  phone bookmarks survive across sessions. When that port is busy (for
+  example `tuxedo serve` holds it for another todo file), the server binds
+  a random port for this session only and says so: `port N busy; serving
+  on :M for this session only`. The persisted port is kept.
 - Gates every protected route on a 64-character hex token baked into the
   URL path. The token is generated once, persisted to `config.toml`, and
   compared in constant time.
 - Speaks plain HTTP — **trusted networks only.** On a shared or public
   WiFi anyone passive-sniffing can recover the token. To rotate, delete
   `share_token` from `config.toml` and press `s` again.
+- Serves at most 32 connections at once, and at most 8 from any one LAN
+  device. Beyond that it answers `503` with `Retry-After: 1`: the PWA's
+  task list retries once a second later, and a refused Add shows an error
+  and keeps your text.
 
 Drains from tuxedo-managed producers are crash-safe: the capture server
 holds the same advisory lock as the TUI's rename-and-merge, and any
@@ -1252,6 +1263,12 @@ if [ "$TUXEDO_HOOK_EVENT" = delete ] && grep -q 'lock:yes'; then
   exit 1
 fi
 ```
+
+When a `before_mutation` hook starts a background job, redirect the job's stdin
+(`cmd </dev/null &`). A background job that keeps the hook's stdin open is
+killed (with the hook's whole process group, on Unix) if it hasn't drained it
+within half a second of the hook exiting — this only happens when the affected
+lines exceed the pipe buffer (typically 64 KiB).
 
 Saved searches (created with `fs`) are written one per line as
 `filter.<name> = "<query>"`, where `<query>` is the `/`-search needle. They

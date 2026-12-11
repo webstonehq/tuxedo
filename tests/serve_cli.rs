@@ -249,3 +249,27 @@ fn a_second_foreground_server_fails_fast() {
         "the running server's pidfile is kept"
     );
 }
+
+#[test]
+fn serve_output_into_a_closed_pipe_exits_without_panicking() {
+    let sb = Sandbox::new("closed-pipe");
+    for (sub, code) in [("help", 0), ("status", 1)] {
+        // A pipe whose read end is already gone: every stdout write fails
+        // with EPIPE (SIGPIPE is ignored by the Rust runtime).
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_tuxedo"))
+            .args(["serve", sub])
+            .current_dir(&sb.dir)
+            .env("TODO_FILE", sb.todo())
+            .env("XDG_STATE_HOME", sb.dir.join("state"))
+            .env("XDG_CONFIG_HOME", sb.dir.join("config"))
+            .env("HOME", &sb.dir)
+            .stdout(writer)
+            .output()
+            .expect("run tuxedo serve");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "serve {sub}: {stderr}");
+        assert!(!stderr.contains("panicked"), "serve {sub}: {stderr}");
+    }
+}

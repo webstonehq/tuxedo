@@ -7,7 +7,42 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::Path;
 
-use crate::inbox;
+use crate::{inbox, todo};
+
+/// Most captures one `/add` POST may carry. A multi-line textarea is a
+/// legitimate batch; thousands of lines from one request are not.
+pub const MAX_CAPTURE_LINES: usize = 50;
+
+/// Split a captured form value into inbox lines: CR, LF and CRLF all end a
+/// line, blank lines are skipped, and control characters become spaces so
+/// escape sequences and NULs never reach `inbox.txt`. Rejects a line
+/// starting with `#` (the drain would treat it as a comment and drop it
+/// silently), an empty capture, and more than [`MAX_CAPTURE_LINES`] lines.
+pub fn capture_lines(text: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for raw in text.split(['\n', '\r']) {
+        let line = todo::single_line(raw);
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            return Err(format!(
+                "a line can't start with '#' (it would be read as a comment): {line}"
+            ));
+        }
+        if out.len() == MAX_CAPTURE_LINES {
+            return Err(format!(
+                "too many lines: at most {MAX_CAPTURE_LINES} per capture"
+            ));
+        }
+        out.push(line.to_owned());
+    }
+    if out.is_empty() {
+        return Err("empty text".to_owned());
+    }
+    Ok(out)
+}
 
 /// Discover the LAN IP the user's machine is reachable on, using the
 /// classic "connect a UDP socket somewhere routable and read back the
@@ -117,16 +152,15 @@ fn hex_value(b: u8) -> Option<u8> {
     }
 }
 
-/// Append one line to the sibling `inbox.txt`. Uses `O_APPEND` under
-/// [`inbox::acquire_lock`] so concurrent producers and the TUI drain
+/// Append lines to the sibling `inbox.txt` in one write. Uses `O_APPEND`
+/// under [`inbox::acquire_lock`] so concurrent producers and the TUI drain
 /// serialize: the drain's rename can't strand a pending writer's data
 /// on an unlinked inode, and two writers can't tear each other's
-/// lines. The line is trimmed and a trailing newline is added
-/// regardless of what the caller passed.
-pub fn append_to_inbox(todo_path: &Path, line: &str) -> io::Result<()> {
+/// lines. Each line is trimmed and gets a trailing newline; callers pass
+/// lines already split and sanitized by [`capture_lines`].
+pub fn append_to_inbox(todo_path: &Path, lines: &[String]) -> io::Result<()> {
     let inbox_path = inbox::path_for(todo_path);
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
+    if lines.is_empty() || lines.iter().any(|l| l.trim().is_empty()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty"));
     }
     let _lock = inbox::acquire_lock(todo_path)?;
@@ -148,12 +182,14 @@ pub fn append_to_inbox(todo_path: &Path, line: &str) -> io::Result<()> {
         }
         _ => false,
     };
-    let mut buf = Vec::with_capacity(trimmed.len() + 2);
+    let mut buf = Vec::with_capacity(lines.iter().map(|l| l.len() + 1).sum::<usize>() + 1);
     if needs_leading_nl {
         buf.push(b'\n');
     }
-    buf.extend_from_slice(trimmed.as_bytes());
-    buf.push(b'\n');
+    for line in lines {
+        buf.extend_from_slice(line.trim().as_bytes());
+        buf.push(b'\n');
+    }
     file.write_all(&buf)?;
     Ok(())
 }
@@ -229,12 +265,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let todo_path = dir.join("todo.txt");
         std::fs::write(&todo_path, "").unwrap();
-        append_to_inbox(&todo_path, "  buy milk  ").unwrap();
+        append_to_inbox(&todo_path, &["  buy milk  ".into()]).unwrap();
         let body = std::fs::read_to_string(dir.join("inbox.txt")).unwrap();
         assert_eq!(body, "buy milk\n");
-        append_to_inbox(&todo_path, "call mom").unwrap();
+        append_to_inbox(&todo_path, &["call mom".into(), "pay rent".into()]).unwrap();
         let body = std::fs::read_to_string(dir.join("inbox.txt")).unwrap();
-        assert_eq!(body, "buy milk\ncall mom\n");
+        assert_eq!(body, "buy milk\ncall mom\npay rent\n");
     }
 
     #[test]
@@ -245,7 +281,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let todo_path = dir.join("todo.txt");
         std::fs::write(&todo_path, "").unwrap();
-        assert!(append_to_inbox(&todo_path, "   ").is_err());
+        assert!(append_to_inbox(&todo_path, &["   ".into()]).is_err());
+        assert!(append_to_inbox(&todo_path, &[]).is_err());
     }
 
     #[test]
@@ -262,8 +299,26 @@ mod tests {
         std::fs::write(&todo_path, "").unwrap();
         let inbox = dir.join("inbox.txt");
         std::fs::write(&inbox, "dangling").unwrap();
-        append_to_inbox(&todo_path, "next").unwrap();
+        append_to_inbox(&todo_path, &["next".into()]).unwrap();
         assert_eq!(std::fs::read_to_string(&inbox).unwrap(), "dangling\nnext\n");
+    }
+
+    #[test]
+    fn capture_lines_splits_sanitizes_and_rejects() {
+        assert_eq!(
+            capture_lines("a\r\nb\rc\n\n  d  \n").unwrap(),
+            vec!["a", "b", "c", "d"]
+        );
+        assert_eq!(
+            capture_lines("x\u{1b}[2Jy\0z\u{7f}w").unwrap(),
+            vec!["x [2Jy z w"]
+        );
+        assert!(capture_lines("ok\n#123 fix login").is_err());
+        assert!(capture_lines("\u{1b}#x").is_err());
+        assert!(capture_lines(" \r\n ").is_err());
+        let many = "t\n".repeat(MAX_CAPTURE_LINES);
+        assert_eq!(capture_lines(&many).unwrap().len(), MAX_CAPTURE_LINES);
+        assert!(capture_lines(&format!("{many}t")).is_err());
     }
 
     #[test]

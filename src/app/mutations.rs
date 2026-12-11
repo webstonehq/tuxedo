@@ -235,8 +235,8 @@ impl App {
         // parser extracted anything structured, rewrite the draft to canonical
         // todo.txt and bail before saving — the user's *next* Enter saves the
         // now-canonical form through the store.
-        if nl::looks_like_natural_language(&text)
-            && let Ok(today) = chrono::NaiveDate::parse_from_str(self.store.today(), "%Y-%m-%d")
+        if let Ok(today) = chrono::NaiveDate::parse_from_str(self.store.today(), "%Y-%m-%d")
+            && nl::looks_like_natural_language(&text, today)
             && let Some(parsed) = nl::try_parse(&text, today)
         {
             let canonical = nl::format_as_todo_txt(&parsed);

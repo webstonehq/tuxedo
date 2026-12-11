@@ -34,22 +34,34 @@ pub struct ParsedNl {
     pub projects: Vec<String>,
     pub contexts: Vec<String>,
     pub priority: Option<char>,
+    /// A todo.txt creation date that led the draft (`2026-05-01 Buy milk`,
+    /// `(A) 2026-05-01 Call mom`). Kept as the line's creation date, never
+    /// read as the due date.
+    pub created: Option<NaiveDate>,
 }
 
 /// Cheap heuristic gating the full parse. Returns `true` when the buffer
-/// looks like prose worth interpreting. Two rules:
+/// looks like prose worth interpreting. Three rules:
 ///
-/// 1. The buffer must not already contain a `due:` / `rec:` / `t:` token —
+/// 1. A done line (`x 2026-12-01 …`) is never prose: its dates are the
+///    completion and creation dates and must not move.
+/// 2. The buffer must not already contain a `due:` / `rec:` / `t:` token —
 ///    that means the user (or a previous NL rewrite) already produced
 ///    canonical form, so leave it alone.
-/// 2. The buffer must contain at least one trigger word (date words,
+/// 3. The buffer must contain at least one trigger word (date words,
 ///    weekdays, months, recurrence vocabulary, `before`, `project`,
-///    `context`, …).
-pub fn looks_like_natural_language(text: &str) -> bool {
-    if has_kv_token(text, "due") || has_kv_token(text, "rec") || has_kv_token(text, "t") {
+///    `context`, …), or start with a date after `today`, which is the due
+///    date. A leading date up to `today` is a creation date: a line that
+///    only has that goes straight through.
+pub fn looks_like_natural_language(text: &str, today: NaiveDate) -> bool {
+    if is_done_line(text)
+        || has_kv_token(text, "due")
+        || has_kv_token(text, "rec")
+        || has_kv_token(text, "t")
+    {
         return false;
     }
-    contains_trigger(text)
+    contains_trigger(text) || leading_date(text).is_some_and(|(_, d)| d > today)
 }
 
 /// Main entry point. `today` resolves relative dates ("tomorrow", "the first
@@ -59,7 +71,7 @@ pub fn try_parse(text: &str, today: NaiveDate) -> Option<ParsedNl> {
     let mut scratch = Scratch::new(text);
     let mut parsed = ParsedNl::default();
 
-    pass_leading_priority(&mut scratch, &mut parsed);
+    pass_leading_prefix(&mut scratch, &mut parsed, today);
     pass_sigiled(&mut scratch, &mut parsed);
     pass_threshold(&mut scratch, &mut parsed);
     let weekday_hint = pass_recurrence(&mut scratch, &mut parsed);
@@ -92,6 +104,10 @@ pub fn format_as_todo_txt(p: &ParsedNl) -> String {
         out.push('(');
         out.push(prio);
         out.push(')');
+        out.push(' ');
+    }
+    if let Some(created) = p.created {
+        out.push_str(&created.format("%Y-%m-%d").to_string());
         out.push(' ');
     }
     let body = p.body.trim();
@@ -130,6 +146,13 @@ pub fn format_as_todo_txt(p: &ParsedNl) -> String {
 // ---------------------------------------------------------------------------
 // Trigger detection
 // ---------------------------------------------------------------------------
+
+/// A todo.txt done line: `x` and a space or tab at the start.
+fn is_done_line(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix('x')
+        .is_some_and(|rest| rest.starts_with([' ', '\t']))
+}
 
 fn has_kv_token(text: &str, key: &str) -> bool {
     for tok in text.split_whitespace() {
@@ -192,6 +215,7 @@ fn contains_trigger(text: &str) -> bool {
         "starting",
         "due",
         "by",
+        "until",
     ];
 
     for w in &words {
@@ -227,12 +251,32 @@ fn contains_trigger(text: &str) -> bool {
     // Multi-word: "<day> of (the|next) month", as in "the first of the month"
     // or "the 15th of next month". None of these words is a trigger alone,
     // and the day must be there: "employee of the month" is not a date.
-    words.windows(4).any(|w| {
+    if words.windows(4).any(|w| {
         parse_day_ordinal(w[0]).is_some()
             && w[1] == "of"
             && matches!(w[2], "the" | "next")
             && w[3] == "month"
-    })
+    }) {
+        return true;
+    }
+
+    // Multi-word: a marker before "the <ordinal>", as in "on the 15th" or
+    // "until the 31st". A bare number is no date after `on` ("work on the 2
+    // drafts"), and the other markers already trigger alone.
+    if words.windows(3).any(|w| {
+        (w[0] == "on" || DUE_MARKERS.contains(&w[0]))
+            && w[1] == "the"
+            && w[2].parse::<u32>().is_err()
+            && parse_day_ordinal(w[2]).is_some()
+    }) {
+        return true;
+    }
+
+    // Multi-word: an ISO date after `on` ("Party on 2027-01-05"). The other
+    // markers already trigger alone; a bare mid-line ISO date does not.
+    words
+        .windows(2)
+        .any(|w| w[0] == "on" && NaiveDate::parse_from_str(w[1], "%Y-%m-%d").is_ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -317,13 +361,10 @@ impl<'a> Scratch<'a> {
                 "and" | "or" | "but" | "it's" | "its" | "that" | "which" | ""
             )
         };
-        while tokens.first().is_some_and(|t| is_connector(t)) {
-            tokens.remove(0);
-        }
-        while tokens.last().is_some_and(|t| is_connector(t)) {
-            tokens.pop();
-        }
-        let joined = tokens.join(" ");
+        let end = tokens.len() - tokens.iter().rev().take_while(|t| is_connector(t)).count();
+        tokens.truncate(end);
+        let start = tokens.iter().take_while(|t| is_connector(t)).count();
+        let joined = tokens[start..].join(" ");
         joined
             .trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':') || c.is_whitespace())
             .to_string()
@@ -363,7 +404,7 @@ fn compute_words(s: &str) -> Vec<(usize, usize)> {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 0: leading "(X) " priority prefix
+// Pass 0: leading "(X) " priority and todo.txt creation date prefix
 // ---------------------------------------------------------------------------
 
 /// Strip a leading `(X) ` priority token if the user typed canonical priority
@@ -372,17 +413,49 @@ fn compute_words(s: &str) -> Vec<(usize, usize)> {
 /// `todo::parse_line` strips it on re-parse, but `format_as_todo_txt` would
 /// emit `"(A) Buy milk ..."` with the priority living *in the body*, and any
 /// subsequent priority word in the prose would double up the prefix.
-fn pass_leading_priority(scratch: &mut Scratch, p: &mut ParsedNl) {
-    let bytes = scratch.text.as_bytes();
-    if bytes.len() >= 4
-        && bytes[0] == b'('
-        && bytes[1].is_ascii_uppercase()
-        && bytes[2] == b')'
-        && bytes[3] == b' '
-    {
-        p.priority = Some(bytes[1] as char);
+///
+/// A creation date right after it (or at the very start) is the same todo.txt
+/// prefix `todo::body_after_priority` skips: when it is not in the future it
+/// is kept as the creation date and hidden from the date pass, which would
+/// otherwise take it as the due date ahead of the real date phrase. A future
+/// leading date ("2026-12-24 Christmas party") stays live: it is the due date.
+fn pass_leading_prefix(scratch: &mut Scratch, p: &mut ParsedNl, today: NaiveDate) {
+    if let Some(prio) = leading_priority(scratch.text) {
+        p.priority = Some(prio);
         scratch.mark(0, 4);
     }
+    if let Some(((s, e), d)) = leading_date(scratch.text)
+        && d <= today
+    {
+        p.created = Some(d);
+        scratch.mark(s, e);
+    }
+}
+
+/// The letter of a `(X) ` priority token at the very start of `text`.
+fn leading_priority(text: &str) -> Option<char> {
+    match text.as_bytes() {
+        [b'(', c, b')', b' ', ..] if c.is_ascii_uppercase() => Some(char::from(*c)),
+        _ => None,
+    }
+}
+
+/// The ISO date that is the first word of `text` after an optional `(X) `
+/// priority: its byte range and value.
+fn leading_date(text: &str) -> Option<((usize, usize), NaiveDate)> {
+    let from = if leading_priority(text).is_some() {
+        4
+    } else {
+        0
+    };
+    let rest = &text[from..];
+    let s = from + rest.len() - rest.trim_start().len();
+    let w = text[s..].split_whitespace().next()?;
+    if w.len() != 10 || !todo::starts_with_iso_date(w) {
+        return None;
+    }
+    let d = NaiveDate::parse_from_str(w, "%Y-%m-%d").ok()?;
+    Some(((s, s + w.len()), d))
 }
 
 // ---------------------------------------------------------------------------
@@ -397,22 +470,27 @@ fn pass_sigiled(scratch: &mut Scratch, p: &mut ParsedNl) {
         }
         let tok = scratch.word_orig((s, e));
         if let Some(name) = tok.strip_prefix('+') {
-            push_unique(&mut p.projects, name);
-            scratch.mark(s, e);
-        } else if let Some(name) = tok.strip_prefix('@') {
-            push_unique(&mut p.contexts, name);
+            if push_unique(&mut p.projects, name) {
+                scratch.mark(s, e);
+            }
+        } else if let Some(name) = tok.strip_prefix('@')
+            && push_unique(&mut p.contexts, name)
+        {
             scratch.mark(s, e);
         }
     }
 }
 
-fn push_unique(out: &mut Vec<String>, name: &str) {
-    if name.is_empty() || !todo::is_valid_tag_name(name) {
-        return;
+/// Record `name` once. Returns whether it is a valid tag name; a stray `@`
+/// or `+10:30` is not one and stays in the body.
+fn push_unique(out: &mut Vec<String>, name: &str) -> bool {
+    if !todo::is_valid_tag_name(name) {
+        return false;
     }
     if !out.iter().any(|x| x == name) {
         out.push(name.to_string());
     }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -640,6 +718,210 @@ fn parse_weekday(s: &str) -> Option<Weekday> {
     })
 }
 
+/// Weekday abbreviations that are also English words ("buy sun cream", "the
+/// chair I sat on"). Bare, they only read as a date when the phrase stands
+/// alone; see [`standalone_date`].
+fn is_ambiguous_weekday(s: &str) -> bool {
+    matches!(s, "sun" | "sat" | "wed" | "mon")
+}
+
+/// Markers that always introduce a date, even before a mid-phrase `the
+/// <ordinal>` ("by the 15th with receipts"). `on` is left out: "work on the
+/// second draft" is not a date.
+const DUE_MARKERS: &[&str] = &["by", "due", "before", "until"];
+
+/// Words opening a clause after a date: "Lunch wed with Sam", "Meeting mon
+/// at 9", "by the 15th with receipts".
+const CLAUSE_WORDS: &[&str] = &["at", "with", "for"];
+
+/// Words that make the next word a noun: "Ask the Sat tutor", "into the sun".
+const DETERMINERS: &[&str] = &["the", "a", "an", "my", "our", "your", "his", "her", "their"];
+
+/// Words that introduce a date phrase. A weekday abbreviation or `may` right
+/// after one ("on sat", "by may 5") is a date.
+const DATE_MARKERS: &[&str] = &[
+    "on", "by", "due", "next", "this", "until", "before", "starting",
+];
+
+fn ends_with_punct(scratch: &Scratch, (s, e): (usize, usize)) -> bool {
+    scratch.lower[s..e].ends_with([',', '.', ';', ':', '!', '?'])
+}
+
+/// Whether the phrase ending before `words[end]` ends its clause: it is the
+/// last word, its last word carries punctuation ("the first,"), or only
+/// words an earlier pass already extracted follow (a time, a recurrence).
+/// Extracted `+`/`@` tags are skipped over, since they sit anywhere in a
+/// line: "the first +book chapter" is still not a date.
+fn phrase_ends(scratch: &Scratch, words: &[(usize, usize)], end: usize) -> bool {
+    if end > 0 && ends_with_punct(scratch, words[end - 1]) {
+        return true;
+    }
+    let mut j = end;
+    while let Some(&w) = words.get(j) {
+        if scratch.is_live(w.0, w.1) {
+            return false;
+        }
+        if !matches!(scratch.lower.as_bytes()[w.0], b'+' | b'@') || ends_with_punct(scratch, w) {
+            return true;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Whether `words[k]` is an `of` left dangling before words an earlier pass
+/// extracted, as in "the 1st of every month" once "every month" is a
+/// recurrence.
+fn dangling_of(scratch: &Scratch, words: &[(usize, usize)], k: usize) -> bool {
+    words.get(k).is_some_and(|&w| {
+        scratch.is_live(w.0, w.1) && scratch.word_lc(w) == "of" && !ends_with_punct(scratch, w)
+    }) && words
+        .get(k + 1)
+        .is_some_and(|&w| !scratch.is_live(w.0, w.1))
+        && phrase_ends(scratch, words, k + 1)
+}
+
+/// The nearest live word before `words[i]`, if any.
+fn prev_live(scratch: &Scratch, words: &[(usize, usize)], i: usize) -> Option<(usize, usize)> {
+    words[..i]
+        .iter()
+        .rev()
+        .find(|w| scratch.is_live(w.0, w.1))
+        .copied()
+}
+
+/// Whether `words[i]` follows a run of at most [`MAX_MARKERS`] live
+/// [`CONSUMED_MARKERS`] holding one of [`DUE_MARKERS`]: "by the 5", "due on
+/// the 5". Punctuation after a marker ends the run.
+fn follows_due_marker(scratch: &Scratch, words: &[(usize, usize)], i: usize) -> bool {
+    let mut j = i;
+    for _ in 0..MAX_MARKERS {
+        let Some(k) = (0..j)
+            .rev()
+            .find(|&k| scratch.is_live(words[k].0, words[k].1))
+        else {
+            return false;
+        };
+        let lc = scratch.word_lc(words[k]);
+        if !CONSUMED_MARKERS.contains(&lc) || ends_with_punct(scratch, words[k]) {
+            return false;
+        }
+        if DUE_MARKERS.contains(&lc) {
+            return true;
+        }
+        j = k;
+    }
+    false
+}
+
+/// Whether the phrase `words[start..end]` reads as a date even though its
+/// key word `words[key]` is also plain English (`sat`, `may`).
+///
+/// A date marker introducing it is always enough, skipping a leading "the"
+/// ("by the 2nd of may"). Otherwise a determiner right before it makes it a
+/// noun ("Ask the Sat tutor"). Strong evidence, enough on any scan: another
+/// weekday follows ("gym mon wed fri"). The weak evidence below only counts
+/// when `lenient`, which [`pass_date`] sets only once the line turned out to
+/// hold no other date ("Buy Sun cream tomorrow" is due tomorrow):
+/// - it ends its clause ("Picnic sat");
+/// - `at` and a time follow ("Call mom sun at noon");
+/// - a clause follows ("Lunch wed with Sam"), except for the task's first
+///   word ("wed at the church") and for `sat`/`sun`, which are mostly a verb
+///   and a noun there ("We sat with Bob");
+/// - the key word is capitalised ("Dentist Wed"), except as the first word
+///   of the task ("Mon ami called") unless it is `May` before a day
+///   ("May 15").
+///
+/// The task's first word may follow line prefix words and extracted
+/// `+`/`@` tags ("@work Mon ami called").
+fn standalone_date(
+    scratch: &Scratch,
+    words: &[(usize, usize)],
+    start: usize,
+    end: usize,
+    key: usize,
+    lenient: bool,
+) -> bool {
+    let mut j = start;
+    while j > 0 {
+        let prev = words[j - 1];
+        let lc = scratch.word_lc(prev);
+        if !scratch.is_live(prev.0, prev.1) || lc == "the" {
+            j -= 1;
+            continue;
+        }
+        if DATE_MARKERS.contains(&lc) && !ends_with_punct(scratch, prev) {
+            return true;
+        }
+        break;
+    }
+    if key == start
+        && prev_live(scratch, words, key).is_some_and(|w| DETERMINERS.contains(&scratch.word_lc(w)))
+    {
+        return false;
+    }
+    let next = (end..words.len()).find(|&j| scratch.is_live(words[j].0, words[j].1));
+    let next_lc = next.map(|j| scratch.word_lc(words[j]));
+    if next_lc.is_some_and(|w| parse_weekday(w).is_some()) {
+        return true;
+    }
+    if !lenient {
+        return false;
+    }
+    if phrase_ends(scratch, words, end) {
+        return true;
+    }
+    if next_lc == Some("at")
+        && let Some(&w) = next.and_then(|j| words.get(j + 1))
+        && scratch.is_live(w.0, w.1)
+        && is_time_word(scratch.word_lc(w))
+    {
+        return true;
+    }
+    let first = words[..key].iter().all(|&w| {
+        is_prefix_word(scratch, w)
+            || (!scratch.is_live(w.0, w.1) && matches!(scratch.lower.as_bytes()[w.0], b'+' | b'@'))
+    });
+    let key_lc = scratch.word_lc(words[key]);
+    if !first
+        && !matches!(key_lc, "sat" | "sun")
+        && next_lc.is_some_and(|w| CLAUSE_WORDS.contains(&w))
+    {
+        return true;
+    }
+    if !scratch.text.as_bytes()[words[key].0].is_ascii_uppercase() {
+        return false;
+    }
+    !first
+        || (key_lc == "may"
+            && words
+                .get(key + 1)
+                .is_some_and(|&w| parse_day_ordinal(scratch.word_lc(w)).is_some()))
+}
+
+/// A time of day after `at`, extracted or not: `9`, `15:30`, `3pm`, `noon`.
+fn is_time_word(w: &str) -> bool {
+    matches!(w, "noon" | "midnight")
+        || parse_clock(w).is_some()
+        || (w.len() <= 2 && w.parse::<u32>().is_ok_and(|h| h <= 23))
+}
+
+/// A todo.txt line prefix word: `(A)` priority or an ISO creation date.
+fn is_prefix_word(scratch: &Scratch, (s, e): (usize, usize)) -> bool {
+    let w = &scratch.text[s..e];
+    let b = w.as_bytes();
+    (b.len() == 3 && b[0] == b'(' && b[1].is_ascii_uppercase() && b[2] == b')')
+        || (w.len() == 10 && todo::starts_with_iso_date(w))
+}
+
+/// Next `month`/`day` on or after `today`. Searches eight years ahead so Feb
+/// 29 resolves to the next leap year rather than a past or missing date.
+fn next_annual(today: NaiveDate, month: u32, day: u32) -> Option<NaiveDate> {
+    (0..=8)
+        .filter_map(|k| NaiveDate::from_ymd_opt(today.year() + k, month, day))
+        .find(|d| *d >= today)
+}
+
 // ---------------------------------------------------------------------------
 // Pass 4: time of day ("at 3pm", "at 15:30", "9:30am", "at 9 am")
 // ---------------------------------------------------------------------------
@@ -716,6 +998,10 @@ fn parse_clock(s: &str) -> Option<NaiveTime> {
 // Pass 5: date
 // ---------------------------------------------------------------------------
 
+/// Ambiguous words (`sun`, `may`, …) only take weak evidence when the line
+/// has no other date, so a second scan relaxes them: "Buy Sun cream
+/// tomorrow" is due tomorrow, "Picnic sat" on Saturday. Otherwise the first
+/// date phrase wins; any later one stays in the text.
 fn pass_date(
     scratch: &mut Scratch,
     p: &mut ParsedNl,
@@ -723,33 +1009,73 @@ fn pass_date(
     weekday_hint: Option<Weekday>,
 ) {
     let words = scratch.word_cache.clone();
-    for i in 0..words.len() {
-        if !scratch.is_live(words[i].0, words[i].1) {
-            continue;
-        }
-        if let Some((date, count)) = match_date_at(scratch, &words, i, today) {
-            let start_byte = words[i].0;
-            let end_byte = words[i + count - 1].1;
-            scratch.mark(start_byte, end_byte);
-            p.due = Some(date);
-            return;
-        }
+    let found = [false, true].into_iter().find_map(|lenient| {
+        (0..words.len())
+            .filter(|&i| scratch.is_live(words[i].0, words[i].1))
+            .find_map(|i| {
+                let (date, count) = match_date_at(scratch, &words, i, today, lenient)?;
+                Some((i, date, count))
+            })
+    });
+    if let Some((i, date, count)) = found {
+        scratch.mark(words[i].0, words[i + count - 1].1);
+        p.due = Some(date);
+        return;
     }
-    if p.due.is_none()
-        && let Some(wd) = weekday_hint
+    if let Some(wd) = weekday_hint
         && let Some(d) = next_weekday(today, wd, true)
     {
         p.due = Some(d);
     }
 }
 
-/// Try every supported date phrase starting at `words[i]`. Returns the
-/// resolved date and the number of words to consume.
+/// Words that introduce a date phrase and are consumed with it: "due April
+/// 15", "on Friday", "by the 15th", "starting Friday", "before December 5".
+/// Any "before" still standing in the date pass was not part of a threshold
+/// ("N <unit> before [trailers]").
+const CONSUMED_MARKERS: &[&str] = &["starting", "on", "due", "by", "before", "until"];
+
+/// Most markers one date phrase stacks ("due on the 5th"). A longer run is
+/// not a date phrase, which also keeps the work per word constant.
+const MAX_MARKERS: usize = 3;
+
+/// Try every supported date phrase starting at `words[i]`, after a run of
+/// [`CONSUMED_MARKERS`] (live words only). Returns the resolved date and the
+/// number of words to consume, skipped words included. `lenient` admits
+/// weak evidence for ambiguous words; see [`standalone_date`].
 fn match_date_at(
     scratch: &Scratch,
     words: &[(usize, usize)],
     i: usize,
     today: NaiveDate,
+    lenient: bool,
+) -> Option<(NaiveDate, usize)> {
+    let mut j = i;
+    let mut markers = 0;
+    while CONSUMED_MARKERS.contains(&scratch.word_lc(words[j])) {
+        markers += 1;
+        if markers > MAX_MARKERS {
+            return None;
+        }
+        j += 1;
+        while j < words.len() && !scratch.is_live(words[j].0, words[j].1) {
+            j += 1;
+        }
+        if j >= words.len() {
+            return None;
+        }
+    }
+    let (d, count) = match_phrase_at(scratch, words, j, today, lenient)?;
+    Some((d, j - i + count))
+}
+
+/// A date phrase starting at `words[i]`, which is not a marker.
+fn match_phrase_at(
+    scratch: &Scratch,
+    words: &[(usize, usize)],
+    i: usize,
+    today: NaiveDate,
+    lenient: bool,
 ) -> Option<(NaiveDate, usize)> {
     let w = scratch.word_lc(words[i]);
 
@@ -767,17 +1093,6 @@ fn match_date_at(
         return Some((today.checked_sub_days(Days::new(1))?, 1));
     }
 
-    // Marker words that introduce a date phrase: "due April 15", "on Friday",
-    // "by the 15th", "starting Friday", "before December 5". The marker is
-    // consumed along with the date so it doesn't survive into the body. Any
-    // "before" still standing at this point has already been ignored by the
-    // threshold pass (which would have consumed "N <unit> before [trailers]").
-    if matches!(w, "starting" | "on" | "due" | "by" | "before")
-        && let Some((d, count)) = next_alive_match(scratch, words, i + 1, today)
-    {
-        return Some((d, 1 + count));
-    }
-
     if (w == "this" || w == "next")
         && i + 1 < words.len()
         && let Some(wd) = parse_weekday(scratch.word_lc(words[i + 1]))
@@ -789,6 +1104,7 @@ fn match_date_at(
     }
 
     if let Some(wd) = parse_weekday(w)
+        && (!is_ambiguous_weekday(w) || standalone_date(scratch, words, i, i + 1, i, lenient))
         && let Some(d) = next_weekday(today, wd, false)
     {
         return Some((d, 1));
@@ -820,27 +1136,25 @@ fn match_date_at(
         }
     }
 
-    // "MONTH D[ord]?(, YYYY)?"
+    // "MONTH D[ord]?(, YYYY)?". `may` is also a verb ("you may 2x it"), so
+    // it needs the phrase to stand alone.
     if let Some(month) = parse_month(w)
         && i + 1 < words.len()
         && let Some(day) = parse_day_ordinal(scratch.word_lc(words[i + 1]))
     {
-        let (year, consumed) = match try_parse_year(scratch, words, i + 2) {
-            Some(y) => (y, 3),
-            None => (today.year(), 2),
+        let (date, consumed) = match try_parse_year(scratch, words, i + 2) {
+            Some(y) => (NaiveDate::from_ymd_opt(y, month, day), 3),
+            None => (next_annual(today, month, day), 2),
         };
-        if let Some(d) = NaiveDate::from_ymd_opt(year, month, day) {
-            let rolled = if consumed == 2 && d < today {
-                NaiveDate::from_ymd_opt(year + 1, month, day).unwrap_or(d)
-            } else {
-                d
-            };
-            return Some((rolled, consumed));
+        if let Some(d) = date
+            && (w != "may" || standalone_date(scratch, words, i, i + consumed, i, lenient))
+        {
+            return Some((d, consumed));
         }
     }
 
     // "D[ord] (of)? MONTH(, YYYY)?"
-    if let Some(found) = match_day_of_month_name(scratch, words, i, today) {
+    if let Some(found) = match_day_of_month_name(scratch, words, i, today, lenient) {
         return Some(found);
     }
 
@@ -849,16 +1163,32 @@ fn match_date_at(
         && let Some(day) = parse_day_ordinal(scratch.word_lc(words[i + 1]))
     {
         // "the 15th of June": the named month wins over the bare ordinal.
-        if let Some((d, count)) = match_day_of_month_name(scratch, words, i + 1, today) {
+        if let Some((d, count)) = match_day_of_month_name(scratch, words, i + 1, today, lenient) {
             return Some((d, 1 + count));
         }
-        // "the (Nth|first|...) (of (the|next) month)?". A bare cardinal
-        // needs the month tail: "the 15 of the month" is a date, "the 2
+        // "the (Nth|first|...) (of (the|next) month)?". Without the month
+        // tail the ordinal must end the phrase ("on the first," is a date,
+        // "the first draft" is not). After a due marker it may also open a
+        // clause ("by the 15th with receipts"), but a noun after it keeps it
+        // an adjective ("before the first frost"). An `of` dangling before
+        // an extracted recurrence ("the 1st of every month") ends the phrase
+        // and goes with it. A bare cardinal needs the tail or a due marker at
+        // the end of the phrase: "the 15 of the month" is a date, "the 2
         // drafts" is not.
         let (date, consumed) = resolve_ordinal_month_phrase(scratch, words, i + 2, today, day);
-        let cardinal = scratch.word_lc(words[i + 1]).parse::<u32>().is_ok();
-        if consumed > 0 || !cardinal {
+        if consumed > 0 {
             return Some((date, 2 + consumed));
+        }
+        let cardinal = scratch.word_lc(words[i + 1]).parse::<u32>().is_ok();
+        let marked = follows_due_marker(scratch, words, i);
+        let of = usize::from(dangling_of(scratch, words, i + 2));
+        let ends = of == 1 || phrase_ends(scratch, words, i + 2);
+        let clause = words[i + 2..]
+            .iter()
+            .find(|w| scratch.is_live(w.0, w.1))
+            .is_some_and(|&w| CLAUSE_WORDS.contains(&scratch.word_lc(w)));
+        if (ends && (marked || !cardinal)) || (marked && !cardinal && clause) {
+            return Some((date, 2 + of));
         }
     }
 
@@ -876,12 +1206,13 @@ fn match_date_at(
 
 /// "D[ord] (of)? MONTH(, YYYY)?" starting at `words[i]`, as in "15th of
 /// June" or "3 May 2027". Without a year, a date already past this year
-/// rolls to next year.
+/// rolls to its next occurrence.
 fn match_day_of_month_name(
     scratch: &Scratch,
     words: &[(usize, usize)],
     i: usize,
     today: NaiveDate,
+    lenient: bool,
 ) -> Option<(NaiveDate, usize)> {
     let day = parse_day_ordinal(scratch.word_lc(words[i]))?;
     let mut j = i + 1;
@@ -891,35 +1222,18 @@ fn match_day_of_month_name(
     if j >= words.len() {
         return None;
     }
-    let month = parse_month(scratch.word_lc(words[j]))?;
-    let (year, year_extra) = match try_parse_year(scratch, words, j + 1) {
-        Some(y) => (y, 1),
-        None => (today.year(), 0),
+    let month_word = scratch.word_lc(words[j]);
+    let month = parse_month(month_word)?;
+    let (d, year_extra) = match try_parse_year(scratch, words, j + 1) {
+        Some(y) => (NaiveDate::from_ymd_opt(y, month, day)?, 1),
+        None => (next_annual(today, month, day)?, 0),
     };
-    let d = NaiveDate::from_ymd_opt(year, month, day)?;
-    let rolled = if year_extra == 0 && d < today {
-        NaiveDate::from_ymd_opt(year + 1, month, day).unwrap_or(d)
-    } else {
-        d
-    };
-    Some((rolled, j - i + 1 + year_extra))
-}
-
-/// Recurse into the date matcher at `i`, skipping over any consumed words.
-/// Used by the `starting`/`on` wrappers so they can prefix a real date phrase.
-fn next_alive_match(
-    scratch: &Scratch,
-    words: &[(usize, usize)],
-    mut i: usize,
-    today: NaiveDate,
-) -> Option<(NaiveDate, usize)> {
-    while i < words.len() && !scratch.is_live(words[i].0, words[i].1) {
-        i += 1;
-    }
-    if i >= words.len() {
+    let end = j + 1 + year_extra;
+    // "2 may not be enough": `may` the verb, not May 2.
+    if month_word == "may" && !standalone_date(scratch, words, i, end, j, lenient) {
         return None;
     }
-    match_date_at(scratch, words, i, today)
+    Some((d, end - i))
 }
 
 fn try_parse_year(scratch: &Scratch, words: &[(usize, usize)], i: usize) -> Option<i32> {
@@ -1088,12 +1402,10 @@ fn pass_project_context(scratch: &mut Scratch, p: &mut ParsedNl) {
             i += 1;
             continue;
         }
-        // Find the next live word as the name.
-        let mut name_idx = i + 1;
-        while name_idx < words.len() && !scratch.is_live(words[name_idx].0, words[name_idx].1) {
-            name_idx += 1;
-        }
-        if name_idx >= words.len() {
+        // The name is the very next word, and only while no other pass
+        // took it: "project today with notes" names no project.
+        let name_idx = i + 1;
+        if name_idx >= words.len() || !scratch.is_live(words[name_idx].0, words[name_idx].1) {
             i += 1;
             continue;
         }
@@ -1190,25 +1502,55 @@ mod tests {
 
     #[test]
     fn detection_skips_already_tokenized() {
-        assert!(!looks_like_natural_language("Buy milk due:2026-05-10"));
-        assert!(!looks_like_natural_language("Task rec:+1w"));
-        assert!(!looks_like_natural_language("Hidden t:-3d"));
+        assert!(!looks_like_natural_language(
+            "Buy milk due:2026-05-10",
+            d("2026-05-11")
+        ));
+        assert!(!looks_like_natural_language(
+            "Task rec:+1w",
+            d("2026-05-11")
+        ));
+        assert!(!looks_like_natural_language(
+            "Hidden t:-3d",
+            d("2026-05-11")
+        ));
     }
 
     #[test]
     fn detection_skips_plain_words() {
-        assert!(!looks_like_natural_language("Buy milk"));
-        assert!(!looks_like_natural_language("(A) Buy milk"));
-        assert!(!looks_like_natural_language("Buy milk +groceries @store"));
+        assert!(!looks_like_natural_language("Buy milk", d("2026-05-11")));
+        assert!(!looks_like_natural_language(
+            "(A) Buy milk",
+            d("2026-05-11")
+        ));
+        assert!(!looks_like_natural_language(
+            "Buy milk +groceries @store",
+            d("2026-05-11")
+        ));
     }
 
     #[test]
     fn detection_fires_on_triggers() {
-        assert!(looks_like_natural_language("Buy milk tomorrow"));
-        assert!(looks_like_natural_language("Pay rent monthly"));
-        assert!(looks_like_natural_language("Submit timesheet every friday"));
-        assert!(looks_like_natural_language("Meeting in 3 days"));
-        assert!(looks_like_natural_language("Call mom on tuesday"));
+        assert!(looks_like_natural_language(
+            "Buy milk tomorrow",
+            d("2026-05-11")
+        ));
+        assert!(looks_like_natural_language(
+            "Pay rent monthly",
+            d("2026-05-11")
+        ));
+        assert!(looks_like_natural_language(
+            "Submit timesheet every friday",
+            d("2026-05-11")
+        ));
+        assert!(looks_like_natural_language(
+            "Meeting in 3 days",
+            d("2026-05-11")
+        ));
+        assert!(looks_like_natural_language(
+            "Call mom on tuesday",
+            d("2026-05-11")
+        ));
     }
 
     #[test]
@@ -1223,7 +1565,10 @@ mod tests {
             ("Report first of next month", "Report due:2026-06-01"),
         ];
         for (input, want) in cases {
-            assert!(looks_like_natural_language(input), "{input}");
+            assert!(
+                looks_like_natural_language(input, d("2026-05-11")),
+                "{input}"
+            );
             let parsed = try_parse(input, today).unwrap();
             assert_eq!(format_as_todo_txt(&parsed), want, "{input}");
         }
@@ -1234,7 +1579,10 @@ mod tests {
             "Announce the 3 winners of employee of the month",
             "Read the second chapter of book of the month",
         ] {
-            assert!(!looks_like_natural_language(input), "{input}");
+            assert!(
+                !looks_like_natural_language(input, d("2026-05-11")),
+                "{input}"
+            );
         }
     }
 
@@ -1252,7 +1600,10 @@ mod tests {
             ("Rent the 15 of the month", "Rent due:2026-05-15"),
         ];
         for (input, want) in cases {
-            assert!(looks_like_natural_language(input), "{input}");
+            assert!(
+                looks_like_natural_language(input, d("2026-05-11")),
+                "{input}"
+            );
             let parsed = try_parse(input, today).unwrap();
             assert_eq!(format_as_todo_txt(&parsed), want, "{input}");
         }
@@ -1331,7 +1682,10 @@ mod tests {
             ("Lunch 12pm", "Lunch due:2026-05-11T12:00"),
         ];
         for (input, want) in cases {
-            assert!(looks_like_natural_language(input), "{input}");
+            assert!(
+                looks_like_natural_language(input, d("2026-05-11")),
+                "{input}"
+            );
             let parsed = try_parse(input, today).unwrap();
             assert_eq!(format_as_todo_txt(&parsed), want, "{input}");
         }
@@ -1344,9 +1698,15 @@ mod tests {
     fn ignores_non_times() {
         let today = d("2026-05-11");
         // A bare 24h time needs `at`; out-of-range clocks never match.
-        assert!(!looks_like_natural_language("Score was 15:30"));
-        assert!(!looks_like_natural_language("Look at 13pm"));
-        assert!(!looks_like_natural_language("Look at 9:5"));
+        assert!(!looks_like_natural_language(
+            "Score was 15:30",
+            d("2026-05-11")
+        ));
+        assert!(!looks_like_natural_language(
+            "Look at 13pm",
+            d("2026-05-11")
+        ));
+        assert!(!looks_like_natural_language("Look at 9:5", d("2026-05-11")));
         let parsed = try_parse("Look at the report tomorrow", today).unwrap();
         assert_eq!(parsed.due_time, None);
         assert_eq!(parsed.body, "Look at the report");
@@ -1441,7 +1801,7 @@ mod tests {
         .unwrap();
         let canonical = format_as_todo_txt(&parsed);
         // Detection should refuse to re-parse the canonical form.
-        assert!(!looks_like_natural_language(&canonical));
+        assert!(!looks_like_natural_language(&canonical, d("2026-05-11")));
     }
 
     #[test]
@@ -1649,5 +2009,453 @@ mod tests {
                 "t value {t:?} from {input:?} failed threshold::parse_threshold"
             );
         }
+    }
+
+    /// Parse with `today` = Thursday 2026-12-10 and format the result.
+    fn canon(input: &str) -> Option<String> {
+        try_parse(input, d("2026-12-10")).map(|p| format_as_todo_txt(&p))
+    }
+
+    #[test]
+    fn the_ordinal_mid_phrase_is_not_a_date() {
+        assert_eq!(
+            canon("Finish the first draft by Friday").as_deref(),
+            Some("Finish the first draft due:2026-12-11")
+        );
+        assert_eq!(
+            canon("Work on the second draft tomorrow").as_deref(),
+            Some("Work on the second draft due:2026-12-11")
+        );
+        assert_eq!(
+            canon("Read the 3rd chapter tomorrow").as_deref(),
+            Some("Read the 3rd chapter due:2026-12-11")
+        );
+        // An ordinal that ends the phrase is still a date.
+        assert_eq!(
+            canon("Pay rent on the first").as_deref(),
+            Some("Pay rent due:2027-01-01")
+        );
+        assert_eq!(
+            canon("Pay rent on the 15th, then relax").as_deref(),
+            Some("Pay rent then relax due:2026-12-15")
+        );
+        assert_eq!(
+            canon("Pay rent on the 15th at 9am").as_deref(),
+            Some("Pay rent due:2026-12-15T09:00")
+        );
+    }
+
+    #[test]
+    fn ambiguous_weekday_and_month_words_need_a_marker_or_phrase_end() {
+        assert_eq!(
+            canon("Buy sun cream tomorrow").as_deref(),
+            Some("Buy sun cream due:2026-12-11")
+        );
+        assert_eq!(canon("Buy sun cream"), None);
+        assert_eq!(canon("Fix the chair I sat on"), None);
+        assert_eq!(canon("Mon ami called"), None);
+        assert_eq!(
+            canon("Order paint, 2 may not be enough tomorrow").as_deref(),
+            Some("Order paint, 2 may not be enough due:2026-12-11")
+        );
+        assert_eq!(
+            canon("Kids may 3 cookies tomorrow").as_deref(),
+            Some("Kids may 3 cookies due:2026-12-11")
+        );
+        // After a marker, at the end, or before a comma they are dates.
+        assert_eq!(
+            canon("Picnic on sun").as_deref(),
+            Some("Picnic due:2026-12-13")
+        );
+        assert_eq!(
+            canon("Picnic sat").as_deref(),
+            Some("Picnic due:2026-12-12")
+        );
+        assert_eq!(
+            canon("Call mom wed, bring cake").as_deref(),
+            Some("Call mom bring cake due:2026-12-16")
+        );
+        assert_eq!(
+            canon("Hold mail until mon").as_deref(),
+            Some("Hold mail due:2026-12-14")
+        );
+        assert_eq!(
+            canon("Pay rent may 5").as_deref(),
+            Some("Pay rent due:2027-05-05")
+        );
+        assert_eq!(
+            canon("Party by may 2nd with cake").as_deref(),
+            Some("Party with cake due:2027-05-02")
+        );
+        assert_eq!(
+            canon("Party 2 may").as_deref(),
+            Some("Party due:2027-05-02")
+        );
+        // Full weekday names and unambiguous abbreviations stay bare dates.
+        assert_eq!(
+            canon("Hike sunday with Sam").as_deref(),
+            Some("Hike with Sam due:2026-12-13")
+        );
+        assert_eq!(
+            canon("Gym fri with Sam").as_deref(),
+            Some("Gym with Sam due:2026-12-11")
+        );
+    }
+
+    #[test]
+    fn invalid_sigil_tokens_stay_in_body() {
+        assert_eq!(
+            canon("Lunch @ noon tomorrow").as_deref(),
+            Some("Lunch @ noon due:2026-12-11")
+        );
+        assert_eq!(
+            canon("Buy milk + eggs tomorrow").as_deref(),
+            Some("Buy milk + eggs due:2026-12-11")
+        );
+        assert_eq!(
+            canon("Call @10:30 tomorrow +home").as_deref(),
+            Some("Call @10:30 +home due:2026-12-11")
+        );
+    }
+
+    #[test]
+    fn project_keyword_only_names_the_next_live_word() {
+        assert_eq!(
+            canon("Update project today with notes").as_deref(),
+            Some("Update project with notes due:2026-12-10")
+        );
+        let parsed = try_parse(
+            "Fix bug for project +work tomorrow morning",
+            d("2026-12-10"),
+        )
+        .unwrap();
+        assert_eq!(parsed.projects, vec!["work".to_string()]);
+        assert!(parsed.body.contains("morning"), "{}", parsed.body);
+    }
+
+    #[test]
+    fn leading_creation_date_is_not_the_due_date() {
+        assert_eq!(
+            canon("2026-05-01 Buy milk tomorrow").as_deref(),
+            Some("2026-05-01 Buy milk due:2026-12-11")
+        );
+        let parsed = try_parse("(A) 2026-05-01 Call mom tomorrow", d("2026-12-10")).unwrap();
+        assert_eq!(parsed.created, Some(d("2026-05-01")));
+        assert_eq!(parsed.due, Some(d("2026-12-11")));
+        assert_eq!(
+            format_as_todo_txt(&parsed),
+            "(A) 2026-05-01 Call mom due:2026-12-11"
+        );
+        // A date later in the line is still the due date.
+        assert_eq!(
+            canon("Dentist 2027-01-05").as_deref(),
+            Some("Dentist due:2027-01-05")
+        );
+    }
+
+    /// Parse with `today` = Friday 2026-12-11 and format the result.
+    fn canon_fri(input: &str) -> Option<String> {
+        try_parse(input, d("2026-12-11")).map(|p| format_as_todo_txt(&p))
+    }
+
+    #[test]
+    fn future_leading_date_is_the_due_date() {
+        let parsed = try_parse("2026-12-24 Christmas party at 7pm", d("2026-12-11")).unwrap();
+        assert_eq!(parsed.created, None);
+        assert_eq!(
+            format_as_todo_txt(&parsed),
+            "Christmas party due:2026-12-24T19:00"
+        );
+        assert_eq!(
+            canon_fri("2027-01-15 Pay taxes show 3 days before due").as_deref(),
+            Some("Pay taxes due:2027-01-15 t:-3d")
+        );
+        let parsed = try_parse("(A) 2026-05-01 Call mom tomorrow", d("2026-12-11")).unwrap();
+        assert_eq!(parsed.created, Some(d("2026-05-01")));
+        assert_eq!(parsed.due, Some(d("2026-12-12")));
+        // Today's date is still a creation date.
+        let parsed = try_parse("2026-12-11 Call mom tomorrow", d("2026-12-11")).unwrap();
+        assert_eq!(parsed.created, Some(d("2026-12-11")));
+        assert_eq!(parsed.due, Some(d("2026-12-12")));
+    }
+
+    #[test]
+    fn the_ordinal_after_a_due_marker_is_a_date_mid_phrase() {
+        assert_eq!(
+            canon_fri("Submit taxes by the 15th with receipts").as_deref(),
+            Some("Submit taxes with receipts due:2026-12-15")
+        );
+        assert_eq!(
+            canon_fri("Finish report by the 3rd for Bob").as_deref(),
+            Some("Finish report for Bob due:2027-01-03")
+        );
+        assert_eq!(
+            canon_fri("Pay rent on the 1st of every month").as_deref(),
+            Some("Pay rent due:2027-01-01 rec:+1m")
+        );
+        assert_eq!(
+            canon_fri("Rent due the 1st of each month").as_deref(),
+            Some("Rent due:2027-01-01 rec:+1m")
+        );
+        // `on` is not a due marker: the ordinal still has to end the phrase.
+        assert_eq!(
+            canon_fri("Work on the second draft tomorrow").as_deref(),
+            Some("Work on the second draft due:2026-12-12")
+        );
+    }
+
+    #[test]
+    fn markers_consume_words_skipped_over_an_extracted_time() {
+        assert_eq!(
+            canon_fri("Stay late until 5pm tomorrow").as_deref(),
+            Some("Stay late due:2026-12-12T17:00")
+        );
+        assert_eq!(
+            canon_fri("Work until 5pm on friday").as_deref(),
+            Some("Work due:2026-12-11T17:00")
+        );
+        assert_eq!(
+            canon_fri("Work on 5pm friday").as_deref(),
+            Some("Work due:2026-12-11T17:00")
+        );
+    }
+
+    #[test]
+    fn ambiguous_words_before_a_clause_or_capitalised_are_dates() {
+        assert_eq!(
+            canon_fri("Lunch wed with Sam").as_deref(),
+            Some("Lunch with Sam due:2026-12-16")
+        );
+        assert_eq!(
+            canon_fri("Meeting mon at 9").as_deref(),
+            Some("Meeting at 9 due:2026-12-14")
+        );
+        assert_eq!(
+            canon_fri("Call mom sun at noon").as_deref(),
+            Some("Call mom at noon due:2026-12-13")
+        );
+        assert_eq!(
+            canon_fri("May 15 dentist appointment").as_deref(),
+            Some("dentist appointment due:2027-05-15")
+        );
+        assert_eq!(
+            canon_fri("Dentist Wed afternoon").as_deref(),
+            Some("Dentist afternoon due:2026-12-16")
+        );
+        // A run of weekdays: the first one wins.
+        assert_eq!(
+            canon_fri("gym mon wed fri").as_deref(),
+            Some("gym wed fri due:2026-12-14")
+        );
+        assert_eq!(canon_fri("Buy sun cream"), None);
+        assert_eq!(canon_fri("Fix the chair I sat on"), None);
+        assert_eq!(canon_fri("Order paint, 2 may not be enough"), None);
+        assert_eq!(canon_fri("Mon ami called"), None);
+        assert_eq!(canon_fri("May the force be with you"), None);
+    }
+
+    #[test]
+    fn feb_29_resolves_to_the_next_leap_day() {
+        // Past this leap year's Feb 29: skip to 2032, not 2028-02-29.
+        let parsed = try_parse("Renew feb 29", d("2028-03-05")).unwrap();
+        assert_eq!(parsed.due, Some(d("2032-02-29")));
+        let parsed = try_parse("Renew 29th of February", d("2028-03-05")).unwrap();
+        assert_eq!(parsed.due, Some(d("2032-02-29")));
+        // Non-leap year: the next Feb 29 is recognised.
+        let parsed = try_parse("Renew feb 29", d("2026-12-10")).unwrap();
+        assert_eq!(parsed.due, Some(d("2028-02-29")));
+        assert_eq!(parsed.body, "Renew");
+        // Still upcoming this leap year: keep it.
+        let parsed = try_parse("Renew feb 29", d("2028-01-05")).unwrap();
+        assert_eq!(parsed.due, Some(d("2028-02-29")));
+    }
+
+    #[test]
+    fn the_ordinal_after_a_due_marker_needs_a_clause_mid_phrase() {
+        assert_eq!(canon_fri("Plant bulbs before the first frost"), None);
+        assert_eq!(
+            canon_fri("Finish slides before the first meeting tomorrow").as_deref(),
+            Some("Finish slides before the first meeting due:2026-12-12")
+        );
+        assert_eq!(
+            canon_fri("due the first thing tomorrow").as_deref(),
+            Some("due the first thing due:2026-12-12")
+        );
+        assert_eq!(canon_fri("Read by the 2nd chapter"), None);
+        // A bare number after a due marker at the end of the phrase.
+        assert_eq!(
+            canon_fri("Pay by the 5").as_deref(),
+            Some("Pay due:2027-01-05")
+        );
+    }
+
+    #[test]
+    fn ambiguous_words_yield_to_determiners_verbs_and_other_dates() {
+        let cases = [
+            ("We sat with Bob tomorrow", "We sat with Bob due:2026-12-12"),
+            ("Buy Sun cream tomorrow", "Buy Sun cream due:2026-12-12"),
+            (
+                "Ask the Sat tutor tomorrow",
+                "Ask the Sat tutor due:2026-12-12",
+            ),
+            (
+                "Pick up kids at the Sun center at 3pm",
+                "Pick up kids at the Sun center due:2026-12-11T15:00",
+            ),
+            ("Call mom sun at noon", "Call mom at noon due:2026-12-13"),
+            (
+                "Brunch Sat at 10 with Sam",
+                "Brunch at 10 with Sam due:2026-12-12",
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(canon_fri(input).as_deref(), Some(want), "{input}");
+        }
+        for input in [
+            "Sat at the bar",
+            "Sat with the kids all day",
+            "Move pots into the sun for my plants",
+            "wed at the church",
+            "In May we travel",
+            "Call May for lunch",
+        ] {
+            assert_eq!(canon_fri(input), None, "{input}");
+        }
+    }
+
+    /// The full save pipeline `tuxedo add`, the inbox and the capture server
+    /// run, with today = Friday 2026-12-11.
+    fn add_line(input: &str) -> String {
+        crate::inbox::canonicalize_line(input, d("2026-12-11"))
+            .unwrap()
+            .raw
+    }
+
+    #[test]
+    fn detection_lets_through_every_phrase_the_parser_reads() {
+        let cases = [
+            ("Pay rent on the 15th", "2026-12-11 Pay rent due:2026-12-15"),
+            ("Wait until the 31st", "2026-12-11 Wait due:2026-12-31"),
+            (
+                "Hold mail until the 20th",
+                "2026-12-11 Hold mail due:2026-12-20",
+            ),
+            (
+                "2026-12-24 Christmas party",
+                "2026-12-11 Christmas party due:2026-12-24",
+            ),
+            (
+                "(A) 2026-12-24 Christmas party",
+                "(A) 2026-12-11 Christmas party due:2026-12-24",
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(add_line(input), want, "{input}");
+        }
+        // A leading date up to today is a creation date: no rewrite at all.
+        let today = d("2026-12-11");
+        for input in [
+            "2026-05-01 already dated +home",
+            "2026-12-11 Call mom",
+            "Work on the 2 drafts",
+        ] {
+            assert!(!looks_like_natural_language(input, today), "{input}");
+        }
+        assert_eq!(
+            add_line("2026-05-01 Buy +home milk"),
+            "2026-05-01 Buy +home milk"
+        );
+    }
+
+    #[test]
+    fn done_lines_keep_their_dates() {
+        let today = d("2026-12-11");
+        for input in [
+            "x 2026-12-01 2026-11-01 foo tomorrow",
+            "x 2026-12-01 foo tomorrow",
+            "x\t2026-12-01 2026-12-24 foo",
+        ] {
+            assert!(!looks_like_natural_language(input, today), "{input}");
+        }
+        assert_eq!(
+            add_line("x 2026-12-01 2026-11-01 foo tomorrow"),
+            "x 2026-12-01 2026-11-01 foo tomorrow"
+        );
+        // A word starting with x is not a done marker.
+        assert!(looks_like_natural_language("xray tomorrow", today));
+    }
+
+    #[test]
+    fn future_leading_date_beats_a_later_date_phrase() {
+        assert_eq!(
+            canon_fri("(A) 2026-12-24 party tomorrow").as_deref(),
+            Some("(A) party tomorrow due:2026-12-24")
+        );
+        assert_eq!(
+            add_line("2026-12-24 party on friday"),
+            "2026-12-11 party on friday due:2026-12-24"
+        );
+    }
+
+    #[test]
+    fn stacked_markers_are_bounded() {
+        let input = format!("{}tomorrow", "on ".repeat(50_000));
+        let parsed = try_parse(&input, d("2026-12-11")).unwrap();
+        assert_eq!(parsed.due, Some(d("2026-12-12")));
+        // Only the last three markers go with the date.
+        assert_eq!(parsed.body.split(' ').count(), 50_000 - 3);
+        let input = format!("Hold {}friday", "until ".repeat(20_000));
+        assert!(try_parse(&input, d("2026-12-11")).is_some());
+        let input = format!("{}tomorrow", "and ".repeat(50_000));
+        assert_eq!(try_parse(&input, d("2026-12-11")).unwrap().body, "");
+        // A short stack is still one date phrase.
+        assert_eq!(
+            canon_fri("Pay rent due on the 15th").as_deref(),
+            Some("Pay rent due:2026-12-15")
+        );
+    }
+
+    #[test]
+    fn leading_tags_keep_the_first_word_exception() {
+        for input in [
+            "@shop Sun cream",
+            "@home Sat at the bar",
+            "@work Mon ami called",
+        ] {
+            let parsed = try_parse(input, d("2026-12-11"));
+            assert_eq!(parsed.and_then(|p| p.due), None, "{input}");
+        }
+        assert_eq!(add_line("@shop Sun cream"), "2026-12-11 Sun cream @shop");
+        assert_eq!(
+            add_line("+proj Lunch wed with Sam"),
+            "2026-12-11 Lunch with Sam +proj due:2026-12-16"
+        );
+    }
+
+    #[test]
+    fn every_marker_of_a_stack_counts_as_due_marker() {
+        assert_eq!(
+            add_line("Submit taxes due on the 15th with receipts"),
+            "2026-12-11 Submit taxes with receipts due:2026-12-15"
+        );
+        assert_eq!(
+            add_line("Pay due on the 5"),
+            "2026-12-11 Pay due:2027-01-05"
+        );
+        assert_eq!(canon_fri("Work on the first draft"), None);
+        assert_eq!(canon_fri("Based on the 2nd edition"), None);
+    }
+
+    #[test]
+    fn iso_date_after_on_is_the_due_date() {
+        assert_eq!(
+            add_line("Party on 2027-01-05"),
+            "2026-12-11 Party due:2027-01-05"
+        );
+        assert_eq!(
+            add_line("Party by 2027-01-05"),
+            "2026-12-11 Party due:2027-01-05"
+        );
+        assert_eq!(add_line("Party 2027-01-05"), "2026-12-11 Party 2027-01-05");
     }
 }

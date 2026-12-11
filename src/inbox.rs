@@ -164,7 +164,7 @@ pub fn canonicalize_line(text: &str, today: NaiveDate) -> Result<todo::Task, tod
     if text.is_empty() {
         return Err(todo::ParseError::Empty);
     }
-    if nl::looks_like_natural_language(&text)
+    if nl::looks_like_natural_language(&text, today)
         && let Some(parsed) = nl::try_parse(&text, today)
     {
         text = nl::format_as_todo_txt(&parsed);

@@ -917,7 +917,16 @@ todo.txt — review or tweak it, then Enter again to save.
 
 Recognized vocabulary:
 
-- **Dates** — `today`, `tonight`, `tomorrow`, `yesterday`, weekdays (`monday` / `mon` …), months (`april 15`, `15th of april`, `the 15th of june`), `in 3 days`, `the first of the month`, `15th of next month`, ISO `2026-05-15`. A bare number needs the month: `the 15 of the month` is a date, `the 2 drafts` is not.
+- **Dates** — `today`, `tonight`, `tomorrow`, `yesterday`, weekdays (`monday` / `mon` …), months (`april 15`, `15th of april`, `the 15th of june`), `in 3 days`, `the first of the month`, `15th of next month`, optionally after `on`, `by`, `due`, `before`, `until` or `starting`. An ISO date like `2026-05-15` needs one of those words in front (`Party on 2027-01-05`) or must lead the line (see below); otherwise it stays text (`Party 2027-01-05`) unless the line holds another phrase tuxedo reads. A bare number needs the month (`the 15 of the month`), or must follow `by`, `due`, `before` or `until` at the end of the phrase (`Pay by the 5`, `Pay due on the 5`): `the 2 drafts` has no date.
+  - Only the first date in the line is used; a later one stays in the text (`gym mon wed fri` is due Monday).
+  - `mon`, `wed`, `sat`, `sun` and `may` are also ordinary words. They are dates after a date word (`on sat`, `by may 5`) or before another weekday (`gym mon wed`), and never right after `the`, `a`, `an` or a possessive like `my` (`Ask the Sat tutor`, `Move pots into the sun`). Otherwise they count only when the line has no other date (`Buy Sun cream tomorrow` is due tomorrow), and then only:
+    - at the end of the phrase (`Picnic sat`);
+    - before `at` and a time (`Call mom sun at noon`, `Meeting mon at 9`);
+    - before `with`, `at` or `for`, except as the task's first word or for `sat` and `sun` (`Lunch wed with Sam` is a date; `wed at the church` and `We sat with Bob` are not);
+    - when capitalised, except as the task's first word (`Dentist Wed`; `Mon ami called` has no date), though `May` before a day may lead (`May 15 dentist appointment`).
+  - The task's first word is the first one after a leading `(A)`, creation date and `+project` / `@context` tags (`@work Mon ami called` has no date).
+  - A bare `the 15th` or `the first` must end the phrase (`Pay rent on the 15th`). After `by`, `due`, `before` or `until`, alone or stacked with `on` (`due on`), it may also be followed by `with`, `at` or `for` (`Submit taxes due on the 15th with receipts`). Any other word after it keeps it text: `Work on the second draft` and `Plant bulbs before the first frost` have no date.
+  - A date at the very start (after an optional `(A)`), today or earlier, is the task's creation date (`2026-05-01 Buy milk tomorrow`); with nothing else to parse, the line is saved as typed. A future date there is the due date (`2026-12-24 Christmas party`), and since it comes first, a later date phrase stays in the text (`2026-12-24 party tomorrow` is due 2026-12-24).
 - **Times** — `at 3pm`, `at 9:30am`, `at 7 pm`, `at 15:30`, or a bare `3pm`. A time with no date means today. A bare 24-hour time needs `at` so numbers like scores stay in the body.
 - **Recurrence** — `daily`, `weekly`, `biweekly`, `monthly`, `yearly`, `annually`, `every monday`, `every 2 weeks`, `every other friday`, `every business day`.
 - **Threshold** — `show 3 days before due`, `2 weeks before due`.
@@ -926,7 +935,8 @@ Recognized vocabulary:
 
 Parsing is rule-based and runs locally — no network calls, no API key. If
 the buffer already contains a `due:`, `rec:`, or `t:` token, tuxedo assumes
-you've typed canonical form and saves it directly on the first Enter.
+you've typed canonical form and saves it directly on the first Enter. A done
+line (`x 2026-05-01 …`) is never rewritten, so its dates stay put.
 
 ## Phone capture
 

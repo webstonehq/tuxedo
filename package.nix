@@ -25,11 +25,6 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   __darwinAllowLocalNetworking = true;
 
-  checkFlags = [
-    # Failure
-    "--skip=insert_dialog_after_nl_parse"
-  ];
-
   meta = {
     description = "Fast, keyboard-driven terminal UI for todo.txt";
     homepage = "https://github.com/webstonehq/tuxedo";

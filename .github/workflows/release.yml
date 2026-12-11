@@ -15,8 +15,43 @@ permissions:
   contents: read
 
 jobs:
+  # Releases only ship a tree that passes the same checks as CI.
+  test:
+    name: fmt + clippy + test
+    runs-on: ubuntu-latest
+    steps:
+      # A manual dispatch must build the requested tag, not the dispatching branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || { echo "invalid release tag: $TAG" >&2; exit 1; }
+
+      - name: Install mise
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          install: true
+          cache: true
+
+      - name: Add rustfmt and clippy
+        run: rustup component add rustfmt clippy
+
+      - name: cargo fmt --check
+        run: mise run fmt_check
+
+      - name: cargo clippy
+        run: mise run clippy
+
+      - name: cargo test
+        run: mise run test
+
   build:
     name: Build ${{ matrix.target }}
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -42,6 +77,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install mise
         uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
@@ -70,8 +107,10 @@ jobs:
       - name: Package (unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
+        env:
+          VERSION: ${{ inputs.tag || github.ref_name }}
         run: |
-          version="${{ inputs.tag || github.ref_name }}"
+          version="$VERSION"
           stage="tuxedo-${version}-${{ matrix.target }}"
           mkdir -p "dist/${stage}"
           cp "target/${{ matrix.target }}/release/tuxedo" "dist/${stage}/"
@@ -82,8 +121,10 @@ jobs:
       - name: Package (windows)
         if: matrix.archive == 'zip'
         shell: pwsh
+        env:
+          VERSION: ${{ inputs.tag || github.ref_name }}
         run: |
-          $version = "${{ inputs.tag || github.ref_name }}"
+          $version = $env:VERSION
           $stage = "tuxedo-$version-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/tuxedo.exe" "dist/$stage/"
@@ -105,11 +146,16 @@ jobs:
     name: Publish release
     needs: build
     runs-on: ubuntu-latest
-    # The only job that writes to this repo: it creates the GitHub release.
+    # The only job that writes to this repo: it creates the GitHub release
+    # and the build-provenance attestations for its assets.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Download artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -117,11 +163,19 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Signed SLSA provenance: verify with `gh attestation verify <asset> --repo webstonehq/tuxedo`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: ${{ github.event.inputs.tag || github.ref_name }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

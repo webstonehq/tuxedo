@@ -1146,6 +1146,9 @@ as a secret — anyone who has the value and LAN reach can append to your
 inbox. Delete the key from `config.toml` to rotate it on the next `s`
 press.
 
+New config files are created readable only by you (`0600`), and later
+writes keep the file's permissions.
+
 `group_by` sets the list grouping (also chosen with `fg`): `auto` follows the
 sort, or `none`, `priority`, `due`, `status`.
 

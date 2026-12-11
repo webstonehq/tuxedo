@@ -281,9 +281,12 @@ impl Config {
 
     /// Read a config file from an explicit path. Missing or unreadable files
     /// fall back to defaults so callers don't need to distinguish first-run
-    /// from corrupt files. A legacy (non-TOML) file that [`migrate_legacy`]
-    /// can convert is rewritten as TOML in place, keeping a backup; if the
-    /// rewrite fails, the file stays as it was and loads all the same.
+    /// from corrupt files. A legacy file (see [`classify`]) that
+    /// [`migrate_legacy`] can convert is rewritten as TOML in place, keeping
+    /// a backup; if the rewrite fails, the file stays as it was and loads all
+    /// the same. A file that is neither TOML nor legacy (a TOML typo) is
+    /// left alone and loads as the legacy reader's best effort, there being
+    /// no earlier config to keep.
     pub fn load_from(path: &Path) -> Self {
         let Ok(s) = fs::read_to_string(path) else {
             return Self::default();
@@ -329,7 +332,8 @@ impl Config {
     }
 
     /// Resolve `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`.
-    /// Returns None only when neither XDG_CONFIG_HOME nor HOME is set.
+    /// Returns None when XDG_CONFIG_HOME isn't an absolute path and HOME is
+    /// unset, empty or relative.
     pub fn path() -> Option<PathBuf> {
         let base = crate::xdg::config_home()?;
         Some(Self::path_in(&base))
@@ -337,10 +341,27 @@ impl Config {
 
     /// Load config from an explicit path, returning an error on read or parse
     /// failure instead of silently defaulting. Used by the hot-reload watcher
-    /// so a corrupt file at runtime doesn't reset prefs to defaults.
+    /// so a corrupt file at runtime doesn't reset prefs to defaults. TOML and
+    /// legacy files load as at startup ([`classify`] decides for both); a
+    /// file that is neither, such as a TOML file with a typo mid-edit, is an
+    /// error rather than read by the legacy reader, which would misread its
+    /// comments and `[dir]` tables. Nothing is rewritten.
     pub fn load_strict(path: &Path) -> Result<Self, String> {
         let s = fs::read_to_string(path).map_err(|e| format!("cannot read config: {e}"))?;
-        Ok(parse(&s))
+        match classify(&s) {
+            Reading::Toml(c) | Reading::Legacy(c, _) => Ok(c),
+            Reading::Invalid { error, .. } => {
+                // Byte-wise, so a span off a char boundary can't panic.
+                let line = error.span().map_or(1, |r| {
+                    let before = &s.as_bytes()[..r.start.min(s.len())];
+                    before.iter().filter(|&&b| b == b'\n').count() + 1
+                });
+                Err(format!(
+                    "config is not valid TOML (line {line}: {})",
+                    error.message()
+                ))
+            }
+        }
     }
 
     /// Construct the config path under an explicit XDG-style base directory.
@@ -350,32 +371,168 @@ impl Config {
     }
 }
 
-/// Standard TOML first; a file that isn't valid TOML (bare-word values from
-/// older versions, duplicate keys) falls back to [`parse_legacy`], so
-/// existing configs keep loading.
-fn parse(s: &str) -> Config {
-    read(s).0
+/// `s` parsed as startup loads it, plus its TOML rewrite when `s` is a
+/// legacy file that [`migrate_legacy`] can convert. A converted file is read
+/// as TOML, so its `[dir."<path>"]` tables, which the legacy reader skips,
+/// apply too.
+fn read(s: &str) -> (Config, Option<String>) {
+    match classify(s) {
+        Reading::Toml(c) => (c, None),
+        Reading::Legacy(c, toml) => (c, toml),
+        Reading::Invalid { legacy, .. } => (legacy, None),
+    }
 }
 
-/// `s` parsed, plus its TOML rewrite when `s` is a legacy file that
-/// [`migrate_legacy`] can convert. A converted file is read as TOML, so its
-/// `[dir."<path>"]` tables, which the legacy reader skips, apply too.
-fn read(s: &str) -> (Config, Option<String>) {
-    if let Some(c) = parse_toml(s) {
-        return (c, None);
-    }
+/// What the text of a config file is; see [`classify`].
+enum Reading {
+    /// Valid TOML.
+    Toml(Config),
+    /// A legacy file, with its TOML rewrite when [`migrate_legacy`] can
+    /// convert it.
+    Legacy(Config, Option<String>),
+    /// Neither: TOML with a syntax error. `legacy` is the legacy reader's
+    /// best effort, which only startup uses.
+    Invalid {
+        error: toml_edit::TomlError,
+        legacy: Config,
+    },
+}
+
+/// The one rule startup ([`Config::load_from`]) and hot reload
+/// ([`Config::load_strict`]) share. Valid TOML is TOML. Text that isn't is a
+/// legacy file, one written for the line reader of older versions, unless
+/// it uses TOML-only syntax that reader can't read:
+///
+/// - a TOML string, array or inline table left unterminated (`"Nord`,
+///   `[`, `"""`): a value that opens a quote never closed on its line is
+///   never a legacy value, so a half-typed quote is a typo rather than a
+///   theme named `"Nord`. A legacy list whose first item is quoted
+///   (`statuses = "to do", doing`) closes its quote and stays legacy;
+/// - when [`migrate_legacy`] can't convert the file (a repeated key, say),
+///   any line TOML reads differently than the line reader: a header other
+///   than `[hook]`, `[filter]` or `[link]` (the line reader skips a
+///   `[dir."…"]` table), a trailing comment, an escape, an array. Lines
+///   TOML can't read on their own (bare words) are the legacy part.
+///
+/// A converted file needs no such check: its TOML rewrite provably reads
+/// as the line reader does.
+fn classify(s: &str) -> Reading {
+    let error = match Document::parse(s) {
+        Ok(doc) => return Reading::Toml(from_table(doc.as_table())),
+        Err(e) => e,
+    };
     let legacy = parse_legacy(s);
-    match migrate_legacy(s, &legacy) {
-        Some((toml, c)) => (c, Some(toml)),
-        None => (legacy, None),
+    if !s.lines().any(unterminated_toml_value) {
+        if let Some((toml, c)) = migrate_legacy(s, &legacy) {
+            return Reading::Legacy(c, Some(toml));
+        }
+        if lines_read_alike(s) {
+            return Reading::Legacy(legacy, None);
+        }
     }
+    Reading::Invalid { error, legacy }
+}
+
+/// Whether `line` is `key = value` with a value that opens a TOML string,
+/// array or inline table without closing it, and so isn't TOML either. The
+/// line reader only ever took `"…"` (and `[…]` lists) whole.
+fn unterminated_toml_value(line: &str) -> bool {
+    let t = line.trim();
+    if t.starts_with(['#', '[']) {
+        return false;
+    }
+    let Some((_, v)) = t.split_once('=') else {
+        return false;
+    };
+    let v = v.trim();
+    let open = match v.as_bytes().first() {
+        Some(&q @ (b'"' | b'\'')) => {
+            let triple = [q; 3];
+            if v.as_bytes().starts_with(&triple) {
+                !v.as_bytes()[3..].windows(3).any(|w| w == triple)
+            } else {
+                // Closed only where the legacy list shape continues
+                // (`"to do", doing`): anything else after the first closing
+                // quote is a typo, not a legacy value.
+                match closing_quote(&v[1..], q) {
+                    Some(i) => !v[1 + i + 1..].trim_start().starts_with(','),
+                    None => true,
+                }
+            }
+        }
+        Some(b'[') => !v.ends_with(']'),
+        Some(b'{') => !v.ends_with('}'),
+        _ => false,
+    };
+    open && format!("k = {v}").parse::<DocumentMut>().is_err()
+}
+
+/// The byte offset in `s` of the quote `q` that closes a one-line TOML
+/// string opened just before `s`: basic (`"`) strings skip `\`-escapes,
+/// literal (`'`) strings have none.
+fn closing_quote(s: &str, q: u8) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' if q == b'"' => i += 2,
+            c if c == q => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// For a header line `t` (trimmed, starting with `[`), the legacy section
+/// it opens: `Some(Some(name))` for `[hook]`, `[filter]` or `[link]`,
+/// `Some(None)` for any other table the line reader can't place. `None`
+/// when `t` isn't a header.
+fn legacy_header(t: &str) -> Option<Option<&'static str>> {
+    let name = t.strip_prefix('[')?.trim_end_matches(']').trim();
+    Some(["hook", "filter", "link"].into_iter().find(|s| *s == name))
+}
+
+/// Whether the line reader reads every line of `s` as TOML does wherever
+/// TOML can read that line on its own (under its `[hook]`, `[filter]` or
+/// `[link]` header). Any other header fails: the line reader skips its
+/// table.
+fn lines_read_alike(s: &str) -> bool {
+    let mut section = None;
+    for line in s.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(header) = legacy_header(t) {
+            let Some(known) = header else {
+                return false;
+            };
+            section = Some(known);
+            continue;
+        }
+        if !t.contains('=') {
+            continue;
+        }
+        let one = match section {
+            Some(section) => Cow::Owned(format!("[{section}]\n{t}")),
+            None => Cow::Borrowed(t),
+        };
+        if parse_toml(&one).is_some_and(|c| c != parse_legacy(&one)) {
+            return false;
+        }
+    }
+    true
 }
 
 /// `s` read as TOML, or `None` when it isn't valid TOML.
 fn parse_toml(s: &str) -> Option<Config> {
-    let doc = Document::parse(s).ok()?;
+    Some(from_table(Document::parse(s).ok()?.as_table()))
+}
+
+/// The config a parsed TOML document holds.
+fn from_table(root: &Table) -> Config {
     let mut c = Config::default();
-    for (k, item) in doc.as_table().iter() {
+    for (k, item) in root.iter() {
         if k == "dir" {
             parse_dirs(&mut c, item);
         } else if let Some(section) = item.as_table_like() {
@@ -390,7 +547,7 @@ fn parse_toml(s: &str) -> Option<Config> {
             apply(&mut c, k, &v);
         }
     }
-    Some(c)
+    c
 }
 
 /// The `[dir."<path>"]` tables under `dir`. Of their contents only `link.*`
@@ -477,9 +634,8 @@ fn parse_legacy(s: &str) -> Config {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(header) = line.strip_prefix('[') {
-            let name = header.trim_end_matches(']').trim();
-            section = ["hook", "filter", "link"].into_iter().find(|s| *s == name);
+        if let Some(header) = legacy_header(line) {
+            section = header;
             skip = section.is_none();
             continue;
         }
@@ -507,10 +663,22 @@ fn parse_legacy(s: &str) -> Config {
 /// how it reads; `None` unless that is exactly `legacy`, apart from the
 /// `[dir."<path>"]` tables the legacy reader skips. A duplicate key, or a
 /// TOML array the legacy reader misread, therefore blocks the rewrite.
+/// Lines under those other tables are copied verbatim, and the rewrite
+/// must read them as TOML reads them in `s` alone.
 fn migrate_legacy(s: &str, legacy: &Config) -> Option<(String, Config)> {
     let mut out = String::with_capacity(s.len() + s.len() / 8);
+    let mut tables = String::new();
+    let mut skip = false;
     for line in s.split_inclusive('\n') {
         let content = line.trim_end_matches(['\n', '\r']);
+        if let Some(header) = legacy_header(content.trim()) {
+            skip = header.is_none();
+        }
+        if skip {
+            out.push_str(line);
+            tables.push_str(line);
+            continue;
+        }
         match migrate_line(content) {
             Some(l) => out.push_str(&l),
             None => out.push_str(content),
@@ -518,6 +686,9 @@ fn migrate_legacy(s: &str, legacy: &Config) -> Option<(String, Config)> {
         out.push_str(&line[content.len()..]);
     }
     let mut c = parse_toml(&out)?;
+    if c.dirs != parse_toml(&tables)?.dirs {
+        return None;
+    }
     let dirs = std::mem::take(&mut c.dirs);
     if c != *legacy {
         return None;
@@ -547,7 +718,13 @@ fn migrate_line(line: &str) -> Option<String> {
         Ok(parsed) if parsed.is_array() || toml_text(&parsed).as_deref() == Some(&*text) => {
             v.to_string()
         }
-        _ => quote(&text),
+        Ok(_) => quote(&text),
+        // Already TOML, only with a trailing comment (`show_done = true #
+        // shown`): kept as written, never quoted into a string. The legacy
+        // reader takes the comment as part of the value, so the two read it
+        // differently and `migrate_legacy` refuses the rewrite.
+        Err(_) if format!("k = {v}").parse::<DocumentMut>().is_ok() => return None,
+        Err(_) => quote(&text),
     };
     let indent = &line[..line.len() - line.trim_start().len()];
     let out = format!("{indent}{key} = {value}");
@@ -572,9 +749,11 @@ fn write_with_backup(path: &Path, old: &str, body: &str) -> io::Result<()> {
 
 /// Write `old` to the first free one of `<name>.bak`, `<name>.bak.1`,
 /// `<name>.bak.2`, … beside `path` and return its path. Existing backups
-/// are never overwritten.
+/// are never overwritten. The backup gets `path`'s permissions (owner-only
+/// when they can't be read), since it holds the same secrets.
 fn create_backup(path: &Path, old: &str) -> io::Result<PathBuf> {
     let name = path.file_name().unwrap_or_default();
+    let perms = fs::metadata(path).ok().map(|m| m.permissions());
     for n in 0..1000 {
         let mut bak = name.to_os_string();
         bak.push(if n == 0 {
@@ -583,14 +762,14 @@ fn create_backup(path: &Path, old: &str) -> io::Result<PathBuf> {
             format!(".bak.{n}")
         });
         let bak = path.with_file_name(bak);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&bak)
-        {
+        match create_private(&bak) {
             Ok(mut f) => {
                 return f
                     .write_all(old.as_bytes())
+                    .and_then(|()| match &perms {
+                        Some(p) => fs::set_permissions(&bak, p.clone()),
+                        None => Ok(()),
+                    })
                     .map(|()| bak.clone())
                     .inspect_err(|_| {
                         let _ = fs::remove_file(&bak);
@@ -606,15 +785,43 @@ fn create_backup(path: &Path, old: &str) -> io::Result<PathBuf> {
     ))
 }
 
+/// Create `path`, which must not exist yet, for writing; owner-only on unix,
+/// since a config can hold `share_token`.
+fn create_private(path: &Path) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(path)
+}
+
 /// Write `body` to `path`. Writes directly through a symlink when the path
 /// is one (preserving the link), otherwise uses atomic tmp-then-rename so
-/// concurrent writers don't clobber each other.
+/// concurrent writers don't clobber each other. The replacement keeps the
+/// existing file's permissions, so a `chmod 600` config stays private, and
+/// a read-only one is refused like a direct write would be. A new file is
+/// owner-only on unix.
 fn write_file(path: &Path, body: &str) -> io::Result<()> {
     if path.is_symlink() {
-        return fs::write(path, body);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        return opts.open(path)?.write_all(body.as_bytes());
     }
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let perms = match fs::metadata(path) {
+        Ok(m) => Some(m.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if perms.as_ref().is_some_and(fs::Permissions::readonly) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is read-only", path.display()),
+        ));
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -628,8 +835,16 @@ fn write_file(path: &Path, body: &str) -> io::Result<()> {
         .parent()
         .map(|p| p.join(&tmp_name))
         .unwrap_or_else(|| PathBuf::from(&tmp_name));
-    fs::write(&tmp, body)?;
-    fs::rename(&tmp, path)
+    create_private(&tmp)
+        .and_then(|mut f| f.write_all(body.as_bytes()))
+        .and_then(|()| match perms {
+            Some(p) => fs::set_permissions(&tmp, p),
+            None => Ok(()),
+        })
+        .and_then(|()| fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
 }
 
 /// The text of a TOML value as the legacy reader saw it, so both readers
@@ -762,8 +977,12 @@ fn serialize(c: &Config) -> String {
 /// Store every field of `c` but `dirs` in `doc`: set keys are written (an
 /// unchanged value keeps its exact spelling), unset ones removed, and keys
 /// tuxedo doesn't know, like the user-written `dir` tables, left alone. New
-/// keys are appended in a fixed order.
+/// keys are appended in a fixed order. A key is only removed when `doc`
+/// held it as a setting: one whose value doesn't read as valid
+/// (`color_mode = "truecolour"`, a `link.*` without `{}`) is the user's to
+/// fix, not to lose because `c` reads it as unset too.
 fn write_into(c: &Config, doc: &mut DocumentMut) {
+    let disk = from_table(doc.as_table());
     let root = doc.as_table_mut();
     let before_mutation = c.hooks.before_mutation.as_ref();
     set_in(
@@ -771,6 +990,7 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         "hook",
         "before_mutation",
         before_mutation.map(|p| string(&p.to_string_lossy())),
+        disk.hooks.before_mutation.is_some(),
     );
     let after_mutation = c.hooks.after_mutation.as_ref();
     set_in(
@@ -778,101 +998,180 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         "hook",
         "after_mutation",
         after_mutation.map(|p| string(&p.to_string_lossy())),
+        disk.hooks.after_mutation.is_some(),
     );
-    set(root, "theme", c.theme.as_deref().map(string));
-    set(root, "density", c.density.map(|v| string(&v.to_string())));
-    set(root, "sort", c.sort.map(|v| string(&v.to_string())));
-    set(root, "group_by", c.group_by.map(|v| string(&v.to_string())));
-    for (key, v) in [
-        ("show_left", c.show_left),
-        ("show_right", c.show_right),
-        ("show_line_num", c.show_line_num),
-        ("show_task_count", c.show_task_count),
-        ("show_status_bar", c.show_status_bar),
-        ("show_done", c.show_done),
-        ("show_future", c.show_future),
-        ("show_blocked", c.show_blocked),
-        ("relative_dates", c.relative_dates),
-        ("track_updated", c.track_updated),
+    put(
+        root,
+        "theme",
+        c.theme.as_deref().map(string),
+        disk.theme.is_some(),
+    );
+    put(
+        root,
+        "density",
+        c.density.map(|v| string(&v.to_string())),
+        disk.density.is_some(),
+    );
+    put(
+        root,
+        "sort",
+        c.sort.map(|v| string(&v.to_string())),
+        disk.sort.is_some(),
+    );
+    put(
+        root,
+        "group_by",
+        c.group_by.map(|v| string(&v.to_string())),
+        disk.group_by.is_some(),
+    );
+    for (key, v, on_disk) in [
+        ("show_left", c.show_left, disk.show_left),
+        ("show_right", c.show_right, disk.show_right),
+        ("show_line_num", c.show_line_num, disk.show_line_num),
+        ("show_task_count", c.show_task_count, disk.show_task_count),
+        ("show_status_bar", c.show_status_bar, disk.show_status_bar),
+        ("show_done", c.show_done, disk.show_done),
+        ("show_future", c.show_future, disk.show_future),
+        ("show_blocked", c.show_blocked, disk.show_blocked),
+        ("relative_dates", c.relative_dates, disk.relative_dates),
+        ("track_updated", c.track_updated, disk.track_updated),
         (
             "complete_parent_with_subtasks",
             c.complete_parent_with_subtasks,
+            disk.complete_parent_with_subtasks,
         ),
     ] {
-        set(root, key, v.map(Value::from));
+        put(root, key, v.map(Value::from), on_disk.is_some());
     }
-    set(root, "share_token", c.share_token.as_deref().map(string));
-    set(
+    put(
+        root,
+        "share_token",
+        c.share_token.as_deref().map(string),
+        disk.share_token.is_some(),
+    );
+    put(
         root,
         "share_port",
         c.share_port.map(|v| Value::from(i64::from(v))),
+        disk.share_port.is_some(),
     );
-    sync_section(root, "filter", &c.filters);
-    sync_section(root, "link", &c.link_templates);
-    set(root, "notes_dir", c.notes_dir.as_deref().map(string));
-    set(root, "vdir", c.vdir.as_deref().map(string));
+    sync_section(root, "filter", &c.filters, &disk.filters);
+    sync_section(root, "link", &c.link_templates, &disk.link_templates);
+    put(
+        root,
+        "notes_dir",
+        c.notes_dir.as_deref().map(string),
+        disk.notes_dir.is_some(),
+    );
+    put(
+        root,
+        "vdir",
+        c.vdir.as_deref().map(string),
+        disk.vdir.is_some(),
+    );
     let hidden = (!c.hidden_keys.is_empty()).then(|| string(&c.hidden_keys.join(", ")));
-    set(root, "hide_keys", hidden);
+    put(root, "hide_keys", hidden, !disk.hidden_keys.is_empty());
     let priorities = (!c.priorities.is_empty()).then(|| {
         let joined: Vec<String> = c.priorities.iter().map(char::to_string).collect();
         string(&joined.join(", "))
     });
-    set(root, "priorities", priorities);
+    put(root, "priorities", priorities, !disk.priorities.is_empty());
     let statuses = (!c.statuses.is_empty()).then(|| string(&c.statuses.join(", ")));
-    set(root, "statuses", statuses);
-    set(
+    put(root, "statuses", statuses, !disk.statuses.is_empty());
+    put(
         root,
         "default_status",
         c.default_status.as_deref().map(string),
+        disk.default_status.is_some(),
     );
-    set(root, "done_status", c.done_status.as_deref().map(string));
-    set(
+    put(
+        root,
+        "done_status",
+        c.done_status.as_deref().map(string),
+        disk.done_status.is_some(),
+    );
+    put(
         root,
         "week_start",
         c.week_start.map(|v| string(&v.to_string())),
+        disk.week_start.is_some(),
     );
-    set(
+    put(
         root,
         "recurrence_builder",
         c.recurrence_builder.map(Value::from),
+        disk.recurrence_builder.is_some(),
     );
-    set(
+    put(
         root,
         "search_parent_dirs",
         c.search_parent_dirs.map(Value::from),
+        disk.search_parent_dirs.is_some(),
     );
-    set(root, "mouse", c.mouse.map(Value::from));
-    set(
+    put(
+        root,
+        "mouse",
+        c.mouse.map(Value::from),
+        disk.mouse.is_some(),
+    );
+    put(
         root,
         "color_mode",
         c.color_mode.map(|v| string(&v.to_string())),
+        disk.color_mode.is_some(),
     );
-    set(root, "date_format", c.date_format.as_deref().map(string));
-    set(
+    put(
+        root,
+        "date_format",
+        c.date_format.as_deref().map(string),
+        disk.date_format.is_some(),
+    );
+    put(
         root,
         "search_mode",
         c.search_mode.map(|v| string(&v.to_string())),
+        disk.search_mode.is_some(),
     );
-    set(
+    put(
         root,
         "filter_order",
         c.filter_order.map(|v| string(&v.to_string())),
+        disk.filter_order.is_some(),
     );
     let sections = (!c.filter_sections.is_empty()).then(|| {
         let joined: Vec<String> = c.filter_sections.iter().map(ToString::to_string).collect();
         string(&joined.join(", "))
     });
-    set(root, "filter_sections", sections);
-    set(
+    put(
+        root,
+        "filter_sections",
+        sections,
+        !disk.filter_sections.is_empty(),
+    );
+    put(
         root,
         "status_markers",
         c.status_markers.map(|v| string(v.as_str())),
+        disk.status_markers.is_some(),
     );
     let autocomplete = c.include_in_autocomplete.as_ref().map(|a| match a {
         ArchiveAutocomplete::All => Value::from(true),
         ArchiveAutocomplete::Tags(tags) => string(&tags.join(", ")),
     });
-    set(root, "include_in_autocomplete", autocomplete);
+    put(
+        root,
+        "include_in_autocomplete",
+        autocomplete,
+        disk.include_in_autocomplete.is_some(),
+    );
+}
+
+/// [`set`] `key`, except that unsetting a key whose on-disk value wasn't
+/// read as a setting (`on_disk` false) leaves the line as written.
+fn put(table: &mut dyn TableLike, key: &str, new: Option<Value>, on_disk: bool) {
+    if new.is_some() || on_disk {
+        set(table, key, new);
+    }
 }
 
 /// Set `key` to `new`, or remove it when `None`. A value that already reads
@@ -895,7 +1194,7 @@ fn set(table: &mut dyn TableLike, key: &str, new: Option<Value>) {
 }
 
 /// Remove `key`, handing the comments above it to the value that follows
-/// in the same table so removing e.g. `hide_keys = ""` keeps its comment.
+/// in the same table so removing e.g. `hide_keys = "uid"` keeps its comment.
 fn remove(table: &mut dyn TableLike, key: &str) {
     let Some(prefix) = table
         .get_key_value(key)
@@ -922,23 +1221,35 @@ fn remove(table: &mut dyn TableLike, key: &str) {
     }
 }
 
-/// [`set`] `name.key`, creating the `name` section when needed and
+/// [`put`] `name.key`, creating the `name` section when needed and
 /// dropping it once empty.
-fn set_in(root: &mut Table, name: &str, key: &str, new: Option<Value>) {
-    if new.is_some() || root.get(name).is_some_and(Item::is_table_like) {
-        set(section(root, name), key, new);
+fn set_in(root: &mut Table, name: &str, key: &str, new: Option<Value>, on_disk: bool) {
+    if new.is_some() || (on_disk && root.get(name).is_some_and(Item::is_table_like)) {
+        put(section(root, name), key, new, on_disk);
         drop_if_empty(root, name);
     }
 }
 
-/// Make section `name` hold exactly `pairs`: entries already on disk keep
-/// their place and formatting, missing ones are removed, new ones appended.
-fn sync_section(root: &mut Table, name: &str, pairs: &[(String, String)]) {
+/// Make section `name` hold exactly `pairs`, where `on_disk` is what the
+/// file's section read as: entries already on disk keep their place and
+/// formatting, ones read from disk but gone from `pairs` are removed, new
+/// ones appended. An entry that didn't read as valid (a `link.*` without
+/// `{}`) isn't in `on_disk` and stays for the user to fix.
+fn sync_section(
+    root: &mut Table,
+    name: &str,
+    pairs: &[(String, String)],
+    on_disk: &[(String, String)],
+) {
     if let Some(table) = root.get_mut(name).and_then(Item::as_table_like_mut) {
         let stale: Vec<String> = table
             .iter()
-            .filter(|(k, _)| !pairs.iter().any(|(n, _)| n == k))
-            .map(|(k, _)| k.to_string())
+            .map(|(k, _)| k)
+            .filter(|k| {
+                let k = k.trim();
+                !pairs.iter().any(|(n, _)| n == k) && on_disk.iter().any(|(n, _)| n == k)
+            })
+            .map(str::to_string)
             .collect();
         for k in &stale {
             table.remove(k);
@@ -1118,6 +1429,11 @@ fn parse_bool(s: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How startup reads `s`: TOML, else the legacy reader.
+    fn parse(s: &str) -> Config {
+        read(s).0
+    }
 
     #[test]
     fn saving_into_example_config_keeps_every_comment() {
@@ -1711,6 +2027,271 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir.join("config.toml")
+    }
+
+    #[test]
+    fn load_strict_rejects_invalid_toml_instead_of_reading_it_as_legacy() {
+        let path = temp_config("strict");
+        // A TOML config with a typo mid-edit: the legacy reader would take
+        // the theme as `"Nord" # dark` and drop the `[dir]` link.
+        let typo = "theme = \"Nord\" # dark\nshow_done = maybe\n\n[dir.\"/p\"]\nlink.jira = \"https://j/{}\"\n";
+        fs::write(&path, typo).expect("write");
+        let err = Config::load_strict(&path).expect_err("invalid TOML");
+        assert!(err.contains("not valid TOML"), "{err}");
+        assert!(err.contains("line 2"), "{err}");
+        assert!(!err.contains('\n'), "flash-friendly single line: {err}");
+        // Nothing was rewritten.
+        assert_eq!(fs::read_to_string(&path).expect("read"), typo);
+
+        fs::write(&path, "theme = \"Nord\" # dark\n").expect("write");
+        let c = Config::load_strict(&path).expect("valid TOML");
+        assert_eq!(c.theme.as_deref(), Some("Nord"));
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn load_strict_reads_legacy_files_startup_leaves_unconverted() {
+        let path = temp_config("strict-legacy");
+        for (legacy, theme) in [
+            // `migrate_legacy` refuses the repeated key; the line reader
+            // keeps the last.
+            (
+                "theme = Dawn\ntheme = Muted Slate\nshow_done = true\n",
+                "Muted Slate",
+            ),
+            // Top-level keys go before the header: under `[hook]` the line
+            // reader scopes them to the hook table.
+            (
+                "theme = \"Dawn\"\ntheme = Nord\n[hook]\nafter_mutation = \"/opt/h\"\n",
+                "Nord",
+            ),
+            // Convertible, as when a read-only file couldn't be rewritten.
+            ("theme = Muted Slate\n", "Muted Slate"),
+        ] {
+            fs::write(&path, legacy).expect("write");
+            let c = Config::load_strict(&path).expect("legacy reloads");
+            assert_eq!(c.theme.as_deref(), Some(theme), "{legacy}");
+            // Reload never rewrites; startup reads it the same.
+            assert_eq!(fs::read_to_string(&path).expect("read"), legacy);
+            assert_eq!(Config::load_from(&path), c, "{legacy}");
+        }
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn toml_typos_are_errors_on_reload_and_left_alone_at_startup() {
+        let path = temp_config("strict-typo");
+        for typo in [
+            // A half-typed string is never a legacy value.
+            "theme = \"Nord\nshow_done = true\n",
+            "statuses = [\n  \"todo\",\n  \"done\",\n]\ntheme = Nord\n",
+            // The line reader would drop the `[dir]` table.
+            "theme = Dawn\ntheme = Nord\n\n[dir.\"/p\"]\nlink.jira = \"https://j/{}\"\n",
+        ] {
+            fs::write(&path, typo).expect("write");
+            let err = Config::load_strict(&path).expect_err(typo);
+            assert!(err.contains("not valid TOML"), "{err}");
+            Config::load_from(&path);
+            assert_eq!(fs::read_to_string(&path).expect("read"), typo);
+            assert!(!path.with_file_name("config.toml.bak").exists());
+        }
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn legacy_lists_opening_with_a_quoted_item_migrate() {
+        let path = temp_config("quoted-list");
+        for (legacy, migrated) in [
+            (
+                "statuses = \"to do\", doing, done\ntheme = Nord\n",
+                "statuses = \"\\\"to do\\\", doing, done\"\ntheme = \"Nord\"\n",
+            ),
+            (
+                "hide_keys = \"uid\", rec\ntheme = Nord\n",
+                "hide_keys = \"\\\"uid\\\", rec\"\ntheme = \"Nord\"\n",
+            ),
+        ] {
+            let bak = path.with_file_name("config.toml.bak");
+            let _ = fs::remove_file(&bak);
+            fs::write(&path, legacy).expect("write");
+            let c = Config::load_from(&path);
+            assert_eq!(fs::read_to_string(&path).expect("read"), migrated);
+            assert_eq!(fs::read_to_string(&bak).expect("backup"), legacy);
+            assert_eq!(Config::load_strict(&path), Ok(c.clone()));
+            // Reload and in-app saves work on the unconverted file too.
+            fs::write(&path, legacy).expect("rewrite");
+            assert_eq!(Config::load_strict(&path), Ok(c.clone()));
+            c.save_to(&path).expect("save");
+            assert_eq!(Config::load_from(&path), c);
+        }
+        let c = parse("statuses = \"to do\", doing, done\n");
+        assert_eq!(c.statuses, ["to_do", "doing", "done"]);
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn unclosed_quotes_stay_typos() {
+        assert!(unterminated_toml_value("theme = \"Nord"));
+        assert!(unterminated_toml_value("theme = \"\"\""));
+        assert!(unterminated_toml_value("theme = \"\"\"Nord\""));
+        assert!(unterminated_toml_value("theme = '"));
+        assert!(!unterminated_toml_value("statuses = \"to do\", doing"));
+        assert!(!unterminated_toml_value("hide_keys = 'uid', rec"));
+        assert!(!unterminated_toml_value("theme = \"\"\"a\"\"\" b"));
+        let path = temp_config("triple-typo");
+        for typo in [
+            "theme = \"\"\"\nshow_done = true\n",
+            "theme = \"Nord\ntheme = Dawn\n",
+        ] {
+            fs::write(&path, typo).expect("write");
+            assert!(Config::load_strict(&path).is_err(), "{typo}");
+            Config::load_from(&path);
+            assert_eq!(fs::read_to_string(&path).expect("read"), typo);
+            assert!(!path.with_file_name("config.toml.bak").exists());
+        }
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn quoted_values_with_trailing_text_are_typos() {
+        let path = temp_config("closed-typo");
+        for typo in [
+            "theme = \"Nord\" extra",
+            "theme = \"Nord\"\"",
+            "date_format = \"%Y\"-%m",
+            "notes_dir = \"C:\\Users\\me\" x",
+            "[hook]\nafter_mutation = \"/opt/h\" x",
+            "[dir.\"/p\"]\nlink.jira = \"https://j/{}\" x",
+            "filter.x = \"a \\\" b",
+            "theme = \"Nord   # the \"dark\" one",
+            "x = 'it's",
+        ] {
+            let body = format!("show_done = true\n{typo}\n");
+            fs::write(&path, &body).expect("write");
+            assert!(Config::load_strict(&path).is_err(), "{typo}");
+            Config::load_from(&path);
+            assert_eq!(fs::read_to_string(&path).expect("read"), body);
+            assert!(!path.with_file_name("config.toml.bak").exists(), "{typo}");
+        }
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn migration_copies_dir_tables_verbatim() {
+        let path = temp_config("migrate-dir");
+        let dir = "[dir.\"/p\"]\nlink.jira = 'https://j/{}'\nlink.gh = \"https://g/\\u00e9{}\"\n";
+        let legacy = format!("theme = Nord x\n\n{dir}");
+        fs::write(&path, &legacy).expect("write");
+        let c = Config::load_from(&path);
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            format!("theme = \"Nord x\"\n\n{dir}")
+        );
+        assert_eq!(c.theme.as_deref(), Some("Nord x"));
+        assert_eq!(c.dirs, parse_toml(dir).expect("dir table").dirs);
+        assert_eq!(c.dirs[0].link_templates.len(), 2);
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn migration_keeps_toml_lines_with_trailing_comments() {
+        assert_eq!(migrate_line("show_done = true # show finished"), None);
+        assert_eq!(migrate_line("  share_port = 18080 # phone"), None);
+        assert_eq!(migrate_line("theme = \"Nord\" # dark"), None);
+        // Bare words are still quoted.
+        assert_eq!(
+            migrate_line("theme = Muted Slate").as_deref(),
+            Some("theme = \"Muted Slate\"")
+        );
+        // The legacy reader takes the comment as part of the value, so the
+        // two readers disagree and the file is left as written.
+        let path = temp_config("migrate-comment");
+        let legacy = "show_done = true # show finished\ntheme = Nord\n";
+        fs::write(&path, legacy).expect("write");
+        Config::load_from(&path);
+        assert_eq!(fs::read_to_string(&path).expect("read"), legacy);
+        assert!(!path.with_file_name("config.toml.bak").exists());
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn prefs_save_keeps_values_that_did_not_parse() {
+        let path = temp_config("keep-invalid");
+        let original = "\
+color_mode = \"truecolour\"
+include_in_autocomplete = \"garden\"
+link.docs = \"https://docs.example.com\"
+link.gh = \"https://g/{}\"
+";
+        fs::write(&path, original).expect("write");
+        let loaded = Config::load_from(&path);
+        assert_eq!(loaded.color_mode, None);
+        assert_eq!(loaded.include_in_autocomplete, None);
+        crate::app::Prefs::from_config(loaded)
+            .save_to(&path)
+            .expect("save prefs");
+        let body = fs::read_to_string(&path).expect("read back");
+        for line in original.lines() {
+            assert!(body.lines().any(|l| l == line), "lost {line:?}:\n{body}");
+        }
+
+        // Values the caller actually changes are still written or removed.
+        let mut c = Config::load_from(&path);
+        c.color_mode = Some(ColorMode::Ansi256);
+        c.link_templates.clear();
+        c.save_to(&path).expect("save");
+        let body = fs::read_to_string(&path).expect("read back");
+        assert!(body.contains("color_mode = \"256\"\n"), "{body}");
+        assert!(
+            body.contains("link.docs = \"https://docs.example.com\"\n"),
+            "{body}"
+        );
+        assert!(!body.contains("link.gh"), "{body}");
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_writes_keep_permissions_and_new_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).expect("stat").permissions().mode() & 0o777;
+        let path = temp_config("perms");
+
+        // A new file holds `share_token`: owner-only.
+        let c = Config {
+            share_token: Some("a".repeat(64)),
+            ..Config::default()
+        };
+        c.save_to(&path).expect("save new");
+        assert_eq!(mode(&path), 0o600);
+
+        // A rewrite keeps the mode the user chose.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("chmod");
+        let mut c = Config::load_from(&path);
+        c.theme = Some("Nord".into());
+        c.save_to(&path).expect("save");
+        assert_eq!(mode(&path), 0o640);
+
+        // A migration's backup gets the source's mode.
+        fs::write(&path, "theme = Dawn\n").expect("write legacy");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
+        Config::load_from(&path);
+        assert_eq!(
+            fs::read_to_string(&path).expect("migrated"),
+            "theme = \"Dawn\"\n"
+        );
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&path.with_file_name("config.toml.bak")), 0o600);
+
+        // A read-only config is refused, not silently replaced.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("chmod");
+        let err = c.save_to(&path).expect_err("read-only");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            fs::read_to_string(&path).expect("unchanged"),
+            "theme = \"Dawn\"\n"
+        );
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
     }
 
     #[test]

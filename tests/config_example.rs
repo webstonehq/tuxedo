@@ -63,12 +63,9 @@ fn defaults() -> Config {
 
 #[test]
 fn example_config_yields_documented_defaults() {
-    let text = std::fs::read_to_string(EXAMPLE).expect("example config readable");
-    // The loader silently falls back to the legacy reader on invalid TOML;
-    // the example must be real TOML.
-    text.parse::<toml_edit::DocumentMut>()
-        .expect("example config is valid TOML");
-    let cfg = Config::load_strict(Path::new(EXAMPLE)).expect("example config readable");
+    // `load_strict` only reads real TOML, so this also checks the example
+    // is valid TOML.
+    let cfg = Config::load_strict(Path::new(EXAMPLE)).expect("example config is valid TOML");
     assert_eq!(cfg, defaults());
     // `include_in_autocomplete = false` documents the default; it must not
     // mean "all archive tags".
@@ -96,11 +93,8 @@ fn example_config_commented_keys_parse_when_uncommented() {
     let dir = std::env::temp_dir().join(format!("tuxedo-config-example-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let path = dir.join("config.toml");
-    uncommented
-        .parse::<toml_edit::DocumentMut>()
-        .expect("uncommented example is valid TOML");
     std::fs::write(&path, uncommented).expect("write temp config");
-    let cfg = Config::load_strict(&path).expect("uncommented example readable");
+    let cfg = Config::load_strict(&path).expect("uncommented example is valid TOML");
     std::fs::remove_dir_all(&dir).ok();
 
     let expected = Config {

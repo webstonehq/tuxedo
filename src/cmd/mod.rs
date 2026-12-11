@@ -16,6 +16,79 @@ use crate::core::{
 };
 use crate::todo::Task;
 
+static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when a stdout write failed with anything but `BrokenPipe` (e.g.
+/// ENOSPC/EIO on a redirected stdout): the output is truncated, so the
+/// command must not report success.
+static STDOUT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a stdout write failed with an error other than `BrokenPipe`.
+pub fn stdout_failed() -> bool {
+    STDOUT_FAILED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A successful exit becomes 1 when stdout output was lost to a write
+/// error; any other code is kept.
+fn exit_code_after_output(code: i32, stdout_failed: bool) -> i32 {
+    if code == 0 && stdout_failed { 1 } else { code }
+}
+
+/// Write `args` to the locked stdout. Once a write fails (a reader such as
+/// `head` closed the pipe: `BrokenPipe`), every later write is dropped
+/// instead of panicking, so a command still finishes normally — including
+/// its post-commit hook. Other write errors are reported once on stderr and
+/// recorded in [`stdout_failed`], turning a 0 exit code into 1.
+/// Use through [`out!`](crate::out) / [`outln!`](crate::outln).
+#[doc(hidden)]
+pub fn write_stdout(args: std::fmt::Arguments<'_>) {
+    use std::sync::atomic::Ordering;
+    if STDOUT_CLOSED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(e) = write_stdout_raw(args) {
+        STDOUT_CLOSED.store(true, Ordering::Relaxed);
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            STDOUT_FAILED.store(true, Ordering::Relaxed);
+            // Not `eprintln!`: stderr often shares the full disk
+            // (`> file 2>&1`) and a panic would abort under `panic = "abort"`.
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "tuxedo: writing to stdout: {e}");
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn write_stdout_raw(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    use std::io::Write;
+    std::io::stdout().lock().write_fmt(args)
+}
+
+/// Under `cargo test`, go through `print!` so libtest captures the output.
+#[cfg(test)]
+fn write_stdout_raw(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    print!("{args}");
+    Ok(())
+}
+
+/// `print!` that never panics on a closed stdout; see [`cmd::write_stdout`](crate::cmd::write_stdout).
+#[macro_export]
+macro_rules! out {
+    ($($t:tt)*) => {
+        $crate::cmd::write_stdout(::std::format_args!($($t)*))
+    };
+}
+
+/// `println!` that never panics on a closed stdout; see [`cmd::write_stdout`](crate::cmd::write_stdout).
+#[macro_export]
+macro_rules! outln {
+    () => {
+        $crate::cmd::write_stdout(::std::format_args!("\n"))
+    };
+    ($($t:tt)*) => {
+        $crate::cmd::write_stdout(::std::format_args!("{}\n", ::std::format_args!($($t)*)))
+    };
+}
+
 /// Parsed global options shared by every subcommand.
 struct Args {
     json: bool,
@@ -26,6 +99,9 @@ struct Args {
     /// `-c`/`--color` → `Some(true)`, `-p`/`--plain` → `Some(false)`; the
     /// last one wins (todo.sh). `None` defers to the environment.
     color: Option<bool>,
+    /// `--search-up`: find `todo.txt` in the nearest ancestor directory.
+    search_up: bool,
+    /// Positional arguments; everything after a `--` lands here verbatim.
     free: Vec<String>,
 }
 
@@ -34,27 +110,32 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
     let mut force = false;
     let mut dry_run = false;
     let mut color = None;
+    let mut search_up = false;
     let mut free = Vec::new();
-    for a in rest {
+    let mut iter = rest.iter();
+    for a in iter.by_ref() {
         match a.as_str() {
+            // End of options: everything after is passed through verbatim.
+            "--" => break,
             "--json" => json = true,
             "-f" | "--force" => force = true,
             "--dry-run" => dry_run = true,
             "-c" | "--color" => color = Some(true),
             "-p" | "--plain" => color = Some(false),
-            // Consumed by `run` before path resolution.
-            "--search-up" => {}
+            "--search-up" => search_up = true,
             s if s.starts_with('-') && s != "-" => {
                 return Err(format!("unknown option: {s}"));
             }
             _ => free.push(a.clone()),
         }
     }
+    free.extend(iter.cloned());
     Ok(Args {
         json,
         force,
         dry_run,
         color,
+        search_up,
         free,
     })
 }
@@ -139,6 +220,11 @@ fn find_subcommand(argv: &[String]) -> Option<usize> {
 /// invocation, so the caller falls through to the TUI. Otherwise returns the
 /// process exit code (0 ok, 1 user error, 2 usage error).
 pub fn run(argv: &[String]) -> Result<Option<i32>> {
+    let code = run_inner(argv)?;
+    Ok(code.map(|c| exit_code_after_output(c, stdout_failed())))
+}
+
+fn run_inner(argv: &[String]) -> Result<Option<i32>> {
     let Some(pos) = argv.iter().position(|a| !is_global_flag(a)) else {
         return run_builtin(argv);
     };
@@ -157,6 +243,14 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
         }
         "listaddons" => {
             let Some(names) = addons::list() else {
+                if addons::actions_dir_value().is_empty() {
+                    // Surfaces the warn-once note for a relative `HOME`.
+                    let _ = crate::xdg::config_home();
+                    eprintln!(
+                        "TODO: no add-on directory: set TODO_ACTIONS_DIR or an absolute HOME"
+                    );
+                    return Ok(Some(1));
+                }
                 eprintln!(
                     "TODO: '{}' does not exist.",
                     addons::actions_dir_value().to_string_lossy()
@@ -164,7 +258,7 @@ pub fn run(argv: &[String]) -> Result<Option<i32>> {
                 return Ok(Some(1));
             };
             for name in names {
-                println!("{name}");
+                crate::outln!("{name}");
             }
             Ok(Some(0))
         }
@@ -242,7 +336,7 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     // refuse, since writes to the throwaway sample would be lost (and
     // `sync-vdir` would sync the sample against a real calendar).
     let cfg = Config::load();
-    let search_up = rest.iter().any(|a| a == "--search-up") || search_parent_dirs(&cfg);
+    let search_up = args.search_up || search_parent_dirs(&cfg);
     let target = crate::cli::resolve_target(None, search_up).context("resolving todo file")?;
     let crate::cli::Resolved { todo: path, done } = match target {
         crate::cli::Target::File(r) => r,
@@ -254,9 +348,7 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
             )));
         }
         crate::cli::Target::FirstRun => {
-            let todo = crate::cli::sample_path().context("writing the sample todo file")?;
-            let done = crate::cli::done_path(&todo);
-            crate::cli::Resolved { todo, done }
+            crate::cli::sample_path().context("writing the sample todo file")?
         }
     };
     let body = match std::fs::read_to_string(&path) {
@@ -314,7 +406,12 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     if let Some(run) = store.run_pending_hook()
         && run.report.failed()
     {
-        eprintln!("tuxedo: {}", run.report.diagnostic());
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "tuxedo: {}",
+            run.report.diagnostic()
+        );
         if code == 0 {
             code = 1;
         }
@@ -350,11 +447,6 @@ fn is_mutating_command(cmd: &str) -> bool {
 
 // ----- helpers -----------------------------------------------------------
 
-fn err(msg: impl std::fmt::Display) -> i32 {
-    eprintln!("tuxedo: {msg}");
-    1
-}
-
 fn usage(msg: impl std::fmt::Display) -> i32 {
     eprintln!("usage: tuxedo {msg}");
     2
@@ -388,7 +480,7 @@ fn json_task(action: &str, n: usize, t: &Task) {
     s.push_str("\",\"task\":");
     json::task_object(n, t, &mut s);
     s.push('}');
-    println!("{s}");
+    crate::outln!("{s}");
 }
 
 fn store_error(json: bool, action: &str, e: impl std::fmt::Display) -> i32 {
@@ -418,13 +510,13 @@ fn cmd_add(store: &mut Store, pos: &[String], json: bool) -> i32 {
             if json {
                 json_task("add", n, &store.tasks()[abs]);
             } else {
-                println!("{n} {}", store.tasks()[abs].raw);
-                println!("{}: {n} added.", file_prefix(store));
+                crate::outln!("{n} {}", crate::todo::single_line(&store.tasks()[abs].raw));
+                crate::outln!("{}: {n} added.", file_prefix(store));
             }
             0
         }
         AddOutcome::Empty => usage("add TEXT..."),
-        AddOutcome::Aborted(_) => err("file changed on disk; nothing added"),
+        AddOutcome::Aborted(_) => store_error(json, "add", "file changed on disk; nothing added"),
         AddOutcome::Error(e) => store_error(json, "add", e),
     }
 }
@@ -447,7 +539,7 @@ fn cmd_text_op(store: &mut Store, pos: &[String], json: bool, op: TextOp) -> i32
     let len = store.tasks().len();
     let abs = match parse_index(&pos[0], len) {
         Ok(i) => i,
-        Err(e) => return err(e),
+        Err(e) => return store_error(json, name, e),
     };
     let text = pos[1..].join(" ");
     // Capture the pre-edit line so `replace` can echo it like todo.sh.
@@ -465,19 +557,19 @@ fn cmd_text_op(store: &mut Store, pos: &[String], json: bool, op: TextOp) -> i32
                 json_task(name, n, t);
             } else if matches!(op, TextOp::Replace) {
                 // todo.sh: old line, "Replaced task with:", new line.
-                println!("{n} {old_raw}");
-                println!("TODO: Replaced task with:");
-                println!("{n} {}", t.raw);
+                crate::outln!("{n} {}", crate::todo::single_line(&old_raw));
+                crate::outln!("TODO: Replaced task with:");
+                crate::outln!("{n} {}", crate::todo::single_line(&t.raw));
             } else {
                 // append/prepend: just the updated, renumbered line.
-                println!("{n} {}", t.raw);
+                crate::outln!("{n} {}", crate::todo::single_line(&t.raw));
             }
             0
         }
         EditOutcome::Empty => usage(format!("{name} N TEXT...")),
-        EditOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
-        EditOutcome::TermNotFound => err("term not found"),
-        EditOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
+        EditOutcome::OutOfRange => store_error(json, name, format!("no task {}", abs + 1)),
+        EditOutcome::TermNotFound => store_error(json, name, "term not found"),
+        EditOutcome::Aborted(_) => store_error(json, name, "file changed on disk; nothing changed"),
         EditOutcome::Error(e) => store_error(json, name, e),
     }
 }
@@ -489,16 +581,16 @@ fn cmd_edit(store: &mut Store, pos: &[String], json: bool) -> i32 {
     let len = store.tasks().len();
     let abs = match parse_index(&pos[0], len) {
         Ok(i) => i,
-        Err(e) => return err(e),
+        Err(e) => return store_error(json, "edit", e),
     };
     let Some(editor) = crate::editor::editor_from_env() else {
-        return err(crate::editor::NO_EDITOR);
+        return store_error(json, "edit", crate::editor::NO_EDITOR);
     };
     let old_raw = store.tasks()[abs].raw.clone();
     let new_raw = match crate::editor::edit_task_line(&editor, &old_raw) {
         Ok(Some(line)) => line,
         Ok(None) => return 0,
-        Err(e) => return err(format!("{e:#}")),
+        Err(e) => return store_error(json, "edit", format!("{e:#}")),
     };
     match store.edit_line(abs, &new_raw) {
         EditOutcome::Saved { abs } => {
@@ -507,16 +599,18 @@ fn cmd_edit(store: &mut Store, pos: &[String], json: bool) -> i32 {
             if json {
                 json_task("edit", n, t);
             } else {
-                println!("{n} {old_raw}");
-                println!("TODO: Edited task to:");
-                println!("{n} {}", t.raw);
+                crate::outln!("{n} {}", crate::todo::single_line(&old_raw));
+                crate::outln!("TODO: Edited task to:");
+                crate::outln!("{n} {}", crate::todo::single_line(&t.raw));
             }
             0
         }
-        EditOutcome::Empty => err("task text cannot be empty"),
-        EditOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
-        EditOutcome::TermNotFound => err("term not found"),
-        EditOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
+        EditOutcome::Empty => store_error(json, "edit", "task text cannot be empty"),
+        EditOutcome::OutOfRange => store_error(json, "edit", format!("no task {}", abs + 1)),
+        EditOutcome::TermNotFound => store_error(json, "edit", "term not found"),
+        EditOutcome::Aborted(_) => {
+            store_error(json, "edit", "file changed on disk; nothing changed")
+        }
         EditOutcome::Error(e) => store_error(json, "edit", e),
     }
 }
@@ -528,7 +622,7 @@ fn cmd_pri(store: &mut Store, pos: &[String], json: bool) -> i32 {
     let len = store.tasks().len();
     let abs = match parse_index(&pos[0], len) {
         Ok(i) => i,
-        Err(e) => return err(e),
+        Err(e) => return store_error(json, "pri", e),
     };
     let p = pos[1].to_uppercase();
     let mut chars = p.chars();
@@ -547,20 +641,26 @@ fn cmd_pri(store: &mut Store, pos: &[String], json: bool) -> i32 {
             if json {
                 json_task("pri", n, t);
             } else {
-                println!("{n} {}", t.raw);
+                crate::outln!("{n} {}", crate::todo::single_line(&t.raw));
                 let new = priority.unwrap_or(c);
                 match old {
                     Some(o) if o != new => {
-                        println!("{prefix}: {n} re-prioritized from ({o}) to ({new}).")
+                        crate::outln!("{prefix}: {n} re-prioritized from ({o}) to ({new}).")
                     }
-                    _ => println!("{prefix}: {n} prioritized ({new})."),
+                    _ => crate::outln!("{prefix}: {n} prioritized ({new})."),
                 }
             }
             0
         }
-        PriorityOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
-        PriorityOutcome::TaskDone => err(format!("task {} is done; reactivate it first", abs + 1)),
-        PriorityOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
+        PriorityOutcome::OutOfRange => store_error(json, "pri", format!("no task {}", abs + 1)),
+        PriorityOutcome::TaskDone => store_error(
+            json,
+            "pri",
+            format!("task {} is done; reactivate it first", abs + 1),
+        ),
+        PriorityOutcome::Aborted(_) => {
+            store_error(json, "pri", "file changed on disk; nothing changed")
+        }
         PriorityOutcome::Error(e) => store_error(json, "pri", e),
     }
 }
@@ -575,7 +675,7 @@ fn cmd_depri(store: &mut Store, pos: &[String], json: bool) -> i32 {
     for s in pos {
         match parse_index(s, len) {
             Ok(i) => indices.push(i),
-            Err(e) => return err(e),
+            Err(e) => return store_error(json, "depri", e),
         }
     }
     let mut code = 0;
@@ -587,15 +687,26 @@ fn cmd_depri(store: &mut Store, pos: &[String], json: bool) -> i32 {
                 if json {
                     json_task("depri", n, t);
                 } else {
-                    println!("{n} {}", t.raw);
-                    println!("{prefix}: {n} deprioritized.");
+                    crate::outln!("{n} {}", crate::todo::single_line(&t.raw));
+                    crate::outln!("{prefix}: {n} deprioritized.");
                 }
             }
-            PriorityOutcome::OutOfRange => code = err(format!("no task {}", abs + 1)),
-            PriorityOutcome::TaskDone => {
-                code = err(format!("task {} is done; reactivate it first", abs + 1))
+            PriorityOutcome::OutOfRange => {
+                code = store_error(json, "depri", format!("no task {}", abs + 1))
             }
-            PriorityOutcome::Aborted(_) => code = err("file changed on disk; nothing changed"),
+            PriorityOutcome::TaskDone => {
+                code = store_error(
+                    json,
+                    "depri",
+                    format!("task {} is done; reactivate it first", abs + 1),
+                )
+            }
+            // The store reloaded a changed file: the remaining numbers may
+            // now name other tasks, so stop.
+            PriorityOutcome::Aborted(_) => {
+                code = store_error(json, "depri", "file changed on disk; nothing changed");
+                break;
+            }
             PriorityOutcome::Error(e) => code = store_error(json, "depri", e),
         }
     }
@@ -613,7 +724,7 @@ fn cmd_done(store: &mut Store, pos: &[String], json: bool, done_status: Option<&
     for s in pos {
         match parse_index(s, len) {
             Ok(i) => indices.push(i),
-            Err(e) => return err(e),
+            Err(e) => return store_error(json, "done", e),
         }
     }
     // Process highest-first so a recurrence successor inserted after a row
@@ -628,8 +739,12 @@ fn cmd_done(store: &mut Store, pos: &[String], json: bool, done_status: Option<&
     let mut completed: Vec<Completed> = Vec::new();
     let mut code = 0;
     for abs in indices {
-        if store.tasks()[abs].done {
-            code = err(format!("task {} already done", abs + 1));
+        let Some(task) = store.tasks().get(abs) else {
+            code = store_error(json, "done", format!("no task {}", abs + 1));
+            break;
+        };
+        if task.done {
+            code = store_error(json, "done", format!("task {} already done", abs + 1));
             continue;
         }
         match store.toggle_complete_with_status(abs, done_status.map(Some)) {
@@ -644,27 +759,33 @@ fn cmd_done(store: &mut Store, pos: &[String], json: bool, done_status: Option<&
                 ));
             }
             CompleteOutcome::Uncompleted { .. } | CompleteOutcome::OutOfRange => {}
-            CompleteOutcome::Aborted(_) => code = err("file changed on disk; nothing done"),
+            // The store reloaded a changed file: the remaining numbers may
+            // now name other tasks, so stop.
+            CompleteOutcome::Aborted(_) => {
+                code = store_error(json, "done", "file changed on disk; nothing done");
+                break;
+            }
             CompleteOutcome::Error(e) => code = store_error(json, "done", e),
         }
     }
     completed.reverse(); // back to ascending for display
     if json {
         let refs: Vec<(usize, &Task)> = completed.iter().map(|(n, t, _)| (*n, t)).collect();
-        println!(
-            "{{\"ok\":true,\"action\":\"done\",\"tasks\":{}}}",
+        crate::outln!(
+            "{{\"ok\":{},\"action\":\"done\",\"tasks\":{}}}",
+            code == 0,
             json::task_array(&refs)
         );
     } else {
         for (n, t, next) in &completed {
             // todo.sh format for the completion itself.
-            println!("{n} {}", t.raw);
-            println!("{prefix}: {n} marked as done.");
+            crate::outln!("{n} {}", crate::todo::single_line(&t.raw));
+            crate::outln!("{prefix}: {n} marked as done.");
             // Recurrence is a tuxedo feature todo.sh lacks; surface the spawned
             // next instance as a freshly-added task in the same idiom.
             if let Some((nn, nt)) = next {
-                println!("{nn} {}", nt.raw);
-                println!("{prefix}: {nn} added.");
+                crate::outln!("{nn} {}", crate::todo::single_line(&nt.raw));
+                crate::outln!("{prefix}: {nn} added.");
             }
         }
     }
@@ -675,7 +796,7 @@ fn cmd_done(store: &mut Store, pos: &[String], json: bool, done_status: Option<&
 /// anything but an affirmative answer, including EOF (piped/non-interactive).
 fn confirm(prompt: &str) -> bool {
     use std::io::Write;
-    print!("{prompt}");
+    crate::out!("{prompt}");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     match std::io::stdin().read_line(&mut line) {
@@ -697,7 +818,7 @@ fn cmd_del(store: &mut Store, pos: &[String], json: bool, force: bool) -> i32 {
         // does not prompt for term removal, only whole-task deletion.
         let abs = match parse_index(&pos[0], len) {
             Ok(i) => i,
-            Err(e) => return err(e),
+            Err(e) => return store_error(json, "del", e),
         };
         let term = pos[1..].join(" ");
         let old_raw = store.tasks()[abs].raw.clone();
@@ -708,18 +829,25 @@ fn cmd_del(store: &mut Store, pos: &[String], json: bool, force: bool) -> i32 {
                     json_task("del", n, &store.tasks()[abs]);
                 } else {
                     // todo.sh: old line, "Removed '..' from task.", new line.
-                    println!("{n} {old_raw}");
-                    println!("{prefix}: Removed '{term}' from task.");
-                    println!("{n} {}", store.tasks()[abs].raw);
+                    crate::outln!("{n} {}", crate::todo::single_line(&old_raw));
+                    crate::outln!(
+                        "{prefix}: Removed '{}' from task.",
+                        crate::todo::single_line(&term)
+                    );
+                    crate::outln!("{n} {}", crate::todo::single_line(&store.tasks()[abs].raw));
                 }
                 0
             }
-            EditOutcome::TermNotFound => {
-                err(format!("term '{term}' not found on task {}", abs + 1))
-            }
-            EditOutcome::OutOfRange => err(format!("no task {}", abs + 1)),
+            EditOutcome::TermNotFound => store_error(
+                json,
+                "del",
+                format!("term '{term}' not found on task {}", abs + 1),
+            ),
+            EditOutcome::OutOfRange => store_error(json, "del", format!("no task {}", abs + 1)),
             EditOutcome::Empty => usage("del N TERM"),
-            EditOutcome::Aborted(_) => err("file changed on disk; nothing changed"),
+            EditOutcome::Aborted(_) => {
+                store_error(json, "del", "file changed on disk; nothing changed")
+            }
             EditOutcome::Error(e) => store_error(json, "del", e),
         };
     }
@@ -729,7 +857,7 @@ fn cmd_del(store: &mut Store, pos: &[String], json: bool, force: bool) -> i32 {
     for s in pos {
         match parse_index(s, len) {
             Ok(i) => indices.push(i),
-            Err(e) => return err(e),
+            Err(e) => return store_error(json, "del", e),
         }
     }
     indices.sort_unstable();
@@ -738,30 +866,48 @@ fn cmd_del(store: &mut Store, pos: &[String], json: bool, force: bool) -> i32 {
     let mut removed: Vec<(usize, Task)> = Vec::new();
     let mut code = 0;
     for abs in indices {
-        let task = store.tasks()[abs].clone();
+        let Some(task) = store.tasks().get(abs).cloned() else {
+            code = store_error(json, "del", format!("no task {}", abs + 1));
+            break;
+        };
         // todo.sh prompts before each deletion unless `-f`/`--force`.
-        if !force && !confirm(&format!("Delete '{}'? (y/n) ", task.raw)) {
-            println!("TODO: No tasks were deleted.");
+        if !force
+            && !confirm(&format!(
+                "Delete '{}'? (y/n) ",
+                crate::todo::single_line(&task.raw)
+            ))
+        {
+            if !json {
+                crate::outln!("TODO: No tasks were deleted.");
+            }
             continue;
         }
         match store.delete(abs) {
             DeleteOutcome::Deleted { .. } => removed.push((abs + 1, task)),
-            DeleteOutcome::OutOfRange => code = err(format!("no task {}", abs + 1)),
-            DeleteOutcome::Aborted(_) => code = err("file changed on disk; nothing deleted"),
+            DeleteOutcome::OutOfRange => {
+                code = store_error(json, "del", format!("no task {}", abs + 1))
+            }
+            // The store reloaded a changed file: the remaining numbers may
+            // now name other tasks, so stop.
+            DeleteOutcome::Aborted(_) => {
+                code = store_error(json, "del", "file changed on disk; nothing deleted");
+                break;
+            }
             DeleteOutcome::Error(e) => code = store_error(json, "del", e),
         }
     }
     removed.reverse();
     if json {
         let refs: Vec<(usize, &Task)> = removed.iter().map(|(n, t)| (*n, t)).collect();
-        println!(
-            "{{\"ok\":true,\"action\":\"del\",\"tasks\":{}}}",
+        crate::outln!(
+            "{{\"ok\":{},\"action\":\"del\",\"tasks\":{}}}",
+            code == 0,
             json::task_array(&refs)
         );
     } else {
         for (n, t) in &removed {
-            println!("{n} {}", t.raw);
-            println!("{prefix}: {n} deleted.");
+            crate::outln!("{n} {}", crate::todo::single_line(&t.raw));
+            crate::outln!("{prefix}: {n} deleted.");
         }
     }
     code
@@ -780,26 +926,28 @@ fn cmd_archive(store: &mut Store, json: bool) -> i32 {
     match store.archive_completed() {
         ArchiveOutcome::Archived { count } => {
             if json {
-                println!("{{\"ok\":true,\"action\":\"archive\",\"count\":{count}}}");
+                crate::outln!("{{\"ok\":true,\"action\":\"archive\",\"count\":{count}}}");
             } else {
                 for line in &moved {
-                    println!("{line}");
+                    crate::outln!("{}", crate::todo::single_line(line));
                 }
-                println!("TODO: {path} archived.");
+                crate::outln!("TODO: {path} archived.");
             }
             0
         }
         ArchiveOutcome::Nothing => {
             if json {
-                println!("{{\"ok\":true,\"action\":\"archive\",\"count\":0}}");
+                crate::outln!("{{\"ok\":true,\"action\":\"archive\",\"count\":0}}");
             } else {
                 // todo.sh prints this unconditionally; nothing moved is just
                 // an empty grep.
-                println!("TODO: {path} archived.");
+                crate::outln!("TODO: {path} archived.");
             }
             0
         }
-        ArchiveOutcome::Aborted(_) => err("file changed on disk; nothing archived"),
+        ArchiveOutcome::Aborted(_) => {
+            store_error(json, "archive", "file changed on disk; nothing archived")
+        }
         ArchiveOutcome::Error(e) => store_error(json, "archive", e),
     }
 }
@@ -851,14 +999,19 @@ fn cmd_sync_vdir(
         s.push_str("],\"warnings\":");
         s.push_str(&json::string_array(&report.warnings));
         s.push('}');
-        println!("{s}");
+        crate::outln!("{s}");
         return 0;
     }
     for w in &report.warnings {
-        eprintln!("tuxedo: {w}");
+        eprintln!("tuxedo: {}", crate::todo::single_line(w));
     }
     for c in &report.changes {
-        println!("{:<12} {} (uid:{})", c.kind.as_str(), c.summary, c.uid);
+        crate::outln!(
+            "{:<12} {} (uid:{})",
+            c.kind.as_str(),
+            crate::todo::single_line(&c.summary),
+            crate::todo::single_line(&c.uid)
+        );
     }
     let mut footer = format!("{}: ", file_prefix(store));
     footer.push_str(&match report.changes.len() {
@@ -878,7 +1031,7 @@ fn cmd_sync_vdir(
     } else {
         "."
     });
-    println!("{footer}");
+    crate::outln!("{footer}");
     0
 }
 
@@ -952,8 +1105,12 @@ fn print_rows(
 ) {
     for &i in idxs {
         match palette {
-            Some(p) => println!("{}", p.row(i + 1, width, &tasks[i], today)),
-            None => println!("{:>width$} {}", i + 1, tasks[i].raw),
+            Some(p) => crate::outln!("{}", p.row(i + 1, width, &tasks[i], today)),
+            None => crate::outln!(
+                "{:>width$} {}",
+                i + 1,
+                crate::todo::single_line(&tasks[i].raw)
+            ),
         }
     }
 }
@@ -964,11 +1121,11 @@ fn cmd_list(store: &Store, pos: &[String], json: bool, palette: Option<&color::P
     let idxs = matching_indices(tasks, &filter, store.today(), |_| true);
     if json {
         let refs: Vec<(usize, &Task)> = idxs.iter().map(|&i| (i + 1, &tasks[i])).collect();
-        println!("{}", json::task_array(&refs));
+        crate::outln!("{}", json::task_array(&refs));
     } else {
         print_rows(tasks, &idxs, num_width(tasks.len()), store.today(), palette);
-        println!("--");
-        println!(
+        crate::outln!("--");
+        crate::outln!(
             "{}: {} of {} tasks shown",
             file_prefix(store),
             idxs.len(),
@@ -988,7 +1145,7 @@ fn cmd_listall(store: &Store, pos: &[String], json: bool, palette: Option<&color
         let live_refs: Vec<(usize, &Task)> = live.iter().map(|&i| (i + 1, &tasks[i])).collect();
         let done_refs: Vec<(usize, &Task)> =
             done.iter().map(|&i| (i + 1, &archived_tasks[i])).collect();
-        println!(
+        crate::outln!(
             "{{\"ok\":true,\"action\":\"listall\",\"todo\":{},\"done\":{}}}",
             json::task_array(&live_refs),
             json::task_array(&done_refs)
@@ -997,19 +1154,19 @@ fn cmd_listall(store: &Store, pos: &[String], json: bool, palette: Option<&color
         let width = num_width(tasks.len().max(archived_tasks.len()));
         print_rows(tasks, &live, width, store.today(), palette);
         print_rows(archived_tasks, &done, width, store.today(), palette);
-        println!("--");
-        println!(
+        crate::outln!("--");
+        crate::outln!(
             "{}: {} of {} tasks shown",
             file_prefix(store),
             live.len(),
             tasks.len()
         );
-        println!(
+        crate::outln!(
             "DONE: {} of {} tasks shown",
             done.len(),
             archived_tasks.len()
         );
-        println!(
+        crate::outln!(
             "total: {} of {} tasks shown",
             live.len() + done.len(),
             tasks.len() + archived_tasks.len()
@@ -1038,11 +1195,11 @@ fn cmd_listpri(store: &Store, pos: &[String], json: bool, palette: Option<&color
     });
     if json {
         let refs: Vec<(usize, &Task)> = idxs.iter().map(|&i| (i + 1, &tasks[i])).collect();
-        println!("{}", json::task_array(&refs));
+        crate::outln!("{}", json::task_array(&refs));
     } else {
         print_rows(tasks, &idxs, num_width(tasks.len()), store.today(), palette);
-        println!("--");
-        println!(
+        crate::outln!("--");
+        crate::outln!(
             "{}: {} of {} tasks shown",
             file_prefix(store),
             idxs.len(),
@@ -1079,15 +1236,15 @@ fn cmd_listtags(store: &Store, json: bool, kind: TagKind, palette: Option<&color
     }
     let names: Vec<String> = set.into_iter().map(|s| s.to_string()).collect();
     if json {
-        println!(
+        crate::outln!(
             "{{\"ok\":true,\"action\":\"{action}\",\"tags\":{}}}",
             json::string_array(&names)
         );
     } else {
         for n in &names {
             match palette {
-                Some(p) => println!("{}", p.tag(sigil, n)),
-                None => println!("{sigil}{n}"),
+                Some(p) => crate::outln!("{}", p.tag(sigil, n)),
+                None => crate::outln!("{sigil}{}", crate::todo::single_line(n)),
             }
         }
     }
@@ -1101,6 +1258,14 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn stdout_write_failure_turns_success_into_failure() {
+        assert_eq!(exit_code_after_output(0, false), 0);
+        assert_eq!(exit_code_after_output(0, true), 1);
+        assert_eq!(exit_code_after_output(2, true), 2);
+        assert_eq!(exit_code_after_output(1, false), 1);
     }
 
     #[test]
@@ -1192,5 +1357,44 @@ mod tests {
         let args: Vec<String> = ["e".into(), "1".into()].into();
         let idx = find_subcommand(&args);
         assert_eq!(idx, Some(0));
+    }
+
+    #[test]
+    fn double_dash_ends_options() {
+        let a = parse_args(&argv(&["--json", "--", "-5C", "freezer", "-p", "check"])).unwrap();
+        assert!(a.json);
+        assert_eq!(a.color, None);
+        assert_eq!(a.free, argv(&["-5C", "freezer", "-p", "check"]));
+    }
+
+    /// A store whose file was rewritten by another process.
+    fn store_changed_underneath(raw: &str, on_disk: &str) -> Store {
+        let store = crate::core::test_support::build_store(raw);
+        std::fs::write(store.file_path(), on_disk).unwrap();
+        store
+    }
+
+    #[test]
+    fn del_stops_after_file_changed_on_disk() {
+        let mut store = store_changed_underneath("a\nb\nc\n", "keep\n");
+        assert_eq!(cmd_del(&mut store, &argv(&["1", "3"]), true, true), 1);
+        let disk = std::fs::read_to_string(store.file_path()).unwrap();
+        assert_eq!(disk, "keep\n");
+    }
+
+    #[test]
+    fn done_stops_after_file_changed_on_disk() {
+        let mut store = store_changed_underneath("a\nb\nc\n", "keep\n");
+        assert_eq!(cmd_done(&mut store, &argv(&["1", "3"]), true, None), 1);
+        let disk = std::fs::read_to_string(store.file_path()).unwrap();
+        assert_eq!(disk, "keep\n");
+    }
+
+    #[test]
+    fn depri_stops_after_file_changed_on_disk() {
+        let mut store = store_changed_underneath("(A) a\n(A) b\n", "(B) keep\n(C) other\n");
+        assert_eq!(cmd_depri(&mut store, &argv(&["1", "2"]), true), 1);
+        let disk = std::fs::read_to_string(store.file_path()).unwrap();
+        assert_eq!(disk, "(B) keep\n(C) other\n");
     }
 }

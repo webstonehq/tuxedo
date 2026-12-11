@@ -22,11 +22,7 @@ pub struct Resolved {
 pub fn resolve_path(arg: Option<String>, search_up: bool) -> io::Result<Resolved> {
     match resolve_target(arg, search_up)? {
         Target::File(r) => Ok(r),
-        Target::FirstRun => {
-            let todo = sample_path()?;
-            let done = done_path(&todo);
-            Ok(Resolved { todo, done })
-        }
+        Target::FirstRun => sample_path(),
     }
 }
 
@@ -58,8 +54,10 @@ pub fn done_path(todo_path: &Path) -> PathBuf {
     sibling_done(todo_path)
 }
 
-/// The `done.txt` next to `todo_path`.
-fn sibling_done(todo_path: &Path) -> PathBuf {
+/// The `done.txt` next to `todo_path`. Use this rather than [`done_path`]
+/// for a todo file that is not the env-configured one (e.g. the `./todo.txt`
+/// the welcome screen creates), so `$DONE_FILE` never receives its archive.
+pub fn sibling_done(todo_path: &Path) -> PathBuf {
     todo_path
         .parent()
         .map(|p| p.join("done.txt"))
@@ -193,19 +191,22 @@ enum TargetDecision {
     FirstRun,
 }
 
-/// Write the bundled sample todo.txt to the system temp dir and return
-/// its path. Also resets the sibling `done.txt` so a previous session's
-/// archived rows don't leak back as duplicates.
-pub fn sample_path() -> io::Result<PathBuf> {
+/// Write the bundled sample todo.txt to the system temp dir and return it
+/// with a private done file (`tuxedo-sample-done.txt` beside it), never
+/// `$DONE_FILE` or a generic `done.txt`, so sample sessions can't touch a
+/// real archive. That done file is reset so a previous session's archived
+/// rows don't leak back as duplicates.
+pub fn sample_path() -> io::Result<Resolved> {
     let dir = std::env::temp_dir();
-    let pb = dir.join("tuxedo-sample.txt");
-    std::fs::write(&pb, sample::TODO_RAW)?;
-    match std::fs::remove_file(dir.join("done.txt")) {
+    let todo = dir.join("tuxedo-sample.txt");
+    std::fs::write(&todo, sample::TODO_RAW)?;
+    let done = dir.join("tuxedo-sample-done.txt");
+    match std::fs::remove_file(&done) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    Ok(pb)
+    Ok(Resolved { todo, done })
 }
 
 #[cfg(test)]

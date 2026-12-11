@@ -45,10 +45,11 @@ file) holds archived tasks.
   `todo.txt` and prefix the command: `TODO_FILE=/path/todo.txt tuxedo ...`.
 - If none of these applies, or the target is unclear, ask the user which
   file to use.
-- Never mutate the automatic fallback: with no `TODO_FILE`, `TODO_DIR` or
-  `./todo.txt`, Tuxedo silently operates on a throwaway sample file in the
-  system temp directory (`tuxedo-sample.txt`). Changes there are not the
-  user's tasks.
+- With no `TODO_FILE`, `TODO_DIR` or `./todo.txt`, mutating commands
+  refuse (`no todo.txt found`, exit 1), while read-only commands (`list`,
+  `listall`, ...) and add-ons silently use a throwaway sample in the system
+  temp directory (`tuxedo-sample.txt`). Its tasks are not the user's; never
+  report them as such.
 
 ### 3. Inspect with JSON
 
@@ -62,7 +63,11 @@ tuxedo listall --json         # todo file and done file
 
 Each task object has `n` (the task number), `raw` (the full todo.txt line),
 `done`, `priority`, `created`, `completed`, `projects`, `contexts`, `due`,
-`rec` and `t`.
+`due_time` (the `HH:MM` of a timed `due:`), `rec` and `t`.
+
+Text output is colored only on a terminal; `-p`/`--plain` forces plain
+text and `-c`/`--color` forces color (the last one wins). JSON output is
+never colored.
 
 ### 4. Resolve task numbers immediately before mutating
 
@@ -79,7 +84,20 @@ read: list again right before each mutation and match on the task's content.
 ### 5. Mutate within the safety boundaries
 
 Pass `--json` on mutating commands; they print a result object such as
-`{"ok":true,"action":"done","tasks":[...]}`. Never use commands that open an
+`{"ok":true,"action":"done","tasks":[...]}` (the tasks listed are the ones
+that did change). **The exit code is authoritative, not `"ok"`:** 0 means
+everything succeeded; treat any non-zero exit as failure even if stdout
+holds `"ok":true`. In particular:
+
+- `depri` prints one `{"ok":true,"action":"depri","task":{...}}` line per
+  task it changed (a single `task`, not a `tasks` array), and exits 1 if
+  any requested task failed.
+- A failing post-commit hook exits 1 after the `"ok":true` result was
+  already printed: the change was saved, but report the hook failure.
+- Usage errors (exit 2), including `unknown option: ...`, are plain text on
+  stderr, never JSON, even with `--json`.
+
+Never use commands that open an
 editor or prompt for input (e.g. `edit`); use `replace`, `append` or
 `prepend` to change task text instead.
 
@@ -110,13 +128,18 @@ changed, using the fresh task numbers.
 - **Broad, inferred or multi-task deletion** requires confirmation of the
   exact tasks first.
 - **Preserve the user's meaning when adding.** Pass the user's words to
-  `tuxedo add`; Tuxedo canonicalizes supported natural-language dates and
+  `tuxedo add`, after `--` so words that look like flags (`-p`, `-5C`) stay
+  in the text: `tuxedo add --json -- buy milk tomorrow`. Tuxedo
+  canonicalizes supported natural-language dates and
   recurrence (e.g. `tomorrow` becomes `due:YYYY-MM-DD`, `every month` becomes
   `rec:+1m`). Do not invent priorities, `+projects`, `@contexts`, due dates
   or recurrence rules the user did not ask for. Check the stored `raw` text
   in the result and tell the user how Tuxedo interpreted it.
 - **Errors.** A failed command exits non-zero and prints `tuxedo: <message>`
-  to stderr (for example `tuxedo: no task 9`). If the message says the file
+  to stderr (for example `tuxedo: no task 9`); with `--json`, command
+  failures (exit 1) instead put
+  `{"ok":false,"action":...,"error":"<message>"}` on stderr. Usage errors
+  (exit 2) stay plain text. If the message says the file
   changed on disk, retry once: re-read, resolve the task again, and retry
   only if it is still unambiguous. Surface every other error to the user as
   is; do not work around it or retry repeatedly.

@@ -23,7 +23,7 @@ use tuxedo::core::outcome::Reconcile;
 use tuxedo::keybinds::{KeyBindings, is_exit_key};
 use tuxedo::theme;
 use tuxedo::ui::hyperlinks;
-use tuxedo::{clipboard, todo, ui, update};
+use tuxedo::{clipboard, outln, todo, ui, update};
 
 const EVENT_POLL: Duration = Duration::from_millis(250);
 
@@ -40,15 +40,15 @@ fn main() -> Result<()> {
     match arg.as_deref() {
         Some("help") | Some("--help") | Some("-h") => {
             print_usage();
-            return Ok(());
+            return exit_if_stdout_failed();
         }
         Some("--version") | Some("-V") => {
-            println!("tuxedo {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            outln!("tuxedo {}", env!("CARGO_PKG_VERSION"));
+            return exit_if_stdout_failed();
         }
         Some("update") => {
-            update::run()?;
-            return Ok(());
+            update::run();
+            return exit_if_stdout_failed();
         }
         Some("serve") => {
             // Everything after `serve`, minus the global `--search-up`.
@@ -80,9 +80,8 @@ fn main() -> Result<()> {
     let search_up = search_up_flag || tuxedo::cmd::search_parent_dirs(&cfg);
     let (path, done, start_mode) = match arg.as_deref() {
         Some("--sample") => {
-            let sample = cli::sample_path()?;
-            let done = cli::done_path(&sample);
-            (sample, done, Mode::Normal)
+            let cli::Resolved { todo, done } = cli::sample_path()?;
+            (todo, done, Mode::Normal)
         }
         _ => match cli::resolve_target(arg, search_up)? {
             cli::Target::File(r) => (r.todo, r.done, Mode::Normal),
@@ -90,7 +89,7 @@ fn main() -> Result<()> {
             // ./todo.txt; `handle_welcome` materializes the file the user picks.
             cli::Target::FirstRun => {
                 let todo = std::path::PathBuf::from("todo.txt");
-                let done = cli::done_path(&todo);
+                let done = cli::sibling_done(&todo);
                 (todo, done, Mode::Welcome)
             }
         },
@@ -193,72 +192,88 @@ fn main() -> Result<()> {
     result
 }
 
+/// Exit 1 when an earlier stdout write failed (anything but a closed pipe),
+/// so `tuxedo --help > /full/disk` doesn't report success.
+fn exit_if_stdout_failed() -> Result<()> {
+    if tuxedo::cmd::stdout_failed() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn print_usage() {
-    println!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
-    println!("       tuxedo <command> [args]       run a one-shot command");
-    println!("       tuxedo [--search-up] serve [start|stop|status]");
-    println!("       tuxedo update");
-    println!("       tuxedo help");
-    println!();
-    println!("Without FILE or a command, opens ./todo.txt if present; otherwise");
-    println!("prompts to create ./todo.txt here or open a sample todo.txt, in");
-    println!("the interactive TUI. With --search-up (or search_parent_dirs = true");
-    println!("in config), the nearest todo.txt in a parent directory is used.");
-    println!();
-    println!("Inside the TUI, press `s` to expose a phone-friendly capture");
-    println!("endpoint on your LAN and show a QR code for it. Captures land");
-    println!("in a sibling inbox.txt that the TUI merges on the next poll.");
-    println!("`tuxedo serve` runs the same server without the TUI (merging");
-    println!("inbox.txt itself); `serve start` runs it in the background,");
-    println!("`serve stop` stops it, `serve status` shows its URL.");
-    println!();
-    println!("Commands (task numbers are 1-based file lines, as shown by `list`):");
-    println!("  add, a TEXT...            add a task (natural-language dates supported)");
-    println!("  append, app N TEXT...     append text to task N");
-    println!("  prepend, prep N TEXT...   prepend text to task N");
-    println!("  replace N TEXT...         replace task N");
-    println!("  edit, e N                 edit task N in $VISUAL / $EDITOR");
-    println!("  pri, p N PRIORITY         set priority A-Z on task N");
-    println!("  depri, dp N...            remove priority from task N");
-    println!("  done, do N...             mark task N complete");
-    println!("  del, rm N [TERM]          delete task N (prompts; -f to force), or remove TERM");
-    println!("  archive                   move completed tasks to done.txt");
-    println!("  list, ls [TERM...]        list tasks (TERM: +project @context or text)");
-    println!("  listall, lsa [TERM...]    list todo.txt and done.txt");
-    println!("  listpri, lsp [PRIORITY]   list prioritized tasks");
-    println!("  listproj, lsprj           list +projects");
-    println!("  listcon, lsc              list @contexts");
-    println!("  listaddons                list installed todo.txt-cli add-ons");
-    println!("  command ACTION [args]     run a built-in ACTION, bypassing add-ons");
-    println!("  serve [start|stop|status] run the phone capture server (see above)");
-    println!(
+    outln!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
+    outln!("       tuxedo <command> [args]       run a one-shot command");
+    outln!("       tuxedo [--search-up] serve [start|stop|status]");
+    outln!("       tuxedo update");
+    outln!("       tuxedo help");
+    outln!();
+    outln!("Without FILE or a command, opens ./todo.txt if present; otherwise");
+    outln!("prompts to create ./todo.txt here or open a sample todo.txt, in");
+    outln!("the interactive TUI. With --search-up (or search_parent_dirs = true");
+    outln!("in config), the nearest todo.txt in a parent directory is used.");
+    outln!();
+    outln!("Inside the TUI, press `s` to expose a phone-friendly capture");
+    outln!("endpoint on your LAN and show a QR code for it. Captures land");
+    outln!("in a sibling inbox.txt that the TUI merges on the next poll.");
+    outln!("`tuxedo serve` runs the same server without the TUI (merging");
+    outln!("inbox.txt itself); `serve start` runs it in the background,");
+    outln!("`serve stop` stops it, `serve status` shows its URL.");
+    outln!();
+    outln!("Commands (task numbers are 1-based file lines, as shown by `list`):");
+    outln!("  add, a TEXT...            add a task (natural-language dates supported)");
+    outln!("  append, app N TEXT...     append text to task N");
+    outln!("  prepend, prep N TEXT...   prepend text to task N");
+    outln!("  replace N TEXT...         replace task N");
+    outln!("  edit, e N                 edit task N in $VISUAL / $EDITOR");
+    outln!("  pri, p N PRIORITY         set priority A-Z on task N");
+    outln!("  depri, dp N...            remove priority from task N");
+    outln!("  done, do N...             mark task N complete");
+    outln!("  del, rm N [TERM]          delete task N (prompts; -f to force), or remove TERM");
+    outln!("  archive                   move completed tasks to done.txt");
+    outln!("  list, ls [TERM...]        list tasks (TERM: +project @context or text)");
+    outln!("  listall, lsa [TERM...]    list todo.txt and done.txt");
+    outln!("  listpri, lsp [PRIORITY]   list prioritized tasks");
+    outln!("  listproj, lsprj           list +projects");
+    outln!("  listcon, lsc              list @contexts");
+    outln!("  listaddons                list installed todo.txt-cli add-ons");
+    outln!("  command ACTION [args]     run a built-in ACTION, bypassing add-ons");
+    outln!("  serve [start|stop|status] run the phone capture server (see above)");
+    outln!(
         "  sync-vdir [DIR]           two-way sync with a vdir of .ics tasks (CalDAV via pimsync)"
     );
-    println!("  update                    print instructions for upgrading tuxedo");
-    println!();
-    println!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
-    println!("*/ACTION or ACTION from the :-separated $TODO_ACTIONS_DIR (default: first of");
-    println!(
+    outln!("  update                    print instructions for upgrading tuxedo");
+    outln!();
+    outln!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
+    outln!("*/ACTION or ACTION from the :-separated $TODO_ACTIONS_DIR (default: first of");
+    outln!(
         "~/.todo/actions, ~/.todo.actions.d, ~/.config/todo/actions). Add-ons override todo.sh built-ins"
     );
-    println!("(not help/update/listaddons/command/serve/sync-vdir); a non-built-in ACTION that");
-    println!("names an existing file opens that file instead.");
-    println!();
-    println!("Options:");
-    println!("  -f, --force      skip confirmation prompts (e.g. for del)");
-    println!("      --json       machine-readable output for the commands above");
-    println!("      --dry-run    sync-vdir: show planned changes without writing");
-    println!("  -h, --help       show this message and exit");
-    println!("  -V, --version    print version and exit");
-    println!("      --sample     open the sample todo.txt in the TUI");
-    println!("      --search-up  look for todo.txt in parent directories too");
-    println!();
-    println!("Environment:");
-    println!("  An existing ./todo.txt (or one found by --search-up) takes precedence");
-    println!("  over these and archives into its sibling done.txt.");
-    println!("  TODO_DIR     directory holding todo.txt / done.txt");
-    println!("  TODO_FILE    path to the todo file (default $TODO_DIR/todo.txt)");
-    println!("  DONE_FILE    path to the archive file (default sibling done.txt)");
+    outln!("(not help/update/listaddons/command/serve/sync-vdir); a non-built-in ACTION that");
+    outln!("names an existing file opens that file instead.");
+    outln!();
+    outln!("Options:");
+    outln!("  -f, --force      skip confirmation prompts (e.g. for del)");
+    outln!("      --json       machine-readable output for the commands above");
+    outln!("      --dry-run    sync-vdir: show planned changes without writing");
+    outln!("  -c, --color      color list output even when stdout is not a terminal");
+    outln!("  -p, --plain      never color list output (the last of -c/-p wins)");
+    outln!("  -h, --help       show this message and exit");
+    outln!("  -V, --version    print version and exit");
+    outln!("      --sample     open the sample todo.txt in the TUI");
+    outln!("      --search-up  look for todo.txt in parent directories too");
+    outln!("      --           end of options: later arguments are task text, verbatim");
+    outln!("                   (e.g. `tuxedo add -- -5C freezer check`)");
+    outln!();
+    outln!("Environment:");
+    outln!("  An existing ./todo.txt (or one found by --search-up) takes precedence");
+    outln!("  over these and archives into its sibling done.txt.");
+    outln!("  TODO_DIR       directory holding todo.txt / done.txt");
+    outln!("  TODO_FILE      path to the todo file (default $TODO_DIR/todo.txt)");
+    outln!("  DONE_FILE      path to the archive file (default sibling done.txt)");
+    outln!("  NO_COLOR       set and non-empty: no color unless -c (or TODOTXT_PLAIN=0)");
+    outln!("  TODOTXT_PLAIN  1 = plain, 0 = color; overrides NO_COLOR and terminal");
+    outln!("                 detection, overridden by -c/-p");
 }
 
 fn run(
@@ -623,10 +638,9 @@ fn handle_welcome(app: &mut App, key: KeyEvent) {
             Err(e) => app.flash(format!("could not create {}: {e}", app.file_path.display())),
         },
         KeyCode::Char('s') => match cli::sample_path() {
-            Ok(sample) => {
-                let done = cli::done_path(&sample);
-                let body = std::fs::read_to_string(&sample).unwrap_or_default();
-                app.open_file(sample, done, body);
+            Ok(cli::Resolved { todo, done }) => {
+                let body = std::fs::read_to_string(&todo).unwrap_or_default();
+                app.open_file(todo, done, body);
                 app.mode = Mode::Normal;
             }
             Err(e) => app.flash(format!("could not open sample: {e}")),

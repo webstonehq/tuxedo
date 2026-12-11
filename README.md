@@ -324,7 +324,11 @@ shown` footer, matching todo.txt-cli.
 - `--dry-run` — `sync-vdir` only: print the planned changes without writing
   anything.
 
-Global flags may appear before the subcommand (`tuxedo -f del 3`).
+Global flags may appear before the subcommand (`tuxedo -f del 3`). `--` ends
+option parsing: everything after it is taken verbatim, so `tuxedo add --
+-5C freezer check` keeps `-5C` in the task text. Line breaks and other
+control characters in task text are turned into spaces, so one `add` always
+writes one line.
 
 **Colors:** when stdout is a terminal, `list`, `listall`, `listpri`,
 `listproj`, and `listcon` highlight their output like the TUI: lines take

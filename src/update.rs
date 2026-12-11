@@ -33,47 +33,46 @@ pub enum InstallKind {
 }
 
 /// Run the `tuxedo update` subcommand: detect install method and print
-/// instructions. Exits with code 0 on success; the caller (`main`) should
-/// `return Ok(())` after invoking this.
-pub fn run() -> io::Result<()> {
+/// instructions. A failed stdout write is reported on stderr as it happens
+/// and mapped to the exit code by the caller.
+pub fn run() {
     let exe = std::env::current_exe().ok();
     let kind = exe
         .as_deref()
         .map(detect_kind)
         .unwrap_or(InstallKind::Unknown);
     let current = env!("CARGO_PKG_VERSION");
-    println!("tuxedo {current}");
+    crate::outln!("tuxedo {current}");
     if let Some(p) = &exe {
-        println!("installed at: {}", p.display());
+        crate::outln!("installed at: {}", p.display());
     }
-    println!();
+    crate::outln!();
     match kind {
         InstallKind::Homebrew => {
-            println!("Looks like a Homebrew install. Update with:");
-            println!();
-            println!("    brew update && brew upgrade webstonehq/tap/tuxedo");
+            crate::outln!("Looks like a Homebrew install. Update with:");
+            crate::outln!();
+            crate::outln!("    brew update && brew upgrade webstonehq/tap/tuxedo");
         }
         InstallKind::Cargo => {
-            println!("Looks like a `cargo install` build. Update with:");
-            println!();
-            println!("    cargo install --git https://github.com/webstonehq/tuxedo --force");
+            crate::outln!("Looks like a `cargo install` build. Update with:");
+            crate::outln!();
+            crate::outln!("    cargo install --git https://github.com/webstonehq/tuxedo --force");
         }
         InstallKind::Binary => {
-            println!("Looks like a downloaded binary. Grab the latest from:");
-            println!();
-            println!("    https://github.com/webstonehq/tuxedo/releases/latest");
-            println!();
-            println!("...and replace the file above.");
+            crate::outln!("Looks like a downloaded binary. Grab the latest from:");
+            crate::outln!();
+            crate::outln!("    https://github.com/webstonehq/tuxedo/releases/latest");
+            crate::outln!();
+            crate::outln!("...and replace the file above.");
         }
         InstallKind::Unknown => {
-            println!("Could not detect the install method. Options:");
-            println!();
-            println!("    brew upgrade webstonehq/tap/tuxedo");
-            println!("    cargo install --git https://github.com/webstonehq/tuxedo --force");
-            println!("    https://github.com/webstonehq/tuxedo/releases/latest");
+            crate::outln!("Could not detect the install method. Options:");
+            crate::outln!();
+            crate::outln!("    brew upgrade webstonehq/tap/tuxedo");
+            crate::outln!("    cargo install --git https://github.com/webstonehq/tuxedo --force");
+            crate::outln!("    https://github.com/webstonehq/tuxedo/releases/latest");
         }
     }
-    Ok(())
 }
 
 /// Classify an executable path into an [`InstallKind`]. Exposed for tests.
@@ -200,7 +199,11 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     loop {
         match (li.next(), ci.next()) {
             (None, None) => return false,
-            (Some(a), None) => return a.parse::<u64>().is_ok_and(|n| n > 0) || !a.is_empty(),
+            (Some(a), None) => {
+                return std::iter::once(a)
+                    .chain(li)
+                    .any(|s| s.parse::<u64>().map_or(!s.is_empty(), |n| n > 0));
+            }
             (None, Some(_)) => return false,
             (Some(a), Some(b)) => match (a.parse::<u64>(), b.parse::<u64>()) {
                 (Ok(x), Ok(y)) if x != y => return x > y,
@@ -216,21 +219,8 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 fn cache_path() -> Option<PathBuf> {
-    let base = xdg_cache_home()?;
+    let base = crate::xdg::cache_home()?;
     Some(base.join("tuxedo").join("latest_version.json"))
-}
-
-fn xdg_cache_home() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("XDG_CACHE_HOME")
-        && !v.is_empty()
-    {
-        let p = PathBuf::from(&v);
-        if p.is_absolute() {
-            return Some(p);
-        }
-    }
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".cache"))
 }
 
 fn now_epoch() -> u64 {
@@ -365,6 +355,9 @@ mod tests {
         // the longer one is newer.
         assert!(is_newer("2026.5.1", "2026.5"));
         assert!(!is_newer("2026.5", "2026.5.1"));
+        assert!(!is_newer("2026.5.3.0", "2026.5.3"));
+        assert!(!is_newer("2026.5.3.0.0", "2026.5.3"));
+        assert!(is_newer("2026.5.3.0.1", "2026.5.3"));
     }
 
     #[test]

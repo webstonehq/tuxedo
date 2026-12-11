@@ -102,7 +102,9 @@ impl Palette {
             }
         };
         out.push_str(line);
-        for (i, token) in task.raw.split(' ').enumerate() {
+        // Control characters (a captured ESC sequence, a stray CR) must not
+        // reach the terminal.
+        for (i, token) in crate::todo::single_line(&task.raw).split(' ').enumerate() {
             if i > 0 {
                 out.push(' ');
             }
@@ -128,7 +130,12 @@ impl Palette {
             &self.context
         };
         let mut out = String::new();
-        paint(&mut out, color, &format!("{sigil}{name}"), "");
+        paint(
+            &mut out,
+            color,
+            &crate::todo::single_line(&format!("{sigil}{name}")),
+            "",
+        );
         out
     }
 

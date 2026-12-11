@@ -12,16 +12,28 @@ use anyhow::{Context, Result};
 /// set (a `:`-separated list of base directories); otherwise the first of
 /// `~/.todo/actions`, `~/.todo.actions.d`, and
 /// `${XDG_CONFIG_HOME:-~/.config}/todo/actions` that exists, defaulting to
-/// `~/.todo/actions`.
+/// `~/.todo/actions`. Empty (no base dir) when `HOME` is unset, empty or
+/// relative, so add-ons never resolve against the cwd.
 pub fn actions_dir_value() -> OsString {
     if let Some(v) = std::env::var_os("TODO_ACTIONS_DIR") {
         return v;
     }
-    let home = std::env::var_os("HOME")
+    default_actions_dir(
+        std::env::var_os("HOME"),
+        std::env::var_os("XDG_CONFIG_HOME"),
+    )
+}
+
+/// The default actions dir for `home` / `xdg_config_home`. Without a home
+/// there is none: a relative `.todo/actions` would resolve against the cwd
+/// and let any checkout shadow built-in commands.
+fn default_actions_dir(home: Option<OsString>, xdg_config_home: Option<OsString>) -> OsString {
+    let Some(home) = home.map(PathBuf::from).filter(|h| h.is_absolute()) else {
+        return OsString::new();
+    };
+    let xdg = xdg_config_home
         .map(PathBuf::from)
-        .unwrap_or_default();
-    let xdg = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
     let default = home.join(".todo/actions");
     [home.join(".todo.actions.d"), xdg.join("todo/actions")]
@@ -169,4 +181,23 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 #[cfg(not(unix))]
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_home_means_no_default_actions_dir() {
+        for home in [None, Some(OsString::new()), Some("relative/home".into())] {
+            let v = default_actions_dir(home, Some("relative/xdg".into()));
+            assert!(v.is_empty());
+            assert!(base_dirs(&v).is_empty());
+        }
+        let home = std::env::temp_dir().join("tuxedo-nonexistent-home");
+        assert_eq!(
+            default_actions_dir(Some(home.clone().into()), None),
+            home.join(".todo/actions").into_os_string()
+        );
+    }
 }

@@ -279,3 +279,26 @@ fn serve_is_never_shadowed_by_an_addon() {
     assert_ne!(out.status.code(), Some(9));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn listaddons_with_relative_home_and_no_actions_dir_explains() {
+    let dir = sandbox();
+    let out = Command::new(env!("CARGO_BIN_EXE_tuxedo"))
+        .arg("listaddons")
+        .current_dir(dir.join("cwd"))
+        .env("HOME", "relative/home")
+        .env_remove("TODO_ACTIONS_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("TODO_DIR", dir.join("todo"))
+        .env("TUXEDO_NO_UPDATE_CHECK", "1")
+        .output()
+        .expect("run tuxedo");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("TODO: no add-on directory: set TODO_ACTIONS_DIR or an absolute HOME"),
+        "{err}"
+    );
+    assert!(err.contains("HOME"), "{err}");
+    assert!(!err.contains("''"), "{err}");
+}

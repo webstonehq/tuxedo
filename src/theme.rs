@@ -539,7 +539,8 @@ pub fn all() -> &'static [&'static Theme] {
 }
 
 /// Resolve `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/themes`. Returns None
-/// only when neither XDG_CONFIG_HOME nor HOME is set.
+/// when no absolute base exists: XDG_CONFIG_HOME unset/relative and HOME
+/// unset, empty or relative.
 pub fn themes_dir() -> Option<PathBuf> {
     Some(crate::xdg::config_home()?.join("tuxedo").join("themes"))
 }

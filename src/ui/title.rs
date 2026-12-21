@@ -42,8 +42,8 @@ pub fn terminal_title(path: &Path, home: Option<&Path>, budget: usize) -> String
     }
 }
 
-/// Split `path` into a display prefix (`"~/"`, `"/"`, or `""`) and its
-/// component names (directories followed by the filename).
+/// Split `path` into a display prefix (`"~/"`, `"C:/"`, `"/"`, or `""`) and
+/// its component names (directories followed by the filename).
 fn split_display(path: &Path, home: Option<&Path>) -> (String, Vec<String>) {
     if let Some(home) = home
         && let Ok(rel) = path.strip_prefix(home)
@@ -53,8 +53,28 @@ fn split_display(path: &Path, home: Option<&Path>) -> (String, Vec<String>) {
             return ("~/".to_string(), rest);
         }
     }
-    let prefix = if path.is_absolute() { "/" } else { "" };
-    (prefix.to_string(), components(path))
+    (root_prefix(path), components(path))
+}
+
+/// Render a path's root as a title prefix: a Windows drive or UNC prefix
+/// (`C:/`), a bare root (`/`), or nothing for relative paths. The prefix is
+/// kept separate from the component list so a drive letter is not lost.
+fn root_prefix(path: &Path) -> String {
+    use std::path::Component;
+    let mut prefix = String::new();
+    for c in path.components() {
+        match c {
+            Component::Prefix(p) => prefix.push_str(&p.as_os_str().to_string_lossy()),
+            Component::RootDir => {
+                if !prefix.ends_with('/') {
+                    prefix.push('/');
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    prefix
 }
 
 /// Collect a path's `Normal`/`CurDir`/`ParentDir` components as strings,
@@ -146,6 +166,13 @@ mod tests {
     fn keeps_absolute_path_when_home_is_unknown() {
         let title = terminal_title(Path::new("/Users/m/work/todo.txt"), None, DEFAULT_BUDGET);
         assert_eq!(title, "tuxedo /Users/m/work/todo.txt");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keeps_drive_prefix_when_home_is_unknown() {
+        let title = terminal_title(Path::new(r"C:\Users\m\work\todo.txt"), None, DEFAULT_BUDGET);
+        assert_eq!(title, "tuxedo C:/Users/m/work/todo.txt");
     }
 
     #[test]

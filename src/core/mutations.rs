@@ -1053,7 +1053,9 @@ mod tests {
 
     #[test]
     fn generic_hook_covers_all_live_mutations() {
-        let generic = std::path::PathBuf::from("/definitely/not/a/generic-hook");
+        // An absolute path that does not exist, so the hook fails to spawn on
+        // every platform (a POSIX-only path is not absolute on Windows).
+        let generic = std::env::temp_dir().join("tuxedo-definitely-not-a-generic-hook");
         let mut store = build_store("first\nsecond\n");
         store.set_hooks(HookConfig {
             after_mutation: Some(generic.clone()),

@@ -9,7 +9,7 @@ chrono = "0.4.44"
 crossterm = "0.29.0"
 getrandom = "0.4"
 notify = "9"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 ratatui = "0.30.0"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 unicode-linebreak = "0.1"

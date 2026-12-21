@@ -239,7 +239,8 @@ impl App {
         // now-canonical form through the store.
         if let Ok(today) = chrono::NaiveDate::parse_from_str(self.store.today(), "%Y-%m-%d")
             && nl::looks_like_natural_language(&text, today)
-            && let Some(parsed) = nl::try_parse(&text, today)
+            && let Some(parsed) =
+                nl::try_parse_with_priorities(&text, today, &self.prefs.priority_presets)
         {
             let canonical = nl::format_as_todo_txt(&parsed);
             if canonical != text {

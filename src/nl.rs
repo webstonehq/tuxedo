@@ -68,6 +68,16 @@ pub fn looks_like_natural_language(text: &str, today: NaiveDate) -> bool {
 /// of the month"). Returns `None` when the parser couldn't extract anything
 /// structured — the caller then falls through to the plain save path.
 pub fn try_parse(text: &str, today: NaiveDate) -> Option<ParsedNl> {
+    try_parse_with_priorities(text, today, &['A', 'B', 'C'])
+}
+
+/// Like [`try_parse`], but `priority <letter>` accepts the configured
+/// priority letters (the same ring the `p` key cycles), case-insensitively.
+pub fn try_parse_with_priorities(
+    text: &str,
+    today: NaiveDate,
+    priorities: &[char],
+) -> Option<ParsedNl> {
     let mut scratch = Scratch::new(text);
     let mut parsed = ParsedNl::default();
 
@@ -81,7 +91,7 @@ pub fn try_parse(text: &str, today: NaiveDate) -> Option<ParsedNl> {
         parsed.due = Some(today);
     }
     pass_project_context(&mut scratch, &mut parsed);
-    pass_priority(&mut scratch, &mut parsed);
+    pass_priority(&mut scratch, &mut parsed, priorities);
 
     parsed.body = scratch.remaining_cleaned();
 
@@ -1446,7 +1456,7 @@ fn pass_project_context(scratch: &mut Scratch, p: &mut ParsedNl) {
 // Pass 7: priority words
 // ---------------------------------------------------------------------------
 
-fn pass_priority(scratch: &mut Scratch, p: &mut ParsedNl) {
+fn pass_priority(scratch: &mut Scratch, p: &mut ParsedNl, priorities: &[char]) {
     if p.priority.is_some() {
         return;
     }
@@ -1465,13 +1475,21 @@ fn pass_priority(scratch: &mut Scratch, p: &mut ParsedNl) {
             }
             "low" if next_lc(scratch, &words, i + 1) == Some("priority") => Some(('C', 2)),
             "priority" => match next_lc(scratch, &words, i + 1) {
-                Some("a") => Some(('A', 2)),
-                Some("b") => Some(('B', 2)),
-                Some("c") => Some(('C', 2)),
                 Some("high") | Some("highest") => Some(('A', 2)),
                 Some("medium") | Some("med") => Some(('B', 2)),
                 Some("low") => Some(('C', 2)),
-                _ => None,
+                // a configured priority letter, either case ("priority e")
+                Some(word) => {
+                    let mut chars = word.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) => {
+                            let upper = c.to_ascii_uppercase();
+                            priorities.contains(&upper).then_some((upper, 2))
+                        }
+                        _ => None,
+                    }
+                }
+                None => None,
             },
             _ => None,
         };
@@ -1925,6 +1943,25 @@ mod tests {
         assert_eq!(parsed.priority, Some('A'));
         assert_eq!(parsed.due, Some(d("2026-05-12")));
         assert_eq!(parsed.body, "Fix bug");
+    }
+
+    #[test]
+    fn priority_letter_uses_the_configured_ring() {
+        // With priorities = A..E configured, "priority e" and "priority E"
+        // both set (E), like picking E with the p key. A letter outside the
+        // ring is not a priority, and the word phrases keep working.
+        let today = d("2026-05-11");
+        let ring = ['A', 'B', 'C', 'D', 'E'];
+        for input in ["Fix the printer priority e", "Fix the printer priority E"] {
+            let parsed = try_parse_with_priorities(input, today, &ring).unwrap();
+            assert_eq!(parsed.priority, Some('E'), "{input}");
+            assert_eq!(format_as_todo_txt(&parsed), "(E) Fix the printer");
+        }
+        assert!(try_parse_with_priorities("Fix the printer priority z", today, &ring).is_none());
+        let parsed = try_parse_with_priorities("Fix bug high priority", today, &ring).unwrap();
+        assert_eq!(parsed.priority, Some('A'));
+        // the default ring still only knows A..C
+        assert!(try_parse("Fix the printer priority e", today).is_none());
     }
 
     #[test]

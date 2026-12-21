@@ -32,7 +32,7 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || { echo "invalid release tag: $TAG" >&2; exit 1; }
 
       - name: Install mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install: true
           cache: true
@@ -81,7 +81,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Install mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install: true
           cache: true
@@ -172,7 +172,7 @@ jobs:
             dist/*.zip
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: ${{ inputs.tag || github.ref_name }}

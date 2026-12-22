@@ -217,6 +217,7 @@ fn contains_trigger(text: &str) -> bool {
         "annually",
         // prose markers
         "project",
+        "pro",
         "proj",
         "context",
         "ctx",
@@ -1408,7 +1409,7 @@ fn pass_project_context(scratch: &mut Scratch, p: &mut ParsedNl) {
             continue;
         }
         let w = scratch.word_lc(words[i]);
-        let is_project = w == "project" || w == "proj";
+        let is_project = matches!(w, "project" | "pro" | "proj");
         let is_context = w == "context" || w == "ctx";
         if !is_project && !is_context {
             i += 1;
@@ -1916,6 +1917,19 @@ mod tests {
             parsed.projects,
             vec!["home".to_string(), "rentals".to_string()]
         );
+    }
+
+    #[test]
+    fn project_shorthand_matches_the_full_keyword() {
+        let today = d("2026-05-11");
+        for keyword in ["project", "proj", "pro", "PRO"] {
+            let input = format!("Fix the printer {keyword} office");
+            let parsed = try_parse(&input, today).unwrap();
+            assert_eq!(format_as_todo_txt(&parsed), "Fix the printer +office");
+        }
+
+        let parsed = try_parse("Fix the printer pri a pro office", today).unwrap();
+        assert_eq!(format_as_todo_txt(&parsed), "(A) Fix the printer +office");
     }
 
     #[test]

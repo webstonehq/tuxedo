@@ -217,10 +217,13 @@ fn contains_trigger(text: &str) -> bool {
         "annually",
         // prose markers
         "project",
+        "pro",
         "proj",
         "context",
         "ctx",
         "priority",
+        "pri",
+        "prio",
         "before",
         "starting",
         "due",
@@ -1406,7 +1409,7 @@ fn pass_project_context(scratch: &mut Scratch, p: &mut ParsedNl) {
             continue;
         }
         let w = scratch.word_lc(words[i]);
-        let is_project = w == "project" || w == "proj";
+        let is_project = matches!(w, "project" | "pro" | "proj");
         let is_context = w == "context" || w == "ctx";
         if !is_project && !is_context {
             i += 1;
@@ -1474,10 +1477,10 @@ fn pass_priority(scratch: &mut Scratch, p: &mut ParsedNl, priorities: &[char]) {
                 Some(('B', 2))
             }
             "low" if next_lc(scratch, &words, i + 1) == Some("priority") => Some(('C', 2)),
-            "priority" => match next_lc(scratch, &words, i + 1) {
-                Some("high") | Some("highest") => Some(('A', 2)),
-                Some("medium") | Some("med") => Some(('B', 2)),
-                Some("low") => Some(('C', 2)),
+            "priority" | "pri" | "prio" => match next_lc(scratch, &words, i + 1) {
+                Some("high" | "highest") if w == "priority" => Some(('A', 2)),
+                Some("medium" | "med") if w == "priority" => Some(('B', 2)),
+                Some("low") if w == "priority" => Some(('C', 2)),
                 // a configured priority letter, either case ("priority e")
                 Some(word) => {
                     let mut chars = word.chars();
@@ -1917,6 +1920,19 @@ mod tests {
     }
 
     #[test]
+    fn project_shorthand_matches_the_full_keyword() {
+        let today = d("2026-05-11");
+        for keyword in ["project", "proj", "pro", "PRO"] {
+            let input = format!("Fix the printer {keyword} office");
+            let parsed = try_parse(&input, today).unwrap();
+            assert_eq!(format_as_todo_txt(&parsed), "Fix the printer +office");
+        }
+
+        let parsed = try_parse("Fix the printer pri a pro office", today).unwrap();
+        assert_eq!(format_as_todo_txt(&parsed), "(A) Fix the printer +office");
+    }
+
+    #[test]
     fn invalid_project_name_left_in_body() {
         // "project two words" has "two" as the candidate name. Valid tag name
         // (no spaces in "two"), so we'd actually consume "project two" — the
@@ -1962,6 +1978,24 @@ mod tests {
         assert_eq!(parsed.priority, Some('A'));
         // the default ring still only knows A..C
         assert!(try_parse("Fix the printer priority e", today).is_none());
+    }
+
+    #[test]
+    fn priority_shorthand_uses_the_configured_ring() {
+        let today = d("2026-05-11");
+        for input in ["Fix the printer pri a", "Fix the printer PRIO A"] {
+            let parsed = try_parse(input, today).unwrap();
+            assert_eq!(format_as_todo_txt(&parsed), "(A) Fix the printer");
+        }
+
+        let input = "Fix the printer prio e";
+        let parsed = try_parse_with_priorities(input, today, &['A', 'E']).unwrap();
+        assert_eq!(format_as_todo_txt(&parsed), "(E) Fix the printer");
+        assert!(try_parse(input, today).is_none());
+
+        let parsed = try_parse("Review PR A tomorrow", today).unwrap();
+        assert_eq!(parsed.priority, None);
+        assert_eq!(parsed.body, "Review PR A");
     }
 
     #[test]
